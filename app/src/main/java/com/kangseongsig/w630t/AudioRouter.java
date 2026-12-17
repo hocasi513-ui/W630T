@@ -1,0 +1,241 @@
+package com.kangseongsig.w630t;
+
+import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothHeadset;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.content.Context;
+import android.media.AudioManager;
+import android.os.Build;
+import android.util.Log;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * 안드로이드의 블루투스 통화(HFP) 경로로 오디오를 안경에 보낸다.
+ * 대상 안경은 블루투스 클래식으로 페어링되어 있어야 하고(GlassesBle.startClassicPairing),
+ * 이 클래스는 그 연결에 마이크와 스피커를 묶는다.
+ * 안경이 없으면 폰 스피커/마이크로 대화한다.
+ */
+public class AudioRouter {
+
+    private static final String TAG = "AudioRouter";
+
+    public interface Callback {
+        void onRouted(String description);
+    }
+
+    private final Context context;
+    private final AudioManager audioManager;
+    private BluetoothAdapter adapter;
+    private BluetoothHeadset headset;
+    private Callback callback;
+    private boolean routedToGlasses = false;
+
+    public AudioRouter(Context context) {
+        this.context = context.getApplicationContext();
+        this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    public void start(boolean preferGlasses, String preferredAddress, Callback callback) {
+        this.callback = callback;
+        if (!preferGlasses) {
+            routeToPhone("폰 스피커/마이크로 대화합니다");
+            return;
+        }
+        BluetoothManager manager =
+                (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+        adapter = manager != null ? manager.getAdapter() : null;
+        if (adapter == null || !adapter.isEnabled()) {
+            routeToPhone("블루투스가 꺼져 있어 폰 스피커로 대화합니다");
+            return;
+        }
+        try {
+            boolean ok = adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
+            if (!ok) {
+                routeToPhone("블루투스 통화 연결을 열지 못해 폰 스피커로 대화합니다");
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "getProfileProxy denied", e);
+            routeToPhone("블루투스 권한이 없어 폰 스피커로 대화합니다");
+        }
+    }
+
+    private final BluetoothProfile.ServiceListener profileListener =
+            new BluetoothProfile.ServiceListener() {
+                @Override
+                public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                    if (profile != BluetoothProfile.HEADSET) {
+                        return;
+                    }
+                    headset = (BluetoothHeadset) proxy;
+                    BluetoothDevice device = pickDevice();
+                    if (device == null) {
+                        routeToPhone("연결된 블루투스 통화 기기가 없어 폰 스피커로 대화합니다");
+                    } else {
+                        routeToGlasses(device);
+                    }
+                }
+
+                @Override
+                public void onServiceDisconnected(int profile) {
+                    headset = null;
+                }
+            };
+
+    private BluetoothDevice pickDevice() {
+        if (headset == null) {
+            return null;
+        }
+        List<BluetoothDevice> devices;
+        try {
+            devices = headset.getConnectedDevices();
+        } catch (SecurityException e) {
+            Log.w(TAG, "getConnectedDevices denied", e);
+            return null;
+        }
+        if (devices == null || devices.isEmpty()) {
+            return null;
+        }
+        String preferred = Prefs.glassesAddress(context);
+        for (BluetoothDevice device : devices) {
+            if (!preferred.isEmpty() && preferred.equalsIgnoreCase(safeAddress(device))) {
+                return device;
+            }
+        }
+        for (BluetoothDevice device : devices) {
+            if (GlassesBle.looksLikeGlasses(safeName(device))) {
+                return device;
+            }
+        }
+        return devices.size() == 1 ? devices.get(0) : null;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void routeToGlasses(BluetoothDevice device) {
+        String name = safeName(device);
+        try {
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            audioManager.setSpeakerphoneOn(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.setCommunicationDevice(device);
+            } else {
+                audioManager.startBluetoothSco();
+                audioManager.setBluetoothScoOn(true);
+            }
+            routedToGlasses = true;
+            notify("안경으로 대화합니다: " + (name == null || name.isEmpty() ? "블루투스 기기" : name));
+        } catch (SecurityException e) {
+            Log.w(TAG, "route failed", e);
+            routeToPhone("블루투스 권한이 없어 폰 스피커로 대화합니다");
+        } catch (Exception e) {
+            Log.w(TAG, "route failed", e);
+            routeToPhone("안경 오디오 연결에 실패해 폰 스피커로 대화합니다");
+        }
+    }
+
+    private void routeToPhone(String description) {
+        routedToGlasses = false;
+        try {
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice();
+            } else {
+                audioManager.stopBluetoothSco();
+                audioManager.setBluetoothScoOn(false);
+            }
+            audioManager.setSpeakerphoneOn(true);
+        } catch (Exception e) {
+            Log.w(TAG, "routeToPhone failed", e);
+        }
+        notify(description);
+    }
+
+    public boolean isRoutedToGlasses() {
+        return routedToGlasses;
+    }
+
+    public void stop() {
+        try {
+            audioManager.setSpeakerphoneOn(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice();
+            } else {
+                audioManager.stopBluetoothSco();
+                audioManager.setBluetoothScoOn(false);
+            }
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+        } catch (Exception e) {
+            Log.w(TAG, "audio reset failed", e);
+        }
+        if (adapter != null && headset != null) {
+            try {
+                adapter.closeProfileProxy(BluetoothProfile.HEADSET, headset);
+            } catch (Exception ignored) {
+            }
+        }
+        headset = null;
+        routedToGlasses = false;
+    }
+
+    @SuppressLint("MissingPermission")
+    private String safeName(BluetoothDevice device) {
+        try {
+            return device.getName();
+        } catch (SecurityException e) {
+            return null;
+        }
+    }
+
+    private String safeAddress(BluetoothDevice device) {
+        try {
+            return device.getAddress();
+        } catch (SecurityException e) {
+            return "";
+        }
+    }
+
+    private void notify(String description) {
+        Log.i(TAG, description);
+        if (callback != null) {
+            callback.onRouted(description);
+        }
+    }
+
+    /** 지금 폰에 페어링(클래식)된 안경 이름 목록. UI 표시용. */
+    @SuppressLint("MissingPermission")
+    public static String bondedGlassesSummary(Context context) {
+        BluetoothManager manager =
+                (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter adapter = manager != null ? manager.getAdapter() : null;
+        if (adapter == null) {
+            return null;
+        }
+        StringBuilder builder = new StringBuilder();
+        try {
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded != null) {
+                for (BluetoothDevice device : bonded) {
+                    String name = device.getName();
+                    if (name == null) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if (GlassesBle.looksLikeGlasses(name) || lower.contains("aqc")) {
+                        if (builder.length() > 0) {
+                            builder.append(", ");
+                        }
+                        builder.append(name);
+                    }
+                }
+            }
+        } catch (SecurityException e) {
+            return null;
+        }
+        return builder.toString();
+    }
+}

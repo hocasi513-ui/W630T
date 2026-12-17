@@ -1,0 +1,222 @@
+package com.kangseongsig.w630t;
+
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
+
+import com.google.android.material.textfield.TextInputEditText;
+
+public class SettingsActivity extends AppCompatActivity implements GlassesBle.Listener {
+
+    private TextInputEditText keyInput;
+    private Spinner modelSpinner;
+    private EditText customModelInput;
+    private EditText promptInput;
+    private SwitchCompat routeGlassesSwitch;
+    private TextView glassesInfo;
+
+    private GlassesBle glassesBle;
+    private String[] modelOptions;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_settings);
+
+        keyInput = findViewById(R.id.keyInput);
+        modelSpinner = findViewById(R.id.modelSpinner);
+        customModelInput = findViewById(R.id.customModelInput);
+        promptInput = findViewById(R.id.promptInput);
+        routeGlassesSwitch = findViewById(R.id.routeGlassesSwitch);
+        glassesInfo = findViewById(R.id.glassesInfo);
+
+        glassesBle = new GlassesBle(this);
+
+        modelOptions = getResources().getStringArray(R.array.models);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, modelOptions);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modelSpinner.setAdapter(adapter);
+        modelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                boolean custom = position == modelOptions.length - 1;
+                customModelInput.setVisibility(custom ? View.VISIBLE : View.GONE);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        keyInput.setText(Prefs.apiKey(this));
+        promptInput.setText(Prefs.systemPrompt(this));
+        routeGlassesSwitch.setChecked(Prefs.routeGlasses(this));
+        selectModel(Prefs.model(this));
+        updateGlassesInfo();
+
+        findViewById(R.id.openKeyPageButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Prefs.GEMINI_KEY_PAGE)));
+                } catch (Exception e) {
+                    Toast.makeText(SettingsActivity.this, Prefs.GEMINI_KEY_PAGE,
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+
+        Button scanButton = findViewById(R.id.scanButton);
+        scanButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                glassesInfo.setText(R.string.settings_scanning);
+                glassesBle.startScan(SettingsActivity.this);
+            }
+        });
+
+        Button pairButton = findViewById(R.id.pairButton);
+        pairButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                glassesInfo.setText(R.string.settings_pairing);
+                glassesBle.startClassicPairing(SettingsActivity.this);
+            }
+        });
+
+        Button saveButton = findViewById(R.id.saveButton);
+        saveButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                save();
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (glassesBle != null) {
+            glassesBle.destroy();
+        }
+        super.onDestroy();
+    }
+
+    private void selectModel(String model) {
+        for (int i = 0; i < modelOptions.length - 1; i++) {
+            if (modelOptions[i].equalsIgnoreCase(model)) {
+                modelSpinner.setSelection(i);
+                customModelInput.setVisibility(View.GONE);
+                return;
+            }
+        }
+        modelSpinner.setSelection(modelOptions.length - 1);
+        customModelInput.setVisibility(View.VISIBLE);
+        customModelInput.setText(model);
+    }
+
+    private void save() {
+        String key = keyInput.getText() == null ? "" : keyInput.getText().toString().trim();
+        if (key.isEmpty()) {
+            Toast.makeText(this, R.string.settings_key_required, Toast.LENGTH_LONG).show();
+            return;
+        }
+        int position = modelSpinner.getSelectedItemPosition();
+        String model;
+        if (position == modelOptions.length - 1) {
+            String custom = customModelInput.getText() == null
+                    ? "" : customModelInput.getText().toString().trim();
+            model = custom.isEmpty() ? Prefs.DEFAULT_MODEL : custom;
+        } else {
+            model = modelOptions[position];
+        }
+
+        String prompt = promptInput.getText() == null
+                ? "" : promptInput.getText().toString().trim();
+
+        Prefs.setApiKey(this, key);
+        Prefs.setModel(this, model);
+        Prefs.setSystemPrompt(this, prompt);
+        Prefs.setRouteGlasses(this, routeGlassesSwitch.isChecked());
+
+        Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
+        finish();
+    }
+
+    private void updateGlassesInfo() {
+        String name = Prefs.glassesName(this);
+        String address = Prefs.glassesAddress(this);
+        String bonded = AudioRouter.bondedGlassesSummary(this);
+        StringBuilder builder = new StringBuilder();
+        if (name == null || name.isEmpty()) {
+            builder.append(getString(R.string.settings_glasses_none));
+        } else {
+            builder.append("안경: ").append(name);
+            if (address != null && !address.isEmpty()) {
+                builder.append(" (").append(address).append(")");
+            }
+        }
+        if (bonded != null && !bonded.isEmpty()) {
+            builder.append("\n블루투스 페어링됨: ").append(bonded);
+        } else {
+            builder.append("\n블루투스 페어링: 아직 안 됨 — [블루투스 페어링]을 눌러 주세요");
+        }
+        glassesInfo.setText(builder.toString());
+    }
+
+    private void setInfo(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                glassesInfo.setText(text);
+            }
+        });
+    }
+
+    // ---- GlassesBle.Listener ----
+
+    @Override
+    public void onScan(boolean scanning) {
+        if (scanning) {
+            setInfo(getString(R.string.settings_scanning));
+        }
+    }
+
+    @Override
+    public void onStatus(String summary) {
+        setInfo(summary);
+    }
+
+    @Override
+    public void onNote(String text) {
+        setInfo(text);
+        updateGlassesInfoLater();
+    }
+
+    private void updateGlassesInfoLater() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                String name = Prefs.glassesName(SettingsActivity.this);
+                if (name != null && !name.isEmpty()) {
+                    // 안경을 찾은 뒤에는 페어링 안내도 함께 갱신한다.
+                    String bonded = AudioRouter.bondedGlassesSummary(SettingsActivity.this);
+                    if (bonded != null && !bonded.isEmpty()) {
+                        glassesInfo.append("\n블루투스 페어링됨: " + bonded);
+                    }
+                }
+            }
+        });
+    }
+}

@@ -1,0 +1,333 @@
+package com.kangseongsig.w630t;
+
+import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.session.MediaSession;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends AppCompatActivity implements LiveSessionService.Listener {
+
+    private static final int REQUEST_PERMISSIONS = 101;
+
+    private TextView statusText;
+    private TextView glassesText;
+    private TextView transcriptText;
+    private ScrollView transcriptScroll;
+    private Button startButton;
+
+    private final StringBuilder transcript = new StringBuilder();
+    private MediaSession mediaSession;
+    private GlassesBle glassesBle;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        statusText = findViewById(R.id.statusText);
+        glassesText = findViewById(R.id.glassesText);
+        transcriptText = findViewById(R.id.transcriptText);
+        transcriptScroll = findViewById(R.id.transcriptScroll);
+        startButton = findViewById(R.id.startButton);
+
+        startButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleSession();
+            }
+        });
+
+        findViewById(R.id.settingsButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
+
+        findViewById(R.id.checkButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkGlasses();
+            }
+        });
+
+        glassesBle = new GlassesBle(this);
+        setupMediaSession();
+        refreshGlassesLine();
+        ensurePermissions();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        LiveSessionService.setListener(this);
+        renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
+        refreshGlassesLine();
+    }
+
+    @Override
+    protected void onDestroy() {
+        LiveSessionService.setListener(null);
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+            mediaSession.release();
+            mediaSession = null;
+        }
+        if (glassesBle != null) {
+            glassesBle.destroy();
+        }
+        super.onDestroy();
+    }
+
+    /** 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끈다(펌웨어에 따라 동작). */
+    private void setupMediaSession() {
+        mediaSession = new MediaSession(this, "w630t-live");
+        mediaSession.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPlay() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!LiveSessionService.isRunning()) {
+                            startLive();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onPause() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        stopLive();
+                    }
+                });
+            }
+        });
+        mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        mediaSession.setActive(true);
+    }
+
+    private String[] requiredPermissions() {
+        List<String> permissions = new ArrayList<>();
+        permissions.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            permissions.add(Manifest.permission.BLUETOOTH_SCAN);
+            permissions.add(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        return permissions.toArray(new String[0]);
+    }
+
+    private String[] missingPermissions() {
+        List<String> missing = new ArrayList<>();
+        for (String permission : requiredPermissions()) {
+            if (ContextCompat.checkSelfPermission(this, permission)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(permission);
+            }
+        }
+        return missing.toArray(new String[0]);
+    }
+
+    private void ensurePermissions() {
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_PERMISSIONS) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, R.string.main_mic_permission, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void toggleSession() {
+        if (LiveSessionService.isRunning()) {
+            stopLive();
+        } else {
+            startLive();
+        }
+    }
+
+    private void startLive() {
+        if (Prefs.apiKey(this).isEmpty()) {
+            Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return;
+        }
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+            return;
+        }
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_START);
+        intent.putExtra(LiveSessionService.EXTRA_ROUTE_GLASSES, Prefs.routeGlasses(this));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
+        renderRunning(true, "연결 중…");
+    }
+
+    private void stopLive() {
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_STOP);
+        startService(intent);
+        renderRunning(false, "대기 중");
+    }
+
+    private void checkGlasses() {
+        glassesText.setText("안경 상태 확인 중…");
+        GlassesBle.Listener bleListener = new GlassesBle.Listener() {
+            @Override
+            public void onScan(boolean scanning) {
+            }
+
+            @Override
+            public void onStatus(final String summary) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        glassesText.setText(summary);
+                    }
+                });
+            }
+
+            @Override
+            public void onNote(final String text) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        glassesText.setText(text);
+                    }
+                });
+            }
+        };
+        glassesBle.startScan(bleListener);
+        glassesBle.connectToSaved();
+    }
+
+    private void refreshGlassesLine() {
+        String name = Prefs.glassesName(this);
+        boolean route = Prefs.routeGlasses(this);
+        if (!route) {
+            glassesText.setText("폰 스피커/마이크로 대화");
+            return;
+        }
+        String bonded = AudioRouter.bondedGlassesSummary(this);
+        if (bonded != null && !bonded.isEmpty()) {
+            glassesText.setText("안경(블루투스): " + bonded);
+        } else if (name != null && !name.isEmpty()) {
+            glassesText.setText("안경: " + name + " — 아직 블루투스 페어링되지 않음 (설정에서 페어링)");
+        } else {
+            glassesText.setText(R.string.settings_glasses_none);
+        }
+    }
+
+    private void renderRunning(boolean isRunning, String status) {
+        statusText.setText(status == null ? "" : status);
+        startButton.setText(isRunning ? R.string.main_stop : R.string.main_start);
+    }
+
+    private void appendTranscript(String who, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        transcript.append(who).append(": ").append(text).append("\n");
+        if (transcript.length() > 8000) {
+            transcript.delete(0, transcript.length() - 6000);
+        }
+        transcriptText.setText(transcript.toString());
+        transcriptScroll.post(new Runnable() {
+            @Override
+            public void run() {
+                transcriptScroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    // ---- LiveSessionService.Listener ----
+
+    @Override
+    public void onSession(final String status, final boolean isRunning) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                renderRunning(isRunning, status);
+            }
+        });
+    }
+
+    @Override
+    public void onRoute(final String description) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                glassesText.setText(description);
+            }
+        });
+    }
+
+    @Override
+    public void onInputText(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                appendTranscript("나", text);
+            }
+        });
+    }
+
+    @Override
+    public void onOutputText(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                appendTranscript("AI", text);
+            }
+        });
+    }
+
+    @Override
+    public void onError(final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                appendTranscript("오류", message);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+}
