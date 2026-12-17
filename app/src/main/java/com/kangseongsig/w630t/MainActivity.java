@@ -138,8 +138,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         presetSpinner.setAdapter(adapter);
         presetSpinner.setSelection(Math.min(Prefs.preset(this), presets.length - 1));
         presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            private boolean firstCallback = true;
+
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (firstCallback) {
+                    // 화면이 처음 그려질 때 들어오는 콜백은 저장된 값을 되쓰지 않는다.
+                    firstCallback = false;
+                    return;
+                }
                 boolean changed = position != Prefs.preset(MainActivity.this);
                 Prefs.setPreset(MainActivity.this, position);
                 if (changed && LiveSessionService.isRunning()) {
