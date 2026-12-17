@@ -4,18 +4,24 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.SearchManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+
+import org.json.JSONObject;
 
 /**
  * 화면이 꺼져 있어도(폰을 주머니에 넣어도) 마이크와 대화가 계속되도록 하는 포그라운드 서비스.
@@ -25,6 +31,7 @@ public class LiveSessionService extends Service {
 
     private static final String TAG = "LiveSession";
     private static final String CHANNEL_ID = "live_session";
+    private static final String ACTION_CHANNEL_ID = "voice_actions";
     private static final int NOTIFICATION_ID = 1001;
 
     public static final String ACTION_START = "com.kangseongsig.w630t.action.START";
@@ -52,6 +59,7 @@ public class LiveSessionService extends Service {
     private GeminiLiveClient client;
     private AudioEngine audio;
     private AudioRouter router;
+    private final StringBuilder sessionText = new StringBuilder();
 
     public static void setListener(Listener value) {
         listener = value;
@@ -135,16 +143,22 @@ public class LiveSessionService extends Service {
         }
 
         running = true;
+        sessionText.setLength(0);
         status("연결 준비 중…", true);
 
         audio = new AudioEngine();
         router = new AudioRouter(this);
 
+        String prompt = (Prefs.preset(this) == 0)
+                ? Prefs.systemPrompt(this)
+                : promptForPreset(Prefs.preset(this));
+
         client = new GeminiLiveClient(
                 apiKey,
                 Prefs.model(this),
-                Prefs.systemPrompt(this),
+                prompt,
                 Prefs.voice(this),
+                Prefs.voiceCommands(this),
                 liveListener);
 
         router.start(routeGlasses, Prefs.glassesAddress(this), new AudioRouter.Callback() {
@@ -181,6 +195,107 @@ public class LiveSessionService extends Service {
         client.connect();
     }
 
+    private String promptForPreset(int preset) {
+        switch (preset) {
+            case 1:
+                return getString(R.string.preset_prompt_interpreter);
+            case 2:
+                return getString(R.string.preset_prompt_drive);
+            default:
+                return getString(R.string.preset_prompt_free);
+        }
+    }
+
+    private String presetName() {
+        String[] presets = getResources().getStringArray(R.array.presets);
+        int index = Prefs.preset(this);
+        return (index >= 0 && index < presets.length) ? presets[index] : presets[0];
+    }
+
+    /**
+     * Gemini가 돌려준 함수 호출(음성 명령)을 실행하고 결과를 돌려준다.
+     * 화면이 커져 있으면 해당 앱을 바로 열고, 화면이 꺼져 있으면 알림으로 대신 띄운다.
+     */
+    private void handleToolCall(final String id, final String name, final String argsJson) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                String result = "ok";
+                try {
+                    JSONObject args = new JSONObject(argsJson == null ? "{}" : argsJson);
+                    if ("open_navigation".equals(name)) {
+                        String destination = args.optString("destination", "").trim();
+                        if (destination.isEmpty()) {
+                            result = "no_destination";
+                        } else {
+                            openNavigation(destination);
+                        }
+                    } else if ("play_music".equals(name)) {
+                        String query = args.optString("query", "").trim();
+                        if (query.isEmpty()) {
+                            result = "no_query";
+                        } else {
+                            playMusic(query);
+                        }
+                    } else {
+                        result = "unsupported";
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "tool call failed", e);
+                    result = "error";
+                }
+                GeminiLiveClient active = client;
+                if (active != null) {
+                    active.sendToolResponse(id, name, result);
+                }
+            }
+        });
+    }
+
+    private void openNavigation(String destination) {
+        Intent intent = new Intent(Intent.ACTION_VIEW,
+                Uri.parse("geo:0,0?q=" + Uri.encode(destination)));
+        launchOrNotify(intent, "길 안내: " + destination);
+    }
+
+    private void playMusic(String query) {
+        Intent intent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+        intent.putExtra(SearchManager.QUERY, query);
+        launchOrNotify(intent, "음악 재생: " + query);
+    }
+
+    private void launchOrNotify(Intent intent, String title) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (AppState.isVisible()) {
+            try {
+                startActivity(intent);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "startActivity failed", e);
+            }
+        }
+        try {
+            int requestCode = (int) (System.currentTimeMillis() % 100000);
+            PendingIntent pending = PendingIntent.getActivity(this, requestCode, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new NotificationCompat.Builder(this, ACTION_CHANNEL_ID)
+                    .setContentTitle(title)
+                    .setContentText("눌러서 열기")
+                    .setSmallIcon(R.drawable.ic_stat_live)
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build();
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify(requestCode, notification);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "notify failed", e);
+        }
+    }
+
     private void stopSession() {
         running = false;
         GeminiLiveClient activeClient = client;
@@ -199,8 +314,19 @@ public class LiveSessionService extends Service {
             activeRouter.stop();
         }
         status("대기 중", false);
+        saveNote();
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         stopSelf();
+    }
+
+    /** 대화가 끝나면 노트로 남긴다. (기록 화면에서 다시 볼 수 있다) */
+    private void saveNote() {
+        String text = sessionText.toString();
+        sessionText.setLength(0);
+        if (text.trim().isEmpty()) {
+            return;
+        }
+        NoteStore.save(this, presetName(), text);
     }
 
     private void status(String text, boolean isRunning) {
@@ -252,6 +378,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onInputTranscript(final String text) {
+            sessionText.append("나: ").append(text).append('\n');
             main.post(new Runnable() {
                 @Override
                 public void run() {
@@ -265,6 +392,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onOutputTranscript(final String text) {
+            sessionText.append("AI: ").append(text).append('\n');
             main.post(new Runnable() {
                 @Override
                 public void run() {
@@ -286,6 +414,11 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+        }
+
+        @Override
+        public void onToolCall(String id, String name, String argsJson) {
+            handleToolCall(id, name, argsJson);
         }
 
         @Override
@@ -328,5 +461,10 @@ public class LiveSessionService extends Service {
                 getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW);
         channel.setDescription(getString(R.string.notif_text));
         manager.createNotificationChannel(channel);
+
+        NotificationChannel actions = new NotificationChannel(ACTION_CHANNEL_ID,
+                getString(R.string.notif_action_channel), NotificationManager.IMPORTANCE_HIGH);
+        actions.setDescription(getString(R.string.settings_voice_commands_note));
+        manager.createNotificationChannel(actions);
     }
 }

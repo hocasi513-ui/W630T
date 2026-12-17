@@ -24,6 +24,8 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private EditText customModelInput;
     private EditText promptInput;
     private SwitchCompat routeGlassesSwitch;
+    private SwitchCompat readNotificationsSwitch;
+    private SwitchCompat voiceCommandsSwitch;
     private TextView glassesInfo;
 
     private GlassesBle glassesBle;
@@ -39,6 +41,8 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         customModelInput = findViewById(R.id.customModelInput);
         promptInput = findViewById(R.id.promptInput);
         routeGlassesSwitch = findViewById(R.id.routeGlassesSwitch);
+        readNotificationsSwitch = findViewById(R.id.readNotificationsSwitch);
+        voiceCommandsSwitch = findViewById(R.id.voiceCommandsSwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
 
         glassesBle = new GlassesBle(this);
@@ -63,8 +67,17 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         keyInput.setText(Prefs.apiKey(this));
         promptInput.setText(Prefs.systemPrompt(this));
         routeGlassesSwitch.setChecked(Prefs.routeGlasses(this));
+        readNotificationsSwitch.setChecked(Prefs.readNotifications(this));
+        voiceCommandsSwitch.setChecked(Prefs.voiceCommands(this));
         selectModel(Prefs.model(this));
         updateGlassesInfo();
+
+        findViewById(R.id.openNotificationSettingsButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openNotificationAccessSettings();
+            }
+        });
 
         findViewById(R.id.openKeyPageButton).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -149,9 +162,25 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         Prefs.setModel(this, model);
         Prefs.setSystemPrompt(this, prompt);
         Prefs.setRouteGlasses(this, routeGlassesSwitch.isChecked());
+        Prefs.setReadNotifications(this, readNotificationsSwitch.isChecked());
+        Prefs.setVoiceCommands(this, voiceCommandsSwitch.isChecked());
 
         Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show();
         finish();
+    }
+
+    /** 안드로이드 설정의 "알림 접근" 목록으로 이동한다. */
+    private void openNotificationAccessSettings() {
+        try {
+            startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+                Toast.makeText(this, R.string.settings_open_notification_settings,
+                        Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void updateGlassesInfo() {

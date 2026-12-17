@@ -8,7 +8,6 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
@@ -17,6 +16,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 /**
  * 개인 Gemini API 키로 Gemini Live(BidiGenerateContent) WebSocket 에 직접 붙는 클라이언트.
@@ -52,6 +52,8 @@ public class GeminiLiveClient {
 
         void onTurnComplete();
 
+        void onToolCall(String id, String name, String argsJson);
+
         void onError(String message);
     }
 
@@ -68,6 +70,7 @@ public class GeminiLiveClient {
     private volatile boolean stopped = true;
     private volatile String resumptionHandle = null;
     private volatile long lastSendMs = 0L;
+    private volatile boolean useTools;
     private int attempt = 0;
 
     private final Runnable keepAlive = new Runnable() {
@@ -84,11 +87,12 @@ public class GeminiLiveClient {
     };
 
     public GeminiLiveClient(String apiKey, String model, String systemPrompt, String voiceName,
-                            Listener listener) {
+                            boolean toolsEnabled, Listener listener) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = (model == null || model.trim().isEmpty()) ? Prefs.DEFAULT_MODEL : model.trim();
         this.systemPrompt = systemPrompt == null ? "" : systemPrompt.trim();
         this.voiceName = voiceName == null ? "" : voiceName.trim();
+        this.useTools = toolsEnabled;
         this.listener = listener;
         this.http = new OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -189,10 +193,8 @@ public class GeminiLiveClient {
             }
 
             @Override
-            public void onMessage(WebSocket webSocket, ByteBuffer bytes) {
-                byte[] buffer = new byte[bytes.remaining()];
-                bytes.get(buffer);
-                handleMessage(new String(buffer, StandardCharsets.UTF_8));
+            public void onMessage(WebSocket webSocket, ByteString bytes) {
+                handleMessage(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
             }
 
             @Override
@@ -265,12 +267,78 @@ public class GeminiLiveClient {
             compression.put("slidingWindow", slidingWindow);
             setup.put("contextWindowCompression", compression);
 
+            if (useTools) {
+                JSONObject tool = new JSONObject();
+                tool.put("functionDeclarations", buildToolDeclarations());
+                setup.put("tools", new JSONArray().put(tool));
+            }
+
             JSONObject root = new JSONObject();
             root.put("setup", setup);
             return root.toString();
         } catch (Exception e) {
             Log.e(TAG, "buildSetup failed", e);
             return "{\"setup\":{\"model\":\"models/" + model + "\"}}";
+        }
+    }
+
+    /**
+     * 음성 명령용 함수 선언. Gemini가 "지도 열어줘" 같은 말을 알아듣고 toolCall 로 돌려준다.
+     */
+    private JSONArray buildToolDeclarations() throws Exception {
+        JSONArray declarations = new JSONArray();
+
+        JSONObject mapsParams = new JSONObject();
+        mapsParams.put("type", "OBJECT");
+        JSONObject mapsProps = new JSONObject();
+        mapsProps.put("destination", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "가고 싶은 장소나 주소 (예: 강남역, 집, 편의점)"));
+        mapsParams.put("properties", mapsProps);
+        mapsParams.put("required", new JSONArray().put("destination"));
+
+        declarations.put(new JSONObject()
+                .put("name", "open_navigation")
+                .put("description", "사용자가 특정 장소로 길 안내를 원할 때 지도/내비게이션 앱을 연다.")
+                .put("parameters", mapsParams));
+
+        JSONObject musicParams = new JSONObject();
+        musicParams.put("type", "OBJECT");
+        JSONObject musicProps = new JSONObject();
+        musicProps.put("query", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "재생하고 싶은 노래, 가수, 장르 (예: 조용한 피아노, 아이유)"));
+        musicParams.put("properties", musicProps);
+        musicParams.put("required", new JSONArray().put("query"));
+
+        declarations.put(new JSONObject()
+                .put("name", "play_music")
+                .put("description", "사용자가 노래나 음악 재생을 원할 때 음악 앱에서 재생을 시작한다.")
+                .put("parameters", musicParams));
+
+        return declarations;
+    }
+
+    /** 한 함수 호출의 결과를 돌려준다. */
+    public void sendToolResponse(String id, String name, String result) {
+        WebSocket ws = socket;
+        if (ws == null) {
+            return;
+        }
+        try {
+            JSONObject response = new JSONObject();
+            response.put("result", result);
+            JSONObject functionResponse = new JSONObject();
+            functionResponse.put("id", id == null ? "" : id);
+            functionResponse.put("name", name);
+            functionResponse.put("response", response);
+            JSONObject root = new JSONObject();
+            root.put("toolResponse", new JSONObject()
+                    .put("functionResponses", new JSONArray().put(functionResponse)));
+            ws.send(root.toString());
+            lastSendMs = System.currentTimeMillis();
+        } catch (Exception e) {
+            Log.w(TAG, "sendToolResponse failed", e);
         }
     }
 
@@ -284,6 +352,27 @@ public class GeminiLiveClient {
             JSONObject error = message.optJSONObject("error");
             if (error != null) {
                 String text = error.optString("message", raw);
+                if (useTools && !ready) {
+                    // 이 모델이 함수 선언을 받지 않는다면 도구 없이 한 번 더 시도한다.
+                    useTools = false;
+                    Log.w(TAG, "setup with tools failed, retrying without tools: " + text);
+                    WebSocket ws = socket;
+                    socket = null;
+                    if (ws != null) {
+                        try {
+                            ws.close(1000, "retryWithoutTools");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    attempt = 0;
+                    main.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            openSocket();
+                        }
+                    }, 500L);
+                    return;
+                }
                 listener.onError("Gemini 오류: " + text);
                 return;
             }
@@ -301,6 +390,26 @@ public class GeminiLiveClient {
                 String handle = resumption.optString("newHandle", "");
                 if (handle != null && !handle.isEmpty()) {
                     resumptionHandle = handle;
+                }
+            }
+
+            JSONObject toolCall = message.optJSONObject("toolCall");
+            if (toolCall != null) {
+                JSONArray calls = toolCall.optJSONArray("functionCalls");
+                if (calls != null) {
+                    for (int i = 0; i < calls.length(); i++) {
+                        JSONObject call = calls.optJSONObject(i);
+                        if (call == null) {
+                            continue;
+                        }
+                        String name = call.optString("name", "");
+                        if (name.isEmpty()) {
+                            continue;
+                        }
+                        String id = call.optString("id", "");
+                        JSONObject args = call.optJSONObject("args");
+                        listener.onToolCall(id, name, args == null ? "{}" : args.toString());
+                    }
                 }
             }
 

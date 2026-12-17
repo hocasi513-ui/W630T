@@ -55,6 +55,39 @@ public final class Prefs {
         return get(context).getString("voice", "");
     }
 
+    /** 0: 자유 대화, 1: 통역, 2: 운전·이동 */
+    public static int preset(Context context) {
+        return get(context).getInt("preset", 0);
+    }
+
+    public static void setPreset(Context context, int value) {
+        get(context).edit().putInt("preset", value).apply();
+    }
+
+    public static boolean readNotifications(Context context) {
+        return get(context).getBoolean("read_notifications", false);
+    }
+
+    public static void setReadNotifications(Context context, boolean value) {
+        get(context).edit().putBoolean("read_notifications", value).apply();
+    }
+
+    public static boolean voiceCommands(Context context) {
+        return get(context).getBoolean("voice_commands", true);
+    }
+
+    public static void setVoiceCommands(Context context, boolean value) {
+        get(context).edit().putBoolean("voice_commands", value).apply();
+    }
+
+    public static boolean seenGuide(Context context) {
+        return get(context).getBoolean("seen_guide", false);
+    }
+
+    public static void setSeenGuide(Context context, boolean value) {
+        get(context).edit().putBoolean("seen_guide", value).apply();
+    }
+
     public static boolean routeGlasses(Context context) {
         return get(context).getBoolean("route_glasses", true);
     }

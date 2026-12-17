@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
 import android.util.Log;
@@ -122,7 +123,13 @@ public class AudioRouter {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             audioManager.setSpeakerphoneOn(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.setCommunicationDevice(device);
+                AudioDeviceInfo scoDevice = findScoDevice();
+                if (scoDevice != null) {
+                    audioManager.setCommunicationDevice(scoDevice);
+                } else {
+                    audioManager.startBluetoothSco();
+                    audioManager.setBluetoothScoOn(true);
+                }
             } else {
                 audioManager.startBluetoothSco();
                 audioManager.setBluetoothScoOn(true);
@@ -136,6 +143,23 @@ public class AudioRouter {
             Log.w(TAG, "route failed", e);
             routeToPhone("안경 오디오 연결에 실패해 폰 스피커로 대화합니다");
         }
+    }
+
+    /** 안드로이드 12+ 에서 통화용으로 쓸 수 있는 블루투스 SCO 출력 기기를 찾는다. */
+    private AudioDeviceInfo findScoDevice() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null;
+        }
+        try {
+            for (AudioDeviceInfo info : audioManager.getAvailableCommunicationDevices()) {
+                if (info.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    return info;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getAvailableCommunicationDevices failed", e);
+        }
+        return null;
     }
 
     private void routeToPhone(String description) {

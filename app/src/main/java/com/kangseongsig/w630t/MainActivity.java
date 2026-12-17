@@ -7,8 +7,11 @@ import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -29,6 +32,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView transcriptText;
     private ScrollView transcriptScroll;
     private Button startButton;
+    private Spinner presetSpinner;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -44,6 +48,9 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         transcriptText = findViewById(R.id.transcriptText);
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
+        presetSpinner = findViewById(R.id.presetSpinner);
+
+        setupPresetSpinner();
 
         startButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -66,6 +73,24 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        findViewById(R.id.logButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, LogActivity.class));
+            }
+        });
+
+        findViewById(R.id.guideButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, GuideActivity.class));
+            }
+        });
+
+        if (!Prefs.seenGuide(this)) {
+            startActivity(new Intent(this, GuideActivity.class));
+        }
+
         glassesBle = new GlassesBle(this);
         setupMediaSession();
         refreshGlassesLine();
@@ -75,9 +100,19 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     @Override
     protected void onResume() {
         super.onResume();
+        AppState.setVisible(true);
         LiveSessionService.setListener(this);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
         refreshGlassesLine();
+        if (presetSpinner.getSelectedItemPosition() != Prefs.preset(this)) {
+            presetSpinner.setSelection(Prefs.preset(this));
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        AppState.setVisible(false);
+        super.onPause();
     }
 
     @Override
@@ -92,6 +127,31 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             glassesBle.destroy();
         }
         super.onDestroy();
+    }
+
+    /** 자유 대화 · 통역 · 운전(짧게) 모드 선택. 다음 대화 시작부터 적용된다. */
+    private void setupPresetSpinner() {
+        final String[] presets = getResources().getStringArray(R.array.presets);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, presets);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        presetSpinner.setAdapter(adapter);
+        presetSpinner.setSelection(Math.min(Prefs.preset(this), presets.length - 1));
+        presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                boolean changed = position != Prefs.preset(MainActivity.this);
+                Prefs.setPreset(MainActivity.this, position);
+                if (changed && LiveSessionService.isRunning()) {
+                    Toast.makeText(MainActivity.this,
+                            "모드는 다음 대화 시작부터 적용됩니다.", Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
     }
 
     /** 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끈다(펌웨어에 따라 동작). */

@@ -1,74 +1,72 @@
 # W630T 라이브 (W630T Gemini Live)
 
-W630T AI 안경(HeyCyan 계열)과 **개인 Gemini API 키**로 Gemini Live 실시간 음성 대화를 쓰기 위한 안드로이드 앱입니다.
+W630T AI 안경(HeyCyan 계열)과 **개인 Gemini API 키**로 Gemini Live 실시간 음성 대화를 쓰는 안드로이드 앱입니다.
 CyanBridge 같은 앱의 하루 사용 시간 제한 없이, 자기 API 키로 쓰는 것이 목표입니다.
 
-APK는 GitHub Actions가 자동으로 빌드해서 Release에 올립니다. 폰에서는 아래 주소만 열면 됩니다.
+## 폰에 설치하기
 
 ```
 https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 ```
 
-## 폰에 설치하기 (안드로이드)
-
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
 3. 앱 이름은 **W630T 라이브** 입니다
 
+## 되는 기능
+
+| 기능 | 설명 |
+| --- | --- |
+| Gemini Live 실시간 대화 | 개인 API 키로 직접 연결. 하루 사용 시간 제한 없음(구글 API 사용량/요금 기준). 끊기면 세션을 이어서 자동 재연결 |
+| 안경 마이크·스피커 | 블루투스 통화(HFP) 경로로 안경에 대고 말하고 안경으로 답을 듣기. 안경이 없으면 폰 마이크/스피커로 자동 전환 |
+| 안경 상태 | BLE로 연결 확인, 표준 배터리·펌웨어 서비스가 있으면 배터리 %/펌웨어 표시 |
+| 3가지 모드 | **자유 대화**(기본 비서) · **통역 (한↔영)** · **운전·이동**(한 문장으로 짧게) |
+| 화면 꺼짐 유지 | 포그라운드 서비스라 폰을 주머니에 넣어도 대화가 계속됨 |
+| 대화 화면 자막 | 내가 한 말과 AI 답변이 화면에 함께 표시됨 |
+| 자동 노트 | 대화를 마치면 노트로 자동 저장 → 메인 화면 [기록]에서 다시 보기 |
+| 알림 읽어주기 | 카카오톡·문자·텔레그램·왓츠앱·라인·밴드 알림을 TTS로 읽어 줌(안경 스피커) |
+| 음성 명령 | "○○까지 길 안내해줘", "○○ 음악 틀어줘" → Gemini가 지도/음악 앱을 열어 줌 |
+| 안내 화면 | 처음 실행하면 단계별 안내가 자동으로 뜸 ([도움말]로 다시 보기) |
+
 ## 처음 설정
 
-1. **Gemini API 키 발급**: https://aistudio.google.com/apikey 에서 Google 계정으로 로그인 → `Create API key` → 키 복사 (`AIza...`)
-2. 앱에서 **설정** → API 키 칸에 붙여넣기 → **저장**
-3. 모델은 기본 `gemini-live-1` 그대로 두면 됩니다. (다른 Live 모델을 쓰려면 목록에서 선택)
-4. AI 성격(시스템 프롬프트)은 기본값이 한국어 짧은 답변으로 되어 있습니다. 원하면 고치세요.
+1. **Gemini API 키 발급**: https://aistudio.google.com/apikey → `Create API key` → `AIza...` 복사
+2. 앱 **설정** → API 키 붙여넣기 → **저장**
+3. 모델은 기본 `gemini-live-1` 그대로 두면 됩니다
+4. 알림 읽어주기를 쓸 경우: **설정** → [알림 접근 설정 열기] → 목록에서 **W630T 라이브** 허용
 
-> API 키는 폰의 앱 저장소(SharedPreferences)에만 저장되고, Google Gemini 서버(`generativelanguage.googleapis.com`)로만 전송됩니다. 코드에는 키가 들어 있지 않습니다.
+> API 키는 폰의 앱 저장소(SharedPreferences)에만 저장되고 `generativelanguage.googleapis.com` 으로만 전송됩니다. 코드에는 키가 없습니다.
 
 ## W630T 안경 연결
 
-안경 소리(마이크·스피커)를 쓰려면 **블루투스 통화(HFP) 페어링**이 되어 있어야 합니다.
-
-1. 안경 전원을 켜고 폰 가까이 둡니다 (기존 Prism Pro 앱은 완전히 종료)
-2. 앱 **설정** → **안경 찾기 (BLE)** : 안경이 광고하는 HeyCyan BLE 서비스를 찾아 이름/주소를 저장하고, 배터리·펌웨어가 있으면 표시합니다
-3. 앱 **설정** → **블루투스 페어링** : 이미 다른 앱으로 페어링한 적이 있으면 바로 "이미 페어링됨"으로 나오고, 아니면 페어링 확인 창이 뜹니다 → 확인
+1. 안경 전원을 켜고 폰 가까이 (기존 Prism Pro 앱은 완전히 종료)
+2. **설정** → **안경 찾기 (BLE)** → 안경이 잡히면 이름/주소가 저장되고 상태가 표시됨
+3. **설정** → **블루투스 페어링** → 폰 화면의 확인 창 누르기
+   (예전에 Prism Pro 등으로 페어링한 적이 있으면 "이미 페어링됨"으로 나옵니다)
 4. **안경으로 대화하기** 스위치가 켜져 있는지 확인 → **저장**
-
-안경이 연결돼 있지 않으면 자동으로 **폰 마이크/스피커**로 대화합니다 (앱 화면에 어디로 나가는지 표시됩니다).
 
 ## 대화하기
 
-- 메인 화면에서 **대화 시작** → Gemini가 연결되면 "대화 중"으로 바뀝니다
-- 안경(또는 폰)에 대고 말하면 AI가 음성으로 답합니다. 화면에 대화 내용도 함께 표시됩니다
-- **대화 종료**를 누르거나 알림의 **중지**를 누르면 끝납니다
-- 화면이 꺼져도 대화가 유지됩니다 (포그라운드 서비스, 알림 표시됨)
-
-### 안경 버튼으로 켜고 끄기
-
-안경 버튼이 **미디어 키(재생/일시정지)** 로 들어오는 펌웨어라면, 앱이 그 신호를 받아 대화를 켜고 끕니다.
-일부 펌웨어는 제조사 앱에만 버튼 신호를 보내므로, 이 경우 안경 버튼은 동작하지 않습니다.
+- 메인 화면에서 모드(자유/통역/운전)를 고르고 **대화 시작**
+- "대화 중"이 되면 안경이나 폰에 대고 말합니다. 답은 안경 스피커로, 글은 화면에
+- **대화 종료** 또는 알림의 **중지** → 대화가 노트로 저장됨
 
 ## 동작 방식 (개발 메모)
 
 - **Gemini Live**: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=...`
   - 입력 16kHz mono PCM16 (`audio/pcm;rate=16000`), 출력 24kHz mono PCM16
-  - `sessionResumption` 핸들로 끊김·세션 교체(`goAway`) 후 이어서 자동 재연결
-  - 120초 무입력 타임아웃을 피하려고 조용할 때 40ms 무음을 보냄
-- **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7` 를 광고/노출.
-  상태 확인(연결, 표준 배터리 0x180F·펌웨어 0x180A가 있을 때)에만 쓰고, 제조사 전용 명령(사진 촬영, 버튼 이벤트, OTA)은 넣지 않았습니다.
-- **오디오 라우팅**: 블루투스 HFP. Android 12+ 는 `AudioManager.setCommunicationDevice()`, 그 아래는 `startBluetoothSco()`. 통화 모드(`MODE_IN_COMMUNICATION`)로 안경 마이크/스피커를 씁니다.
+  - `sessionResumption` 핸들로 끊김·`goAway` 후 자동 재연결, 120초 무입력 타임아웃 방지용 무음 keepalive
+  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신
+- **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`. 상태 확인에만 사용
+- **오디오 라우팅**: HFP. Android 12+ `AudioManager.getAvailableCommunicationDevices()` → `setCommunicationDevice(SCO)`, 그 아래는 `startBluetoothSco()`
+- **알림**: `NotificationListenerService` + `TextToSpeech`(USAGE_VOICE_COMMUNICATION)
 
 ## 빌드
 
-GitHub Actions (`.github/workflows/build-apk.yml`)가 `main` 브랜치에 푸시될 때마다
-`gradle assembleDebug` 로 APK를 만들고, 워크플로 아티팩트와 `latest` 릴리스에 올립니다.
-
-로컬에서 빌드하려면 JDK 17 + Android SDK(compileSdk 34)가 필요합니다:
-
 ```bash
-gradle assembleDebug   # 또는 Android Studio 에서 열고 Run
+# JDK 17 + Android SDK(compileSdk 34) 필요
+gradle assembleDebug
 ```
 
-## 아직 확인이 필요한 부분
-
-- 실제 W630T 기기에서의 블루투스 HFP 동작은 기기/펌웨어에 따라 다릅니다 (아래 문서의 "주의사항" 참고).
-- 안경이 표준 배터리 서비스를 노출하지 않으면 배터리 %는 표시되지 않습니다.
+`.github/workflows/build-apk.yml` 는 저장소에 워크플로 파일을 쓸 권한(`workflows`)이 있는 계정에서 추가하면
+푸시할 때마다 APK를 자동 빌드해 `latest` 릴리스에 올립니다.

@@ -57,10 +57,30 @@
             android:exported="false"
             android:label="@string/settings_title" />
 
+        <activity
+            android:name=".LogActivity"
+            android:exported="false"
+            android:label="@string/log_title" />
+
+        <activity
+            android:name=".GuideActivity"
+            android:exported="false"
+            android:label="@string/guide_title" />
+
         <service
             android:name=".LiveSessionService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".GlassesNotificationListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
     </application>
 
