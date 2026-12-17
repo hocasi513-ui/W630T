@@ -193,6 +193,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             permissions.add(Manifest.permission.BLUETOOTH_CONNECT);
         } else {
             permissions.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            permissions.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS);

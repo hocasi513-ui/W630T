@@ -1,0 +1,62 @@
+# 이 파일을 저장소의 .github/workflows/build-apk.yml 로 옮기면
+# 푸시할 때마다 APK를 자동 빌드해 latest 릴리스에 올립니다.
+# (GitHub App 토큰에 workflows 쓰기 권한이 없으면 Pickle이 직접 이 경로에 올릴 수 없습니다.
+#  GitHub 웹에서 이 파일을 .github/workflows/build-apk.yml 로 추가하면 동작합니다.)
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        run: gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: w630t-live-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish APK to the "latest" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create latest --repo "$GITHUB_REPOSITORY" \
+                 --title "W630T 라이브 (최신 빌드)" \
+                 --notes "코드가 바뀔 때마다 자동으로 빌드된 설치 파일입니다."
+          gh release upload latest app/build/outputs/apk/debug/app-debug.apk --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Show download link
+        run: |
+          echo "APK: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/app-debug.apk" >> "$GITHUB_STEP_SUMMARY"

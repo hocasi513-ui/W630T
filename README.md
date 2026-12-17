@@ -70,3 +70,5 @@ gradle assembleDebug
 
 `.github/workflows/build-apk.yml` 는 저장소에 워크플로 파일을 쓸 권한(`workflows`)이 있는 계정에서 추가하면
 푸시할 때마다 APK를 자동 빌드해 `latest` 릴리스에 올립니다.
+같은 내용을 `ci/build-apk.yml` 에 두었으니, GitHub 웹에서 이 파일을 `.github/workflows/build-apk.yml` 로
+추가하면 자동 빌드가 켜집니다.

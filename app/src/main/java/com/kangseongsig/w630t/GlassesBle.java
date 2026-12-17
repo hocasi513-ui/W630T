@@ -140,6 +140,7 @@ public class GlassesBle {
         handler.postDelayed(stopScanRunnable, 12_000L);
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     public void stopScan() {
         handler.removeCallbacks(stopScanRunnable);
         BluetoothLeScanner current = scanner;
@@ -436,6 +437,7 @@ public class GlassesBle {
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     public void closeGatt() {
         BluetoothGatt g = gatt;
         gatt = null;
