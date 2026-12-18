@@ -1,0 +1,16 @@
+AG66 라이브 (com.kangseongsig.ag66)
+
+이 앱은 AG66(EYEVUE·FUNSEEK 계열, EyeVue 칩) AI 안경 전용 앱입니다.
+
+다음 파일은 CyanBridge 프로젝트(com.fersaiyan.cyanbridge)의 Apache License 2.0 코드
+(shared/devices/eyevue/EyevueProtocol.kt, EyevuePhotoAssembler.kt, app/devices/eyevue/EyevueGattClient.kt,
+EyevueManager.kt, shared/devices/GlassesNameHints.kt)를 Java로 이식·번안한 것입니다:
+  - app/src/main/java/com/kangseongsig/ag66/EyevueProtocol.java
+  - app/src/main/java/com/kangseongsig/ag66/EyevuePhotoAssembler.java
+  - app/src/main/java/com/kangseongsig/ag66/EyevuePhotoResult.java
+  - app/src/main/java/com/kangseongsig/ag66/EyevueNames.java
+  - app/src/main/java/com/kangseongsig/ag66/GlassesBle.java (AG66/EyeVue BLE 경로)
+  - app/src/main/java/com/kangseongsig/ag66/GlassesCamera.java (AG66/EyeVue AI 사진 경로)
+
+Apache License, Version 2.0 전문은 LICENSE-APACHE-2.0.txt 에 있습니다.
+https://www.apache.org/licenses/LICENSE-2.0

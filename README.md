@@ -1,519 +1,91 @@
-# 에어 보이스 AI (W630T Gemini Live)
+# AG66 라이브 (AG66 / EYEVUE·FUNSEEK 전용)
 
-W630T AI 안경(HeyCyan 계열)과 **개인 Gemini API 키**로 Gemini Live 실시간 음성 대화를 쓰는 안드로이드 앱입니다.
-CyanBridge 같은 앱의 하루 사용 시간 제한 없이, 자기 API 키로 쓰는 것이 목표입니다.
+성식 님이 후배에게 구매 요청한 **AG66 (EYEVUE·FUNSEEK 계열) AI 안경**을 위해 별도로 만든 전용 앱입니다.
+기존 **에어 보이스 AI**(`com.kangseongsig.w630t`, W630T용)와 **별개 앱**이라 같은 폰에 나란히 설치할 수 있습니다.
 
-## 폰에 설치하기
+- 패키지 ID: `com.kangseongsig.ag66`
+- 앱 이름: **AG66 라이브**
+- 버전: `versionName 0.1.0` / `versionCode 1` (첫 배포)
+- 다운로드: https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk
+- 소스 브랜치: `ag66` (기존 `main` 브랜치와 `latest` 릴리스는 그대로 둡니다)
+- 소스 폴더: `/workspace/ag66-gemini-live`
 
-```
-https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
-```
+## 이 앱에 들어간 것
 
-1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
-2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.7.9)
+### 1. 검증된 v0.7.9 코어 그대로
+`w630t-gemini-live` 의 최신 `main`(v0.7.9, 에어 보이스 AI) 소스를 그대로 가져와 패키지·앱 이름·버전만 바꿨습니다.
 
-## 되는 기능
+- 기본 모델 `gemini-3.8-live` + 자동 폴백, 25초 연결 타임아웃과 단계 표시
+- 0.5초 `AudioTrack` 버퍼 + 120ms 프리버퍼
+- 대화 중 블루투스 ↔ 폰 스피커 실시간 자동 전환(`AudioDeviceCallback`), 무연결 시 폰 아래 스피커 출력, 폰 스피커 에코 잠금
+- `통역 화면` 상대 언어 선택(자동/영어/일본어/중국어/스페인어/베트남어) + 외국어 한국어 전용 규칙
+- 기기별 호출어(`헤이 제니` 등) · AI 성격 기본값(개인 이름 없음) · `🛑 앱 완전 종료`
+- 음성 명령(모드 전환·화면 열기·앱 열기·**눈앞 찍어 묻기** 등), 폰 카메라 실시간 보기, 알림 읽어주기
 
-| 기능 | 설명 |
+### 2. AG66 (EYEVUE·FUNSEEK) 안경 연결 & AI 사진 촬영 (신규)
+
+CyanBridge(`com.fersaiyan.cyanbridge`, Apache-2.0)의 EYEVUE 구현을 정밀 분석해 **순수 Java + Android BLE API**로 이식했습니다.
+**벤더 `.aar` · SDK 바이너리는 전혀 쓰지 않았습니다.** EYEVUE 연결과 AI 사진 촬영은 모두 표준 BLE GATT 프로토콜만으로 동작합니다.
+
+| 파일 | 내용 |
 | --- | --- |
-| Gemini Live 실시간 대화 | 개인 API 키로 직접 연결. 하루 사용 시간 제한 없음(구글 API 사용량/요금 기준). 끊기면 세션을 이어서 자동 재연결 |
-| **📸 눈앞 찍어 물어보기** | 안경 카메라로 지금 눈앞을 찍어 Gemini가 설명·번역·읽기를 해 줍니다. 대화 중이면 "지금 보는 거 찍어서 알려줘"라고 말해도 됩니다 |
-| 안경 마이크·스피커 | 블루투스 통화(HFP) 경로로 안경에 대고 말하고 안경으로 답을 듣기. 안경이 없으면 폰 마이크/스피커로 자동 전환 |
-| 안경 상태 | BLE로 연결 확인, 표준 배터리·펌웨어 서비스가 있으면 배터리 %/펌웨어 표시 |
-| 3가지 모드 | **자유 대화**(기본 비서) · **통역 (대면 양방향)** · **운전·이동**(한 문장으로 짧게) |
-| **🗣 대면 양방향 통역** (0.3.0) | 상대는 안경 없이. 내가 한국어로 말하면 외국어 번역이 **폰 스피커로 크게** + **화면 큰 자막**. 상대가 외국어로 말하면 한국어 번역이 **안경 스피커(내 귀)** + 화면 자막 |
-| 화면 꺼짐 유지 | 포그라운드 서비스라 폰을 주머니에 넣어도 대화가 계속됨 |
-| 대화 화면 자막 | 내가 한 말과 AI 답변이 화면에 함께 표시됨 |
-| 자동 노트 | 대화를 마치면 노트로 자동 저장 → 메인 화면 [기록]에서 다시 보기 |
-| 알림 읽어주기 | 카카오톡·문자·텔레그램·왓츠앱·라인·밴드 알림을 TTS로 읽어 줌(안경 스피커) |
-| 음성 명령 | "○○까지 길 안내해줘", "○○ 음악 틀어줘" → Gemini가 지도/음악 앱을 열어 줌 |
-| **🎙️ 말로 앱 조종** (0.5.0) | "통역으로 바꿔줘"·"자유 대화로 돌아가"·"운전 모드 켜줘" → 모드가 **바로** 바뀜. "기록 보여줘"·"설정 열어줘"·"도움말" → 해당 화면. "이제 그만"·"대화 끝내줘" → 짧게 인사하고 종료 |
-| **📹 폰 카메라 실시간** (0.5.0) | 메인 화면 [📹 폰 카메라 실시간]을 켜면 대화 중 1.8초에 한 장씩 폰 후면 카메라(640×480 JPEG)가 AI에게 전해지고, 작은 미리보기가 보입니다. "폰 카메라 켜줘/꺼줘"로도 됩니다. 대화가 끝나면 자동 OFF |
-| **🔇 다른 앱 마이크 양보** (0.7.1) | 호출 대기 중에는 통화 모드·블루투스 SCO를 잡지 않고 일반 마이크만 씁니다. 전화·카톡 통화·피클 통화·음성인식처럼 **다른 앱이 마이크를 쓰기 시작하면 즉시 마이크를 놓고**, 끝나고 2초쯤 조용해지면 다시 듣습니다. 0.7.0에서 다른 앱 통화·음성인식이 먹통이 되던 문제의 원인 수정 |
-| **🎤 대화 중 마이크 진단 · 무음 수정** (0.7.2) | 메인 화면 상태 카드에 **"대화 중 · 마이크 소리 들어오는 중"** / **"소리 없음 (음소거/마이크 확인)"** / **"마이크 잠시 멈춤"** 을 1초마다 표시합니다. 폰 경로는 통화 모드 없이 **일반 MIC** 로 열고, 오디오 초점만 잃었다고 마이크를 잠그지 않으며, 무음(0)만 나오면 MIC 소스로 자동 재시도합니다 |
-| **🔌 연결 실패 안내 · 단계 표시** (0.7.3) | 연결 중에는 상태 줄에 **"연결 중 (서버 접속)..." → "연결 중 (초기화 응답 대기)..."** 로 단계가 표시됩니다. 연결·setupComplete 가 **25초 안에 안 오면** 무한 "연결 중…"에 멈추지 않고 **"연결 실패 — 서버 접속 지연(25초)"** / **"연결 실패 — 초기화 응답 지연(25초)"** / **"연결 실패 — HTTP 403"** 처럼 어느 단계에서 멈췄는지·원인을 상태 줄·토스트·대화창에 보여 주고 마이크를 놓습니다. 이어폰(Buds)·스마트워치만 연결돼 있으면 안경으로 잡지 않고 **폰 스피커/마이크** 로 대화합니다 |
-| **🔄 블루투스 ↔ 폰 스피커 실시간 자동 전환 (0.7.8)** | 대화·통역 중에 **블루투스 이어폰(버즈·안경)을 새로 연결하면 소리가 바로 그 블루투스로**, **연결이 끊어지면 바로 폰 아래쪽 스피커로** 자동 전환됩니다(앱을 다시 시작하지 않아도 됨). `AudioManager.registerAudioDeviceCallback` 으로 오디오 장치 변화를 실시간 감지해 `commTrack.setPreferredDevice(...)` 를 즉시 다시 적용합니다. 폰 스피커로 돌아오면 에코 잠금(업링크 음소거)이 다시 켜지고, 이어폰으로 나갈 때는 풀듀플렉스가 됩니다. 메인 화면 상태 문구(`지금: …`)도 바로 바뀝니다 |
-| **📢 연결 없을 때도 폰 스피커로 (0.7.7)** | 안경도 블루투스 이어폰도 연결되지 않았을 때 일반 대화·운전·통역(내 귀) 소리가 귀에 대는 **수화기(earpiece)** 가 아니라 **폰 아래쪽 스피커**로 크게 나갑니다. 블루투스 이어폰(버즈 등)이 있으면 그 이어폰으로, 안경이 있으면 안경으로 나가는 것은 그대로입니다 |
-| **✨ AI 성격 문구 정리 (0.7.7)** | 설정의 AI 성격 기본 문구에서 **"너는 강성식 님의 AI 안경 비서 제니"** 라는 개인 지정을 빼고, **"밝고 당차고 친근한 존댓말로..."** 이후의 성격·말투 설명은 그대로 둡니다. 예전 문구가 저장돼 있던 폰은 한 번만 새 기본 문구로 바뀌고, 직접 쓴 문구는 그대로 유지됩니다 |
-| **🎧 일반 대화 버즈·안경 출력 (0.7.6)** | 일반 대화·운전 모드 소리가 **안경 → 블루투스 이어폰(갤럭시 버즈 등) → 폰 스피커** 순으로 나갑니다. 예전에는 이어폰을 끼고 있어도 폰 스피커로 고정돼 있었습니다. **통역 모드에서는 상대방용 외국어 번역만 폰 스피커**로 나가고 내 귀용 한국어 번역은 안경·이어폰으로 갑니다. 이어폰으로 들을 때는 폰 스피커 에코가 없어 제니가 말하는 중에도 말로 끊을 수 있습니다(풀듀플렉스) |
-| **🗣 통역 상대 언어 선택 (0.7.6)** | 통역 화면 맨 위 **[상대 언어]** 드롭다운에서 **자동 감지 (기본) · 영어 · 일본어 · 중국어 · 스페인어 · 베트남어**를 고릅니다. 자동 감지에서도 **한국어가 아닌 모든 외국어(일본어·중국어·영어 등)는 무조건 한국어로만** 통역하고 영어로 번역하지 않습니다. 일본어를 고르면 일본어가 들리면 무조건 한국어로, 한국어가 들리면 무조건 일본어로만 통역합니다 |
-| **🔇 폰 스피커 에코 자가-끊김 수정 (0.7.5)** | 폰 스피커로 제니 목소리가 나오는 동안 마이크 업링크를 잠가, 목소리가 마이크로 되돌아가 사용자 말 끊기로 오인되던 문제를 고쳤습니다. 자유 대화·운전·통역 모든 모드에 적용되고, 말이 끝난 뒤 잔향 350ms까지 잠근 뒤 다시 엽니다. 안경으로 대화할 때는 기존처럼 말로 끊기(풀듀플렉스)가 됩니다. `AcousticEchoCanceler`도 가능한 기기에서는 보조로 붙습니다 |
-| **🔊 목소리 끊김 수정 · 기본 모델 3.8 (0.7.4)** | 제니 목소리가 뚝뚝 끊기던 문제를 고쳤습니다. 재생 버퍼를 **약 0.17초 → 약 0.5초**(24,000바이트)로 키우고, 말이 시작될 때 **최대 120ms(9,600바이트)까지 모아 한 번에 재생**하는 지터 프리버퍼를 넣었습니다. 모델 기본값은 **`gemini-3.8-live`** 로 바뀌고(예전 `gemini-live-1` 저장값은 한 번 자동 이전), 예전 모델로 25초 안에 연결이 안 되면 `gemini-3.8-live` 로 **한 번 더 자동 시도**합니다 |
-| **🛑 앱 완전 종료** (0.7.1) | 메인 화면 맨 아래·포그라운드 알림의 **[🛑 앱 완전 종료]** 한 번으로 대화·호출 대기·폰 카메라를 끄고 마이크·블루투스 SCO·오디오 모드를 원래대로 돌린 뒤 앱을 완전히 닫습니다(호출 대기 설정도 OFF) |
-| **🎛️ 기기별 호출어 선택** (0.7.0) | 여러 폰이 한꺼번에 깨지 않도록 **기기마다 다른 호출어**를 고릅니다. 프리셋 5종(헤이 제니·헤이 루시·헤이 자비스·헤이 맥스·헤이 코코) + **영문 직접 입력**(예: `hey tony`, `computer`). 대기 중에 바꿔 저장하면 새 호출어로 **즉시** 다시 듣습니다 |
-| **👓 HeyCyan 계열 안경 지원** (0.7.0) | W630T 뿐 아니라 **W610·W610T·M88·M88Pro·M01·M02S·W640T·W650T** 등 HeyCyan 계열 전체 이름 접두사(342개)로 BLE 스캔·페어링·오디오 연결을 찾습니다. 찾은 안경이 여러 대면 목록에서 골라 등록 |
-| **🎙️ "헤이 제니" 호출 대기** (0.6.0) | 메인 화면에서 켜 두면 대화가 없을 때도 **인터넷 없이 기기 안에서만** 호출어를 듣습니다. 고른 호출어를 부르면 짧은 소리와 함께 Gemini Live 대화가 **저절로 시작**되고, 대화가 끝나면 다시 듣기로 돌아갑니다 (Vosk 오프라인 인식) |
-| **📲 말로 앱 열기·검색** (0.6.0) | "카톡 열어줘", "유튜브 켜줘", "설정 열어줘", "유튜브에서 고양이 영상 찾아줘", "네이버에서 강남 맛집 검색해줘" → 그 앱(없으면 웹)을 열거나 검색 결과를 띄웁니다 (`launch_app`, `search_in_app`) |
-| **💬 비서 "제니" 성격** (0.6.0) | 기본 성격이 밝고 당차고 친근한 존댓말로 바뀌었습니다(설정에서 직접 고쳐 쓸 수 있음) |
-| 안내 화면 | 처음 실행하면 단계별 안내가 자동으로 뜸 ([도움말]로 다시 보기) |
-| **🎨 세련된 다크 모드 UI** (0.4.0) | 옵시디언 배경(#0A0C10)·다크 서피스 카드(#141821)·헤어라인 보더(#232834)의 미니멀 하이테크 디자인. 상태 칩, 모드 카드, 그라디언트 필 시작/중지 버튼, 2열 액션 카드, 실시간 대화 카드, 스마트 안경 웨이브 적응형 아이콘 |
-
-## 처음 설정
-
-1. **Gemini API 키 발급**: https://aistudio.google.com/apikey → `Create API key` → `AIza...` 복사
-2. 앱 **설정** → API 키 붙여넣기 → **저장**
-3. 모델은 기본 `gemini-3.8-live` 그대로 두면 됩니다 (0.7.4)
-4. 알림 읽어주기를 쓸 경우: **설정** → [알림 접근 설정 열기] → 목록에서 **에어 보이스 AI** 허용
-
-> API 키는 폰의 앱 저장소(SharedPreferences)에만 저장되고 `generativelanguage.googleapis.com` 으로만 전송됩니다. 코드에는 키가 없습니다.
-
-## W630T / HeyCyan 계열 안경 연결
-
-0.7.0 부터 W630T 외에 **W610·W610T·M88·M88Pro·M01·M02S·W640T·W650T** 등 HeyCyan 계열 안경을 모두 찾습니다.
-
-1. 안경 전원을 켜고 폰 가까이 (기존 Prism Pro 앱은 완전히 종료)
-2. **설정** → **HeyCyan 안경 찾기** → 12초 동안 BLE 광고를 받아 찾은 안경을 목록에 올림(처음 잡힌 안경은 자동 저장). 여러 대면 목록에서 골라 등록
-3. **설정** → **블루투스 페어링** → 폰 화면의 확인 창 누르기
-   (예전에 Prism Pro 등으로 페어링한 적이 있으면 "이미 페어링됨"으로 나옵니다)
-4. **안경으로 대화하기** 스위치가 켜져 있는지 확인 → **저장**
-
-## 사진으로 묻기 (안경 카메라)
-
-메인 화면의 **📸 찍어서 물어보기** 를 누르면 안경 카메라로 한 장 찍어 Gemini에게 묻습니다.
-대화 중이면 "지금 보는 거 찍어서 알려줘"처럼 말해도 됩니다.
-
-화면에 진행 단계가 그대로 표시됩니다 — 막히면 어느 단계인지 알려 주세요.
-
-| 단계 | 화면 표시 |
-| --- | --- |
-| 1 | `1/4 안경 연결 중…` → BLE 연결(서비스 `de5bf728`) |
-| 2 | `2/4 사진 찍는 중…` → 화질 지정 + 촬영 명령(`0x41`) |
-| 3 | `3/4 사진 받는 중… (n/m)` → 사진 조각(`0xFD`)을 이어 붙임 |
-| 4 | `4/4 Gemini에게…` → 대화 중이면 세션에 사진을 넣어 음성 답변, 아니면 REST 답변 + TTS |
-
-- 사진은 안경에서 BLE로 받기 때문에 보통 3~15초 걸립니다(화질 4 기준, 약 20~60KB).
-- 찍히는 사진은 안경 앱이 AI에게 보여 주는 것과 같은 BLE 미리보기 사진입니다(원본 갤러리 사진은 Wi-Fi 전송이 필요).
-- 촬영 직후 안경이 `03`(거절)을 보내면 최신 펌웨어의 기기 인증이 필요한 상태입니다. Prism Pro로 한 번 연결해 인증한 뒤 다시 시도해 주세요.
-
-## 대화하기
-
-- 메인 화면에서 모드(자유/통역/운전)를 고르고 **대화 시작**
-- "대화 중"이 되면 안경이나 폰에 대고 말합니다. 답은 안경 스피커로, 글은 화면에
-- **대화 종료** 또는 알림의 **중지** → 대화가 노트로 저장됨
-
-## 🗣 대면 양방향 통역 (0.3.0)
-
-성식 님만 안경을 쓰고, 상대는 안경 없이 마주 보고 대화하는 상황을 위한 모드입니다.
-
-1. 메인 화면의 **[🗣 통역 화면]** 카드를 누르면 통역 모드로 바뀌며 큰 자막 화면(`InterpreterActivity`)이 바로 열립니다
-2. **[통역 시작]** → 통역이 시작됩니다 (화면 꺼짐 방지). 모드에서 **통역 (대면 양방향)** 을 골라도 [대화 시작]과 함께 큰 자막 화면이 뜹니다
-3. **내가 한국어로 말하면** → 외국어 번역이 **폰 스피커로 크게** 나가고, 폰 화면에 **큰 글씨**로 뜹니다 → 폰을 상대에게 보여 주세요
-4. **상대가 외국어로 말하면** → 한국어 번역이 **안경 스피커**로 내 귀에 들어오고, 화면에도 크게 뜹니다
-5. 상대가 못 들었으면 **[🔊 다시 듣기]** → 마지막 번역을 폰 스피커로 다시 읽어 줍니다
-6. 폰 스피커 소리가 작거나 안 들리면 **[폰 스피커: 강제]** → 모든 번역을 폰 스피커로 냅니다
-7. 화면(큰 글씨 영역)을 누르면 글자가 **180도 뒤집혀** 상대 쪽에서 바로 읽을 수 있습니다
-
-### 어떻게 갈라 보내나 (구현)
-
-- 출력 `AudioTrack` 을 두 개 미리 만들어 둡니다.
-  - **통화 경로**(`USAGE_VOICE_COMMUNICATION`) → 블루투스 SCO → **안경 스피커**
-  - **미디어 경로**(`USAGE_MEDIA` + `setPreferredDevice(내장 스피커)`) → **폰 스피커**
-- 어느 쪽으로 보낼지는 **자막의 언어**로 정합니다(`LangDetect`).
-  - 입력 자막이 한국어 → 이번 번역은 외국어 → 폰 스피커(상대에게). 입력 자막이 외국어 → 번역은 한국어 → 안경(내 귀)
-  - 출력 자막이 나오기 시작하면 그 언어로 한 번 더 확인하고, 다르면 즉시 바꿉니다(섞인 문장은 판단하지 않음)
-- 경로를 바꿀 때 SCO 연결을 끊지 않고 **미리 만들어 둔 트랙 사이에서 갈아타기만** 하므로 안경 마이크가 끊기지 않습니다. (SCO를 끊었다 잇는 전환은 [폰 스피커: 강제]에서만 일어납니다)
-- 폰 스피커로 번역이 나가는 동안에는 **마이크 송신을 잠시 멈춰** 폰 스피커 소리를 마이크가 다시 먹는 것을 막습니다(번역이 끝나면 0.7초 뒤 다시 엶).
-- 통역 시스템 프롬프트는 "들은 말과 반대 언어로, 통역문만, 한 문장씩"으로 바뀌었습니다.
-
-### 실기기에서 확인할 점
-
-- 폰 스피커(미디어 경로)가 실제로 폰에서 나는지 — 기기에 따라 SCO 사용 중 미디어가 블루투스로 새는 경우가 있어 [폰 스피커: 강제] 스위치를 두었습니다
-- 미디어 볼륨이 0이면 화면에 알려 줍니다(볼륨을 올려야 상대가 들음)
-- [폰 스피커: 강제]를 켜고 끌 때 안경 마이크가 0.5초쯤 끊길 수 있습니다(그래서 기본은 자동)
-
-## 🎨 디자인 시스템 (0.4.0)
-
-젠틀몬스터 / 미니멀 하이테크 감성의 다크 모드로 모든 화면을 통일했습니다.
-
-| 토큰 | 값 | 쓰임 |
-| --- | --- | --- |
-| 배경 `bg` | `#0A0C10` | 옵시디언 매트 블랙 (상태바·내비게이션바까지 동일) |
-| 카드 `surface` | `#141821` | 서피스 카드 |
-| 높은 서피스 `surface_high` | `#1A1F2B` | 입력창·보조 버튼·다이얼로그 |
-| 헤어라인 `border` | `#232834` | 1dp 보더 |
-| 타이포 `text_primary` / `text_secondary` | `#F5F7FA` / `#9AA4B5` | 화이트 / 실버 |
-| 액티브 `accent` → `accent_cyan` | `#3EE6B0` → `#5AD8E6` | 라이브·연결 활성, 시작 버튼 그라디언트 |
-| 중지/경고 `coral` / `amber` | `#FF7A66` / `#FFB454` | 중지 버튼, 경고 |
-
-- **테마**: `Theme.Material3.Dark.NoActionBar` 기반의 강제 다크 테마(`Base.Theme.W630T`). 시스템 라이트/다크 설정과 무관하게 항상 다크로 뜨고, `statusBarColor`·`navigationBarColor`·`windowBackground` 를 `#0A0C10` 으로 맞춰 화면이 상태바까지 이어집니다. (v31에서는 스플래시 배경도 `#0A0C10`)
-- **메인 화면**: 상단 아이콘 버튼(기록·도움말·설정) → 안경 상태 칩(상태 도트 + 세션 상태 + BLE/오디오 경로 + [안경 확인]) → 모드 선택 카드 → 에메랄드·시안 그라디언트 필 **[대화 시작]** (대화 중에는 코랄·앰버 **[대화 종료]**) → 2열 액션 카드 **[📸 찍어서 물어보기] · [🗣 통역 화면]** (통역 모드면 에메랄드로 강조) → 하단 실시간 대화 카드
-- **통역 화면**: 그라디언트 다크 자막 패널(둥근 28dp) + 하단 플로팅 필 컨트롤 바. 자막은 22~88sp 자동 크기, 상태·경로 칩은 상단에 작게. 시작/중지 버튼은 메인과 같은 그라디언트 필.
-- **설정·기록·안내**: 20dp 둥근 카드 섹션, 16dp 아웃라인 입력창, 에메랄드 스위치, 다크 `MaterialAlertDialog`(24dp 라운드)로 통일. 기록 목록 아이템도 다크 서피스 카드.
-- **아이콘**: `mipmap-anydpi-v26/ic_launcher` 적응형 아이콘 — 옵시디언 그라디언트 + 에메랄드 글로우 배경 위에 스마트 안경과 웨이브 아크를 벡터로 그림(모노크롬 테마 아이콘 포함).
-
-## 🎙️ 말로 앱 조종 + 📹 폰 카메라 (0.5.0)
-
-Gemini Live 의 함수 호출(tool)로 앱 자체를 말로 조종합니다. 모드를 바꾸면 **새 모드 시스템 프롬프트로 세션만 다시 연결**하고(마이크·오디오 경로는 그대로), 새 세션이 짧게 확인 인사를 합니다.
-
-| 말 | 하는 일 | 도구 |
-| --- | --- | --- |
-| "통역으로 바꿔줘", "통역 모드", "통역 화면" | 대면 양방향 통역 모드 + 통역 화면 열기(화면 꺼짐·백그라운드면 알림) | `switch_mode(mode="interpreter")` |
-| "자유 대화로", "통역 꺼줘" | 자유 대화 모드, 통역 화면이면 메인으로 복귀 | `switch_mode(mode="free")` |
-| "운전 모드", "운전 중이야" | 운전·이동 모드(한 문장으로 짧게) | `switch_mode(mode="drive")` |
-| "기록 보여줘", "대화 기록" | 대화 기록 화면 | `open_screen(screen="logs")` |
-| "설정 열어줘" / "메인 화면" / "도움말" | 해당 화면 | `open_screen(screen="settings"·"main"·"guide")` |
-| "폰 카메라 켜줘", "카메라로 봐" | 폰 후면 카메라 실시간 보기 ON | `toggle_phone_camera(on=true)` |
-| "폰 카메라 꺼줘" | OFF | `toggle_phone_camera(on=false)` |
-| "이제 그만", "대화 끝내줘", "종료해줘" | 마지막 인사 뒤 대화 종료(인사가 없으면 8초 뒤 종료), 내용은 노트로 저장 | `end_session()` |
-
-- 메인 화면 스피너에서 모드를 손으로 바꿔도 **대화 중이면 바로 적용**됩니다(예전에는 다음 대화부터).
-- 음성 명령을 끄면(설정 → 편의 기능) 도구 선언과 안내 문장을 아예 보내지 않습니다.
-
-### 폰 카메라 실시간 보기 (외부 라이브러리 없음)
-
-- `PhoneCamera.java` — 안드로이드 표준 **Camera2 + ImageReader** 로 후면 카메라에서 **1.8초에 한 장**씩 촬영합니다.
-  기기 JPEG 지원 크기 중 640×480 에 가장 가까운 것(최대 1280×960), `JPEG_QUALITY 62`, `JPEG_ORIENTATION` 은 센서 방향.
-  출력이 ImageReader 하나뿐이라 세션 구성이 단순하고, AF 가 `CONTINUOUS_PICTURE` 를 지원하면 연속 초점을 씁니다(초점 실패 시 0.3초 뒤 재시도).
-- 미리보기는 같은 JPEG 를 1/2 크기로 디코드해 메인 화면의 작은 ImageView 에 그립니다(카메라 스레드 → UI 스레드).
-- 전송은 `GeminiLiveClient.sendVideoFrame()` → `realtimeInput.video`(`image/jpeg`). 질문 문장 없이 **사진만** 흘려보내고, 사용자가 말을 걸면 모델이 최근 사진을 근거로 답합니다.
-- 무료 API 한도·배터리를 아끼려: 기본 OFF, **대화 중이고 켜져 있을 때만** 전송, 대화 종료 시 자동 OFF, 화면이 꺼지거나 앱이 뒤로 가면 카메라만 닫고 돌아오면 다시 켬.
-- 앱이 뒤에 있는데 말로 켜면 안드로이드의 백그라운드 카메라 제한 때문에 알림으로 메인 화면을 띄웁니다.
-- 필요 권한: `CAMERA`(런타임). 첫 실행 때 다른 권한과 함께 물어보고, 거부해도 대화 기능은 그대로 동작합니다.
-
-## 🎙️ "헤이 제니" 호출어 + 말로 앱 열기 (0.6.0)
-
-### 호출어 인식 (오프라인·무음)
-
-- **엔진**: [Vosk](https://alphacephei.com/vosk/) 안드로이드 (`com.alphacephei:vosk-android:0.3.47`, Apache-2.0).
-  카디(Kaldi) 기반이라 안드로이드 기본 음성인식처럼 **"띠링" 비프음이 나지 않고**, 오디오가 **폰 밖으로 나가지 않습니다**.
-- **모델**: `vosk-model-small-en-us-0.15` (약 68MB)을 앱 **assets 에 내장**. 첫 사용 때 앱 전용 폴더로 한 번 풀고(10초 안팎), 그 뒤로는 바로 켜집니다. 별도 파일 설치가 필요 없습니다.
-- **문법 제한**: 인식 문법을 `["hey jenny", "hey jennie", "he jenny", "hey genie", "[unk]"]` 로 묶어, 이 문구가 아니면 전부 `[unk]` 가 됩니다.
-  한국어 발음 **"헤이 제니"** 도 영어 모델이 `hey jenny` 로 받아쓰고, **단독 "제니"** 나 다른 한국어 말은 `[unk]` 라 대화가 저절로 시작되지 않습니다.
-- **동작 흐름**: 메인 화면 **[🎙️ "헤이 제니" 호출 대기] → [켜기]** → 같은 포그라운드 서비스가 마이크를 잡고 조용히 듣습니다(화면 꺼짐·주머니 속에서도, 부분 wakelock 유지).
-  호출어를 들으면 **마이크를 먼저 놓고**(충돌 방지) 120ms 짧은 소리 → 기존 Gemini Live 대화를 시작. 대화가 끝나거나 [대화 종료]를 누르면 스위치가 켜져 있는 동안 **다시 듣기로 복귀**합니다.
-- **끄는 법**: 메인 화면 버튼 [끄기] 또는 알림의 **[대기 끄기]** → 마이크를 놓고 앱을 완전히 내립니다.
-- **권한·안내**: 마이크(`RECORD_AUDIO`)만 필요합니다. 알림이 보이도록 알림 권한을 허용해 두면 상태를 알 수 있습니다.
-
-PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인한 결과(작업 보고에 원본 있음):
-"헤이 제니" 4가지 목소리 모두 `hey jenny` 인식, 잡음이 섞여도 인식, "제니" 단독·일반 한국어 문장 3개는 모두 `[unk]`(오작동 없음).
-
-### 말로 앱 열기·검색
-
-| 말 | 도구 | 하는 일 |
-| --- | --- | --- |
-| "카톡 열어줘", "유튜브 켜줘", "티맵 열어" | `launch_app(app_name)` | 설치된 앱 목록에서 이름(한글·영문 부분 일치)을 찾아 실행. 전화·문자·설정·카메라는 전용 인텐트 사용 |
-| "유튜브에서 고양이 영상 찾아줘" | `search_in_app(service="youtube", query="고양이 영상")` | 유튜브 앱(없으면 웹) 검색 결과 |
-| "네이버에서 강남 맛집 검색해줘" | `search_in_app(service="naver", ...)` | 네이버 앱/모바일 웹 검색 |
-| "구글에서 환율 찾아줘" | `search_in_app(service="google", ...)` | 구글 검색 |
-
-- 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
-- Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
-
-## 🏷️ 앱 이름 `에어 보이스 AI` 로 변경 (0.7.9)
-
-성식 님이 앱 이름을 **`에어 보이스 AI`** 로 확정해 주셨습니다. 아이콘·앱 서랍·최근 앱·알림에 보이는 이름이 `W630T 라이브` 에서 `에어 보이스 AI` 로 바뀝니다.
-
-### 변경
-
-- **`app/src/main/res/values/strings.xml`**
-  - `app_name` · `main_title` → **`에어 보이스 AI`** (런처 아이콘 이름·설정의 알림 접근 목록 이름 포함)
-  - `notif_title` → **`에어 보이스 AI 대화`** (포그라운드 대화 알림 제목)
-  - `notif_channel` → **`에어 보이스 AI 대화`** (안드로이드 알림 설정에 보이는 채널 이름)
-  - `main_kicker` → `AIR VOICE AI` (현재 화면에는 쓰지 않는 문자열)
-  - `guide_body`에 **23) 앱 이름 변경 (0.7.9)** 안내 항목 추가. 안내 본문에 나오는 지원 안경 모델 목록(`W630T·W610·W610T·M88·M88Pro·M01·M02S·W640T·W650T`)과 `W630T / HeyCyan 계열 안경 연결하기` 설명은 그대로 유지했습니다.
-- **`app/build.gradle`**: `versionName "0.7.9"`, `versionCode 17`
-- **그대로 유지**: `applicationId` (`com.kangseongsig.w630t`), 디버그 서명 키 → 기존 데이터(API 키·성격 문구·모드·호출어·안경 설정)를 그대로 둔 채 덮어 설치됩니다.
-- 0.7.8 의 기능(대화 중 블루투스 ↔ 폰 스피커 실시간 자동 전환, 무연결 시 폰 아래쪽 스피커, AI 성격 앞 문장 제거, 통역 상대 언어 선택·한국어 전용 규칙, 0.5초 버퍼+120ms 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 호출어, HeyCyan 342종, **🛑 앱 완전 종료**)는 그대로 유지합니다.
-
-### 검증
-
-- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.9`, versionCode `17`), `lintDebug` **오류 0건**(경고 46건), `apksigner verify` 로 이전 버전(`0.7.8`)과 **같은 서명 키**(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
-- 빌드된 APK에서 `app_name` = `에어 보이스 AI`, `notif_title` = `에어 보이스 AI 대화`, `package com.kangseongsig.w630t`, `versionCode 17`, `versionName 0.7.9` 확인
-- Robolectric 단위 테스트 **112개 전부 통과** (`LaunchTest.appNameIsAirVoiceAi` 추가 — 앱 이름·알림 제목·채널·런처 라벨·안내 본문 확인, `W630T 라이브`/`W630T LIVE` 잔존 없음, 지원 모델 목록 유지 및 패키지 ID 유지 확인)
-
-## 🔄 대화 중 블루투스 ↔ 폰 스피커 실시간 자동 전환 (0.7.8)
-
-성식 님이 `W630T 라이브 v0.7.7` 에서 **"통역이나 일반 대화할 때 블루투스를 연결하면 블루투스로 나오고, 블루투스 연결이 끊어지면 폰 스피커로 자동으로 바뀌게 해 달라. 지금은 자동으로 안 바뀐다"** 고 요청하셨습니다.
-
-### 원인
-
-- `AudioEngine.start()` 가 대화를 시작할 때 **한 번만** `AudioRouter.findBluetoothOutputDevice()` 를 조회해 `commTrack.setPreferredDevice(...)` 를 고정했습니다. 세션이 진행 중인 동안 블루투스 이어폰·안경을 연결하거나 해제해도 출력 장치가 실시간으로 바뀌지 않았습니다.
-- `AudioRouter` 도 시작 시점의 상태 문구만 보내, 대화 중 연결이 바뀌면 메인 화면의 `지금: …` 문구가 그대로였습니다.
-
-### 수정
-
-- **`AudioEngine.java` — 실시간 장치 감지**
-  - `start()` 에서 `AudioManager.registerAudioDeviceCallback(deviceCallback, new Handler(Looper.getMainLooper()))` 를 등록하고 `stop()` 에서 `unregisterAudioDeviceCallback(...)` 으로 해제합니다.
-  - `onAudioDevicesAdded` / `onAudioDevicesRemoved` 가 불릴 때마다 `refreshCommTrackTarget()` 이 지금 연결 상태를 다시 계산해 `commTrack.setPreferredDevice(...)` 를 **즉시 재적용**합니다: `forceSpeaker` → 폰 아래쪽 스피커 · 안경 경로(`glassesRoute`) → 기본 라우팅(안경 SCO) · 블루투스 이어폰 연결 → 그 블루투스 출력 장치 · 아무것도 없음 → 폰 아래쪽 스피커.
-  - `setGlassesRoute(boolean)` 을 더해 `AudioRouter` 가 대화 중 안경 경로를 켜고 끌 때도 같은 정책으로 바로 전환합니다. `RouteChangeListener` 로 출력이 바뀐 사실을 `LiveSessionService` 에 알립니다.
-- **`LiveSessionService.java` — 에코 잠금·통역 경로 즉시 갱신**
-  - `AudioEngine.RouteChangeListener` 를 등록해 장치가 바뀌면 `refreshUplinkMute()` 를 바로 다시 계산합니다. **폰 스피커로 전환되면 에코 잠금(`uplinkMuted`)이 켜지고, 블루투스 이어폰으로 전환되면 풀듀플렉스**가 됩니다. 통역 모드에서는 `applyOutputRoute()` 로 경로 문구(`지금: 블루투스 이어폰으로 내 귀에` 등)도 함께 맞춥니다.
-  - `AudioRouter.RouteModeListener` 로 대화 중 안경 연결/해제 시 `AudioEngine.setGlassesRoute(...)` 를 호출합니다.
-- **`AudioRouter.java` — 상태 문구 실시간 갱신**
-  - `start()` 에서 `AudioDeviceCallback` 을 등록하고 `stop()` 에서 해제합니다. 장치가 붙거나 끊기면 지금 연결에 맞는 문구(`지금: 블루투스 이어폰으로 대화합니다` / `폰 스피커/마이크로 대화합니다`)를 상태 콜백(`Callback.onRouted`)으로 다시 보내 메인 화면 상태 문구가 바로 바뀝니다.
-  - 대화 중 안경 통화 연결(SCO)이 사라지면 폰 경로로 자동 전환하고, "안경으로 대화하기"가 켜져 있는데 안경이 새로 붙으면 안경 경로로 자동 전환합니다.
-- 0.7.7 의 기능(무연결 시 폰 아래쪽 스피커, AI 성격 앞 문장 제거, 통역 상대 언어 선택·한국어 전용 규칙, 0.5초 버퍼+120ms 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 호출어, HeyCyan 342종, **🛑 앱 완전 종료**)은 그대로 유지합니다.
-
-### 검증
-
-- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.8`, versionCode `16`), `lintDebug` **오류 0건**, `apksigner verify` 로 이전 버전과 **같은 서명 키** 확인
-- Robolectric 단위 테스트 **111개 전부 통과** (`RoutingFixTest` 21개 — 대화 중 블루투스 연결/해제 시 `commTrackTarget()` 이 `PREFER_BLUETOOTH ↔ PREFER_SPEAKER` 로 즉시 전환되는 테스트, 에코 잠금/풀듀플렉스 전환 테스트, 폰 스피커 강제 우선 테스트, 안경 경로 해제 테스트, `AudioRouter` 상태 문구 갱신 테스트 추가)
-
-## 📢 연결 없을 때 수화기 → 폰 스피커 수정 · AI 성격 문구 정리 (0.7.7)
-
-성식 님이 `W630T 라이브 v0.7.6` 에서 **"안경도 블루투스 이어폰(버즈)도 연결이 안 됐을 때 일반 대화/운전 모드가 폰 아래 스피커가 아니라 통화할 때 귀에 대는 수화기(earpiece)로 나온다"** 고 알려 주셨습니다. 그리고 설정 기본 AI 성격의 개인 지정을 빼 달라고 하셨습니다.
-
-### 수화기 → 폰 스피커 원인
-
-- `AudioEngine` 의 `commTrack` 은 `USAGE_VOICE_COMMUNICATION` 을 씁니다. `v0.7.6` 에서 안경·블루투스 이어폰이 둘 다 없을 때 `setPreferredDevice(null)`(기본 라우팅)로 두었더니, 안드로이드가 기본 통화 출력 장치인 **수화기(`TYPE_BUILTIN_EARPIECE`)** 로 소리를 보냈습니다.
-
-### 수화기 → 폰 스피커 수정
-
-- **`AudioEngine.preferredTarget(communication, glassesRoute, forceSpeaker, hasBluetoothOutput)`**
-  - 통역 상대방(`!communication`) 또는 `forceSpeaker` → `PREFER_SPEAKER` (폰 내장 스피커)
-  - 안경 경로(`glassesRoute`) → `PREFER_DEFAULT` (`AudioRouter` 가 잡은 안경 SCO)
-  - 블루투스 이어폰 연결(`hasBluetoothOutput`) → `PREFER_BLUETOOTH` (그 이어폰)
-  - **둘 다 없을 때(`!glassesRoute && !hasBluetoothOutput`) → `PREFER_SPEAKER`** — `findBuiltinSpeaker()` 로 폰 아래쪽 스피커 고정(수화기가 아니다)
-- `RoutingFixTest` 에 "안경·이어폰이 없을 때 `PREFER_SPEAKER` 가 선택된다(수화기로 가는 기본 라우팅이 아니다)" 테스트를 갱신·추가했습니다.
-
-### AI 성격 문구 정리
-
-- **`default_prompt`**: 맨 앞의 `"너는 강성식 님의 AI 안경 비서 \"제니\"다. "` 부분을 빼고, `"밝고 당차고 친근한 존댓말로, ..."` 이후 문장은 그대로 기본값으로 둡니다.
-- **`preset_prompt_free`**: 맨 앞의 개인 이름·캐릭터 지정만 빼고 `"밝고 당차고 친근한 존댓말로, ..."` 이후 문장은 그대로 둡니다.
-- **1회 마이그레이션(`prompt_trimmed_077`)**: 이미 저장된 `system_prompt` 에 `"강성식"` 또는 `"제니"` 가 들어 있으면 새 `default_prompt` 로 **한 번만** 바꿉니다. 사용자가 직접 다른 내용을 써 둔 경우는 그대로 유지합니다.
-- 0.7.6 의 기능(버즈 연결 시 버즈 출력, 통역 상대방만 폰 스피커, 통역 상대 언어 선택·외국어 한국어 전용 규칙, 0.5초 버퍼+120ms 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 호출어, HeyCyan 342종, **🛑 앱 완전 종료**)은 그대로 유지합니다.
-
-### 검증
-
-- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.7`, versionCode `15`), `lintDebug` **오류 0건**, `apksigner verify` 로 이전 버전과 **같은 서명 키** 확인
-- Robolectric 단위 테스트 **107개 전부 통과** (`RoutingFixTest` 17개 중 안경·이어폰 없을 때 폰 스피커 고정 검증 갱신, `LaunchTest` 개인 이름 제거·1회 교체·직접 문구 유지 검증 3개)
-
-## 🎧 일반 대화 버즈·안경 출력 / 통역 상대방만 폰 스피커 (0.7.6)
-
-성식 님이 `W630T 라이브 v0.7.5` 에서 제니 목소리가 잘 나오는 것을 확인해 주시고, 일반 대화에서 **"버즈나 AI 안경으로 들어와야 하는데 스피커폰으로 나간다"**고 알려 주셨습니다(통역 모드에서 상대방 쪽만 스피커).
-
-### 원인
-
-- `v0.7.2` 에서 `Buds3 Pro` 를 안경으로 오인하지 않도록 `AudioRouter` 에서 제외하면서, `AudioEngine.createTrack()` 이 폰 경로(`!communicationRoute`)의 `commTrack`·`mediaTrack` **모두** `setPreferredDevice(findBuiltinSpeaker())` 로 폰 내장 스피커에 고정했습니다.
-- 그 결과 블루투스 이어폰을 끼고 있어도 일반 대화 소리가 이어폰이 아니라 폰 아래 스피커로만 나갔습니다.
-
-### 수정
-
-- **폰 스피커 고정은 통역 상대방 트랙·강제일 때만**: `AudioEngine.preferredTarget(communication, glassesRoute, forceSpeaker, bluetoothOutput)` 로 정책을 하나로 모았습니다.
-  - 통역 상대방용 `mediaTrack`(외국어 번역 → 상대에게) → 항상 폰 내장 스피커 고정
-  - `forceSpeaker`(통역 화면 [폰 스피커: 강제]) → `commTrack` 도 폰 스피커 고정
-  - 안경 라우팅(`glassesRoute`) → 기본 라우팅(`setPreferredDevice(null)` — `AudioRouter` 가 SCO 통신 기기로 지정한 안경)
-  - 폰 경로 + 블루투스 이어폰(A2DP/BLE/SCO, 예: Galaxy Buds3 Pro) → 그 이어폰 출력 장치로 (`setPreferredDevice(btDevice)`)
-  - 안경도 이어폰도 없을 때만 기본 라우팅(폰 내장 스피커)
-- **`AudioRouter`**: 이어폰은 여전히 "안경이 아님"으로 유지하고, 폰 경로 상태 문구에 `지금: <이어폰 이름>(블루투스 이어폰)으로 대화합니다` 를 표시합니다. 통역 화면의 내 귀 안내도 `지금: 블루투스 이어폰으로 내 귀에` / `지금: 폰 스피커로 내 귀에` 로 정확해졌습니다.
-- **에코 처리**: `MicDiagnostics.isPhoneSpeakerOutput(routedToGlasses, forceSpeaker, interpreterToCounterpart, bluetoothEarphonesOutput)` 이 **실제 폰 스피커로 나갈 때만** 참이 됩니다. 블루투스 이어폰으로 들을 때는 폰 스피커 에코가 마이크로 들어가지 않으므로 업링크를 잠그지 않고 풀듀플렉스를 유지합니다(폰 스피커 출력일 때의 0.7.5 잠금은 그대로).
-- 0.7.5 의 기능(모든 모드 에코 방지, 0.5초 재생 버퍼 + 120ms 지터 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 단계별 상태, 마이크 진단, 호출어 선택, HeyCyan 342종, **🛑 앱 완전 종료**)은 그대로 유지합니다.
-
-### 통역 상대방 언어 선택 · 외국어는 무조건 한국어로
-
-성식 님이 통역 모드 테스트에서 **"일본어로 말했는데 한국말로 안 바뀌고 영어로 바뀌었다"** 고 알려 주시고 **"언어 설정할 수 있게 해 주든가"** 라고 요청하셨습니다.
-
-- **기본 통역 프롬프트 강화**(`preset_prompt_interpreter`): "한국어가 아닌 모든 외국어(일본어·중국어·영어·스페인어·베트남어 등)가 들리면 **무조건 한국어로만** 통역해서 말한다. **외국어를 영어로 번역하지 않는다.**(예: 일본어가 들리면 반드시 한국어로 통역한다. 절대 영어로 번역하지 않는다.)", "한국어가 들리면 상대의 언어(상대가 방금 쓴 외국어, 처음 시작할 때만 기본 영어)로만 통역해서 말한다".
-- **상대방 언어 선택**(`InterpLanguage`, `Prefs.interpLanguage`): 통역 화면 상단 **[상대 언어]** 드롭다운에 `자동 감지 (기본)` / `영어` / `일본어` / `중국어` / `스페인어` / `베트남어` 6가지.
-  - 자동 감지: 위 "한국어가 아닌 모든 외국어는 무조건 한국어로만(영어로 번역 금지)" 규칙을 그대로 적용
-  - 특정 언어(예: 일본어): `상대방 언어는 일본어다. 일본어가 들리면 무조건 한국어로만 통역해서 말한다. 한국어가 들리면 무조건 일본어로만 통역해서 말한다. 외국어를 영어로 번역하지 않는다.`
-- **바로 반영**: `LiveSessionService.interpreterPrompt(context)` 가 통역 시스템 프롬프트 뒤에 언어 규칙을 붙여 `GeminiLiveClient` 로 보냅니다. 대화 중에 언어를 바꾸면 `LiveSessionService.setInterpLanguage()` 가 새 프롬프트로 라이브 세션을 다시 연결합니다.
-
-### 검증
-
-- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.6`, versionCode `14`), `lintDebug` **오류 0건**, `apksigner verify` 로 이전 버전과 **같은 서명 키** 확인
-- Robolectric 단위 테스트 **106개 전부 통과** (신규 25개: `RoutingFixTest` 17 + `InterpLanguageTest` 8 — 일반 대화 이어폰 출력은 폰 스피커 고정 아님, 이어폰 없을 때 기본 라우팅, 안경 우선, 운전 모드 동일 정책, 통역 상대방만 폰 스피커 고정, 강제 시 폰 스피커 고정, 이어폰 출력 풀듀플렉스, 폰 스피커 잠금 유지, 블루투스 출력 종류 판별, AudioRouter 상태 문구, AudioEngine 트랙 정책, 통역 프롬프트의 외국어→한국어 전용 규칙, 상대 언어 선택지·저장·드롭다운)
-
-## 🔇 폰 스피커 에코 자가-끊김 수정 (0.7.5)
-
-`W630T 라이브 v0.7.4` 에서 `gemini-3.8-live` 로 연결하면 **제니 목소리가 조금 나왔다가 바로 끊기는** 보고가 있었습니다.
-
-### 원인
-
-- 0.7.2 에서 폰 경로(`!glassesRoute`)를 `MODE_NORMAL` + `MediaRecorder.AudioSource.MIC` + 폰 스피커 출력으로 바꾸면서 **하드웨어 에코 제거(AEC)가 빠졌습니다**.
-- 그런데 `LiveSessionService.refreshUplinkMute()` 는 `interpreterMode` 일 때만 `modelSpeaking` 중 업링크를 잠갔고, **자유 대화(`free`)·운전(`drive`) 모드에서는 잠그지 않았습니다**. 폰 스피커로 나온 제니 목소리가 폰 `MIC` 로 다시 들어가 Gemini 가 `interrupted` 를 보내고, 자기 목소리를 즉시 잘라 버렸습니다.
-
-### 수정
-
-- **모든 모드에서 모델 발화 추적**: `onModelAudio` 첫 조각에서 모드를 가리지 않고 `modelSpeaking=true` 로 두고, `onInterrupted` / `onTurnComplete` 는 `modelSpeaking=false` 로 되돌립니다. 말이 끝난 뒤 스피커 잔향이 남을 수 있어 **350ms `echoTail`** 동안 업링크 잠금을 유지한 뒤 풉니다.
-- **폰 스피커일 때만 업링크 잠금**: `MicDiagnostics.isPhoneSpeakerOutput()` 로 폰 경로(`!router.isRoutedToGlasses()`), `forceSpeaker`, 통역 상대용 미디어 출력을 판별하고, `MicDiagnostics.uplinkMuted(modelSpeaking, echoTail, phoneSpeakerOut, guardBusy)` 로 결정합니다. 안경 라우팅(`router.isRoutedToGlasses() && !forceSpeaker`, 상대용 출력 아님)은 잠그지 않아 **풀듀플렉스**를 유지합니다.
-- **보조 AEC**: `AudioEngine` 이 `AudioRecord` 를 만든 뒤 `AcousticEchoCanceler.isAvailable()` 인 기기에서는 `AcousticEchoCanceler.create(audioSessionId)` 를 붙이고 `setEnabled(true)` 를 시도합니다(실패·미지원은 예외 안전하게 무시하고 소스 전환·종료 때 release).
-- 0.7.4 의 기능(0.5초 재생 버퍼 + 120ms 지터 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 단계별 상태, 마이크 진단, 호출어 선택, HeyCyan 342종, **🛑 앱 완전 종료**)은 그대로 유지합니다.
-
-### 검증
-
-- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.5`, versionCode `13`), `lintDebug` **오류 0건(경고 43)**, `apksigner verify` 로 이전 버전과 **같은 서명 키** 확인
-- Robolectric 단위 테스트 **81개 전부 통과** (신규 9개 `EchoFixTest`: 폰 스피커 자유 대화 발화 중 잠금, 안경 라우팅 풀듀플렉스 유지, 운전 모드 동일 규칙, 폰 스피커 강제·통역 상대용 출력 잠금, 잔향 꼬리 350ms 유지/해제, 다른 앱 마이크 사용 시 안경 경로에서도 잠금, 꼬리 범위 300~350ms)
-
-## 🔊 음성 끊김(지터·언더런) 수정 + 기본 모델 gemini-3.8-live (0.7.4)
-
-`설정 → 모델` 을 **`gemini-3.8-live`** 로 바꾸자 연결은 되는데, **제니 목소리가 끊겨서** 들린다는 보고입니다(`gemini-live-1` 은 계속 25초 초기화 응답 지연으로 실패).
-
-### 원인
-
-- `AudioEngine.createTrack()` 의 버퍼가 `Math.max(minBuffer*2, 8192)` 였습니다. 24kHz mono PCM16 은 초당 48,000바이트라 **8,192바이트는 약 0.17초** 분량입니다. LTE 지터가 조금만 생겨도 `AudioTrack` 버퍼가 마르면 그 자리에서 소리가 끊깁니다(underrun).
-- 재생 루프가 조각 **1개씩** `write()` 하고, 조각이 없으면 200ms 를 기다렸다가 다시 폴링했습니다. 조각이 100ms 간격으로 오면 쓰기 사이에 쉼이 생겨 끊기는 소리가 납니다.
-
-### 수정
-
-- **재생 버퍼 0.5초**: `outputBufferBytes(minBuffer) = max(minBuffer*4, 24,000)` — 24kHz 기준 **약 0.5초**. 통화(안경) 트랙·미디어(폰 스피커) 트랙 모두 적용.
-- **지터 프리버퍼**: 큐가 비어 있던 뒤 새 조각이 들어오면 곧바로 쓰지 않고 **최대 120ms · 9,600바이트(약 200ms 분량)** 까지 모아 **한 덩어리로** `write()` 한 다음, 큐에 남은 조각을 폴링 쉼 없이 **이어서 소비**합니다(`collectBurst()` / `drain()`). 모으는 사이 사용자가 말을 시작해 `interrupted` 가 오면 모아 둔 조각은 버립니다(끊긴 말이 뒤늦게 들리지 않게 세대 번호로 확인).
-- **수신 경로 확인**: `onModelAudio` 는 **OkHttp 수신 스레드에서 바로** `AudioEngine.play()` 큐로 들어갑니다(메인 스레드를 거치지 않음). 화면이 바빠도 소리 조각이 늦게 큐에 들어가지 않습니다.
-- **기본 모델 `gemini-3.8-live`**: `Prefs.DEFAULT_MODEL` 을 바꾸고 `strings.xml` 의 `models` 배열 맨 앞으로 옮겼습니다. 예전 기본값 `gemini-live-1` 이 저장돼 있으면 **한 번만** `gemini-3.8-live` 로 자동 이전하고(그 뒤 사용자가 직접 `gemini-live-1` 을 고르면 그 선택은 유지), 연결이 25초 타임아웃·HTTP 400·404 로 실패하면 **`gemini-3.8-live` 로 한 번 더 자동 시도**합니다(상태 줄에 `모델 전환 — gemini-3.8-live 로 다시 연결 중…`).
-- 0.7.3 의 수정(25초 타임아웃·단계별 상태·마이크 무음/경로·Buds 오인식 방지·호출어 선택·HeyCyan 342종·**🛑 앱 완전 종료**)은 그대로 유지합니다.
-
-### 검증
-
-- `gradle assembleDebug` 성공(versionName `0.7.4`, versionCode `12`), `lintDebug` **오류 0건(경고 43)**, `apksigner verify` 로 이전 버전과 **같은 서명 키**(SHA-256 `dbf4d2cd…ba1b3`) 확인
-- Robolectric 단위 테스트 **72개 전부 통과** (신규 15개 `AudioBufferTest`: 트랙 버퍼 0.5초·`minBuffer×4` 계산, 프리버퍼 9,600바이트/120ms 상수, 이미 온 조각 즉시 수집·늦게 온 조각 대기·아무것도 없을 때 포기, 기본 모델·한 번 이전·직접 고른 값 유지, 모델 목록 첫 항목, 자동 폴백 판단, 시작 전 `play`/`interrupt` 안전성)
-
-## ⏱️ 연결 타임아웃 25초 연장 + 단계별 상태 표시 (0.7.3)
-
-0.7.2 를 설치해 실행한 결과 **`연결 실패 — 응답 없음(10초)`** 가 떴습니다. 휴대폰이 LTE(신호 2~3칸) 환경이라 `OkHttpClient.connectTimeout(15초)` 보다 연결 시간 초과 `SETUP_TIMEOUT_MS(10초)` 가 더 짧아, 핸드셰이크·`setupComplete` 를 기다리기 전에 끊긴 경우입니다.
-
-### 수정
-
-- **`GeminiLiveClient` — 연결 타임아웃 25초**: `SETUP_TIMEOUT_MS` 를 `10_000L` → **`25_000L`(25초)** 로 늘려 LTE 에서도 핸드셰이크와 `setupComplete` 를 기다립니다. `OkHttpClient.connectTimeout` 은 **15초 그대로** 둡니다.
-- **단계별 상태 표시**: 소켓을 열기 시작하면 **`연결 중 (서버 접속)...`**, `onOpen` 에서 `buildSetup()` 을 보낸 직후에는 **`연결 중 (초기화 응답 대기)...`** 로 상태 줄이 바뀝니다.
-- **시간 초과 원인에 멈춘 단계 포함**: 25초 안에 끝나지 않으면 **`연결 실패 — 서버 접속 지연(25초)`** 또는 **`연결 실패 — 초기화 응답 지연(25초)`** 로 어느 단계에서 멈췄는지 바로 보여 주고, 상세 안내(대화창·토스트)에도 같은 단계와 확인할 것을 적습니다.
-- 0.7.2 의 마이크 무음 수정·Buds3 Pro 오인식 방지·실시간 마이크 진단·UI 배치·**🛑 앱 완전 종료** 는 그대로 유지합니다.
-
-### 검증
-
-- `gradle assembleDebug` 성공(versionName `0.7.3`, versionCode `11`), `lintDebug` **오류 0건**, `apksigner verify` 로 이전 버전과 **같은 서명 키** 확인
-- Robolectric 단위 테스트 **57개 전부 통과** (신규 1개: `connectTimeoutIs25SecondsAndShowsStage` — 25초 상수, connectTimeout 15초보다 긺, 단계별 상태 문구 2종, 시간 초과 원인의 `서버 접속 지연`/`초기화 응답 지연`)
-
-## 🎤 대화 중 마이크 무음·경로 수정 + 연결 실패 안내 (0.7.2)
-
-0.7.1 을 설치한 뒤 **"대화 중"인데 말을 걸어도 제미나이 답장이 없다**, 그리고 회사에서 **Buds3 Pro 를 끼고 있으면 "연결 중…"에서 멈춘다**는 보고가 있었습니다. 코드에서 원인을 찾아 고쳤습니다.
-
-### 원인
-
-1. **오디오 초점만 잃어도 마이크가 영구 음소거** — 0.7.1 `LiveSessionService.onFocusLost()` 는 초점을 잃으면 무조건 `uplinkMuted=true` 로 잠갔고, 초점이 돌아오지 않으면(`onFocusGained` 가 안 오면) 풀리지 않았습니다. 그래서 상태는 "대화 중"인데 마이크 소리가 Gemini 로 한 바이트도 가지 않아 답장 글자·소리가 모두 없었습니다.
-2. **폰 경로에서 통화 모드·VOICE_COMMUNICATION 을 억지로 잡음** — "안경으로 대화하기"가 꺼져 있어도 `AudioRouter.routeToPhone()` 이 `MODE_IN_COMMUNICATION` + 스피커폰을 잡고, `AudioEngine` 이 그 전에 `VOICE_COMMUNICATION` 마이크를 열었습니다. 삼성 폰에서는 통화 모드가 아닐 때 이 조합이 **무음(0)만 나오거나** 연결된 이어폰으로 소리가 빠졌습니다.
-3. **Buds3 Pro 가 "안경"으로 잡힘** — `AudioRouter.pickDevice()` 가 이름을 보지 않고 "연결된 기기가 하나뿐이면 그 기기"를 골라 Galaxy Buds3 Pro 를 안경으로 라우팅했습니다(스크린샷의 `안경으로 대화합니다: 성식의 Buds3 Pro`).
-4. **연결 실패가 "연결 중…"으로 남음** — `GeminiLiveClient` 에 연결 시간 초과가 없었고, setup 단계에서 서버가 오류를 보내면(예: 모델 이름·API 키) 도구 없이 한 번 재시도한 뒤 **`onError` 만 띄우고 상태는 "연결 중…" 그대로** 마이크를 쥔 채 멈췄습니다.
-5. **`⏻` 문자가 갤럭시 폴드에서 네모(▯)로 깨짐** → **`🛑`** 로 교체.
-
-### 수정
-
-- **`AudioRouter`** — 라우팅을 동기 처리로 바꿔 **대화 마이크를 열기 전에** 경로를 확정합니다. 연결된 HFP 기기 중 **HeyCyan 안경 이름 또는 저장해 둔 안경 주소**일 때만 안경으로 가고, 이어폰·스마트워치만 있으면 `MODE_NORMAL` 폰 경로로 깔끔히 떨어집니다. 폰 경로에서는 `MODE_IN_COMMUNICATION`·SCO·스피커폰을 잡지 않습니다.
-- **`AudioEngine`** — `start(listener, glassesRoute)` 로 경로를 받아 폰 경로면 **일반 `MIC` 소스**(내장 마이크 지정) + 내장 스피커 지정·`VOICE_COMMUNICATION` 폴백, 안경 경로면 `VOICE_COMMUNICATION`(실패/0 무음 시 `MIC` 자동 재시도, 40ms × 25 = 1초 무음 감지). 입력 최대 진폭(`peakAmplitude`)을 재서 "들어오는 중/소리 없음" 판단에 씁니다.
-- **`LiveSessionService` + `MicDiagnostics`(신규)** — 업링크 잠금을 한 곳(`refreshUplinkMute`)에서 정합니다: **통역 번역 재생 중**이거나 **실제 다른 앱 통화/녹음 중**(`AudioYieldGuard.isBusyNow()`)일 때만 잠그고, 오디오 초점 상실만으로는 잠그지 않습니다. 1초 진단 타이머가 잠금을 다시 점검하고 화면 문구를 갱신합니다.
-- **`GeminiLiveClient`** — 연결 시작(소켓 열기)부터 `setupComplete` 까지 **10초 시간 초과**(`SETUP_TIMEOUT_MS`) → `"연결 실패 — 응답 없음(10초)"`, HTTP 400/401/403/404 는 재시도 없이 **`"연결 실패 — HTTP 4xx"`** + 원인 문장, `onOpen` 의 setup 전송 예외도 `onError` 로 전달, 이전 소켓 콜백은 세대 번호로 무시, 모든 실패는 `onDisconnected(reason)` 로 세션·마이크를 정리하고 상태 줄에 원인을 남깁니다.
-- **화면** — 상태 카드에 작은 **마이크 진단 줄** 추가(`대화 중 · 마이크 소리 들어오는 중` / `대화 중 · 소리 없음 (음소거/마이크 확인)` / `대화 중 · 마이크 잠시 멈춤 (통화)` / `연결 중 · 마이크 입력 확인 중…`), **[🛑 앱 완전 종료]** 는 **화면 맨 아래**로 내리고 **실시간 대화** 카드를 그 위로 올려 글자가 크게 보이게 했습니다.
-
-### 검증
-
-- `gradle assembleDebug` 성공(versionName `0.7.2`, versionCode `10`), `lintDebug` **오류 0건**(경고 43건), `apksigner verify` 로 이전 버전과 **같은 서명 키**(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
-- Robolectric 단위 테스트 **56개 전부 통과** (신규 `MicRouteTest` 10개): 초점 상실만으로는 잠그지 않음, 진단 상태 5종, PCM 진폭 계산, Buds3 Pro·스마트워치를 안경으로 고르지 않음, 폰 경로 `MODE_NORMAL`, 안경 없을 때 폰 폴백, 연결 실패 분류·10초 상수, 실시간 대화 카드가 🛑 버튼보다 위·버튼이 맨 아래, 마이크 진단 줄 표시/숨김
-
-## 🔇 다른 앱 마이크 양보 + 🛑 앱 완전 종료 (0.7.1)
-
-### 무슨 일이 있었나 (0.7.0)
-
-0.7.0 을 설치한 뒤 **대화가 아예 되지 않고, 피클 앱의 통화·음성인식까지 먹통**이 됐고 앱을 지우자 바로 돌아왔습니다. 원인은 세 가지였습니다.
-
-1. **호출 대기가 마이크를 영원히 쥐고 있었다.** `WakeWordEngine` 은 `AudioRecord` 를 계속 열어 둔 채 백그라운드 포그라운드 서비스로 살아 있었고, 다른 앱이 마이크를 요청해도 **양보하는 코드가 없었습니다.** 안드로이드에서 마이크는 사실상 한 앱만 쓰므로 피클 통화·음성인식이 마이크를 얻지 못했습니다. (앱을 지우면 프로세스가 사라져 마이크가 놓여서 바로 살아났습니다)
-2. **호출어 엔진을 멈추는 순서가 뒤집혀 있었다.** `stop()` 이 `AudioRecord.stop()`/`release()` 보다 **스레드 join 을 먼저** 했습니다. 다른 앱이 마이크를 잡고 있으면 `read()` 가 막혀 join 이 1.5초 시간 초과로 끝나고, 그 뒤에야 마이크를 놓았습니다. 그 사이 대화(`AudioEngine`)가 마이크를 열어 **두 곳에서 동시에 마이크를 잡는** 일이 생겨 대화가 아예 시작되지 않았습니다. 시작 실패도 “마이크를 열 수 없습니다”만 띄우고 다시 시도하지 않았습니다.
-3. **연결이 죽어도 마이크를 놓지 않았다.** 재연결까지 모두 실패하면 상태 문구만 바꾸고 세션(과 마이크)은 그대로 열어 둔 채 멈춰 있었습니다.
-
-### 어떻게 고쳤나
-
-- **`AudioYieldGuard` (신규)** — 다른 앱 마이크·통화 감시자
-  - `AudioManager.registerAudioRecordingCallback` (API 24+) 으로 **다른 패키지(≠ com.kangseongsig.w630t)** 녹음이 시작되면 즉시 알립니다. 패키지명은 `getClientPackageName()`/`isClientActive()` 를 리플렉션으로 읽습니다(빌드용 `android.jar` 에 메서드가 빠져 있어 직접 호출은 컴파일되지 않음). API 29+ 에서는 시스템이 **우리 녹음을 막았는지**(`isClientSilenced()`)도 함께 봅니다.
-  - `AudioManager.getMode()` 를 0.7초마다 확인해 **전화(MODE_IN_CALL)·벨(MODE_RINGTONE)·통화(MODE_IN_COMMUNICATION)** 상태를 잡습니다. 대화 중에는 우리가 직접 `MODE_IN_COMMUNICATION` 을 쓰므로 **전화만** 양보 사유로 봅니다.
-  - 대화 중에는 `OnAudioFocusChangeListener` 도 등록합니다(USAGE_VOICE_COMMUNICATION, `AUDIOFOCUS_GAIN_TRANSIENT`). 다른 앱이 초점을 가져가면 마이크 업링크를 잠시 멈춥니다.
-  - 판단은 `AudioYieldGuard.Policy` — **비켜 줄 때 YIELD, 끝난 뒤 2초(2000ms) 조용하면 RESUME** 을 한 번씩만 돌려주는 상태 기계. 기기 없이 단위 테스트합니다.
-- **호출 대기 중에는 SCO·통화 모드를 잡지 않는다**: `startWakeListening()` 은 `AudioRouter.resetOwnedAudioMode()` 로 *우리가 남긴* 오디오 상태만 되돌리고(VoIP·전화 중이면 건드리지 않음), 그 뒤 일반 마이크(`VOICE_RECOGNITION`→`MIC`, 16kHz)로만 듣습니다. 다른 앱이 마이크를 쓰는 중이면 **마이크를 열지 않고 기다립니다**(알림: “통화 중 — 마이크를 놓고 기다립니다”).
-- **양보 → 재개 흐름**: 다른 앱 녹음/통화가 시작되면 `WakeWordEngine.stop()` 으로 마이크를 **즉시** 놓고 기다리며, 2초 조용해지면 `startWakeListening()` 이 조용히 다시 듣습니다. 화면·알림 문구도 “잠시 비켜 두었습니다 — 끝나면 다시 듣습니다”로 바뀝니다.
-- **`WakeWordEngine.shutdown()`** — `running=false` → **`AudioRecord.stop()`(막힌 `read()` 를 깨움)** → `Thread.join(timeout)` → **`release()`** 순서로 바꿔, 마이크를 반드시 놓고 나서 다음 단계로 갑니다.
-- **`SessionMicHandoff` (신규)** — 대화 시작 전 순서를 한 곳에 모읍니다: ① 호출어 엔진 정지 + 마이크 해제를 **동기적으로 확인** → ② 대화 마이크 열기 → ③ 실패하면 250ms 간격으로 **3회까지 재시도**. 마이크가 열린 뒤에야 Gemini 연결을 시작합니다.
-- **연결 끊김 정리**: 자동 재연결까지 모두 실패하면 `onDisconnected()` 로 세션을 정리해 **마이크를 놓고**(호출 대기 설정이 켜져 있으면 대기로 복귀) 상태를 “연결 끊김 — 마이크를 놓았습니다”로 표시합니다. 오디오 초점·SCO·통화 모드도 함께 해제합니다.
-- **대화 중 다른 앱이 마이크를 계속 쓰면**(3초) 업링크를 멈췄다가 **대화를 정리하고 마이크를 완전히 놓습니다**(“다른 앱이 마이크를 쓰고 있어 대화를 멈췄습니다”).
-
-### 🛑 앱 완전 종료
-
-메인 화면 맨 아래 **[🛑 앱 완전 종료]** 버튼 또는 포그라운드 알림의 **[🛑 완전 종료]** 액션(`ACTION_FULL_EXIT`)이 한 번에 다음을 합니다.
-
-1. `Prefs` 의 **호출 대기·폰 카메라를 OFF** (재부팅·재개 때 혼자 다시 켜지지 않게)
-2. Live 대화 종료, `WakeWordEngine` 완전 정지 + `AudioRecord.release()`, 폰 카메라·BLE 정지
-3. 블루투스 SCO 해제 · `setCommunicationDevice(null)` · `setSpeakerphoneOn(false)` · **`setMode(MODE_NORMAL)`** · 오디오 초점 반납 · WakeLock 해제
-4. `AppExit.finishAll()` 로 열려 있는 모든 화면 (`MainActivity`·`SettingsActivity`·`InterpreterActivity`·`LogActivity`·`GuideActivity`) `finishAffinity()`
-5. `stopForeground(STOP_FOREGROUND_REMOVE)` → `stopSelf()` → 0.4초 뒤 **프로세스까지 종료**(백그라운드에 아무것도 남기지 않음)
-
-버튼은 실수 방지를 위해 한 번 확인 창을 띄웁니다(“앱을 완전히 종료할까요?”).
-
-### 검증
-
-- `gradle assembleDebug` 성공(versionName `0.7.1`, versionCode `9`), `lintDebug` **오류 0건**(경고만), `apksigner verify` 로 **이전 버전과 같은 서명 키**(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
-- Robolectric 단위 테스트 **46개 전부 통과** (신규 `AudioYieldTest` 15개 포함): 양보/2초 안정화 재개, 통화·녹음 판정, **마이크 stop→join→release 순서**, 스레드가 막혀도 마이크는 놓는지, 대화 전 넘겨받기 순서와 재시도, 호출 대기 전 통화 모드 복구, 완전 종료 버튼→서비스 인텐트, 서비스가 설정·대기·서비스를 정리하는지, 열린 화면 전부 닫기, 알림의 [🛑 완전 종료] 버튼
-
-## 🎛️ 기기별 호출어 선택 + HeyCyan 계열 안경 (0.7.0)
-
-### 호출어 프리셋 5종 + 직접 입력
-
-여러 대의 폰으로 테스트할 때 모두 "헤이 제니"로 반응해 한꺼번에 켜지는 문제를 막기 위해, **설정 → 호출어**에서 기기마다 다른 호출어를 고릅니다.
-
-| 프리셋 | 영어 | Vosk 문법 문구 (모두 내장 모델 어휘에 있음) |
-| --- | --- | --- |
-| 헤이 제니 | Hey Jenny | `hey jenny`, `hey jennie`, `hey jenni`, `he jenny`, `he jennie`, `he jenni` |
-| 헤이 루시 | Hey Lucy | `hey lucy`, `hey luci`, `hey lucie`, `hey lucia` |
-| 헤이 자비스 | Hey Jarvis | `hey jarvis`, `hey jervis`, `hey travis`, `hey tavis` |
-| 헤이 맥스 | Hey Max | `hey max`, `hey mac`, `hey macks` |
-| 헤이 코코 | Hey Coco | `hey coco`, `hey koko`, `hey koco`, `hey cocoa` |
-
-- **어휘 확인**: 내장 `vosk-model-small-en-us-0.15` 의 `Gr.fst` 단어 표에서 뽑은 **152,179 단어**(`assets/wake_vocab.txt`)로 프리셋·직접 입력 단어가 실제 사전에 있는지 확인합니다.
-- **검출 시험**: 한국어 TTS 6음성 + 영어 TTS 3음성으로 프리셋별 시험 — 제니 9/9 · 루시 9/9 · 자비스 8/9 · 맥스 9/9 · 코코 9/9. 다른 프리셋 단어 36개, 한국어 일반 문장·긴 문장, 단독 이름 10개에서 **오검출 0건**.
-- **판정은 최종 결과(final)에서만**: 부분 결과(partial)까지 보면 다른 이름이 잠깐 호출어처럼 보이는 오검출이 있어(예: "헤이 루시"가 자비스 문법에서 `hey travis`로 잠깐 보임), 발화가 끝나며 나오는 최종 결과에서만 호출어를 확인합니다.
-- **직접 입력(영문)**: 공백 기준 단어로 문법을 만듭니다. 모델 사전에 없는 단어면 저장할 때 "모델 사전에 없는 단어입니다: OOO" 로 안내하고 저장하지 않습니다. 다른 이름이 직접 입력한 호출어로 강제로 받아써지지 않도록 프리셋 이름 문구를 문법에 '지나가는 소리(decoy)'로 함께 넣되, 판정은 직접 입력한 문구에만 합니다.
-- **동적 반영**: 메인 화면 호출 대기 카드 제목(`🎙️ "헤이 루시" 호출 대기`), 안내 문구, 포그라운드 알림 제목이 고른 호출어로 바뀝니다. 대기 중에 설정에서 호출어를 바꿔 저장하면 `LiveSessionService` 가 `WakeWordEngine` 을 새 호출어로 **즉시 재시작**합니다(`ACTION_WAKE_REFRESH`).
-- **저장 위치**: `Prefs.wakeWordId()` · `Prefs.wakeWordLabel()` · `Prefs.wakeWordGrammar()` (SharedPreferences `wake_word_id`, `wake_word_custom`). 저장된 문법이 비정상이면 안전하게 기본 호출어("헤이 제니")로 돌아가고, 인식기 초기화가 실패하면 대기를 멈추고 안내합니다.
-
-### HeyCyan 계열 안경 (W610·M88·M01·M02S·W640T·W650T 등)
-
-- `HeyCyanNames.java` — CyanBridge 의 `HeyCyanNameHints.BUILTIN`(2026-12-02 벤더 스캔 목록 338개) + `M88`·`M88Pro`·`M88T`·`W630` 를 합친 **342개 접두사** 목록.
-- `GlassesBle.looksLikeGlasses()` 가 이 목록으로 판정하고, BLE 스캔은 이름 필터 없이(12초, 저지연) 광고를 받아 callback 에서 목록으로 거릅니다. (예전 `W630T` 이름·서비스 UUID 필터만으로는 W610·M88 등을 놓침)
-- 스캔 중 목록에 오른 안경은 설정 화면 **"찾은 안경 (눌러서 등록)"** 버튼으로 보이고, 누르면 그 안경으로 저장·연결합니다. 처음 잡힌 안경은 예전처럼 자동 등록됩니다.
-- `AudioRouter` 의 블루투스 통화 라우팅과 페어링된 안경 표시도 같은 목록을 씁니다.
-- 메인 화면 왼쪽 상단의 `W630T LIVE` / `W630T 라이브` 제목 문구는 제거해 헤더를 우측 아이콘 버튼만 남겼습니다.
-
-## 🛠 v0.4.1 — 실행 크래시 수정
-
-0.4.0 은 앱을 켜자마자 종료되는 문제가 있었습니다. 원인과 수정 내용입니다.
-
-- **원인**: 모드 선택 스피너가 쓰는 `res/layout/item_spinner_selected.xml` 의 최상위 뷰가 `LinearLayout`(화살표 아이콘 포함)인데,
-  `new ArrayAdapter<>(this, R.layout.item_spinner_selected, presets)` 로 레이아웃만 넘겼습니다.
-  `ArrayAdapter` 는 넘긴 레이아웃의 최상위 뷰를 `TextView` 로 캐스팅하므로 첫 화면을 그리는 순간
-  `java.lang.ClassCastException: LinearLayout cannot be cast to TextView` →
-  `IllegalStateException: ArrayAdapter requires the resource ID to be a TextView` 로 앱이 죽었습니다.
-  (`AbsSpinner.onMeasure` → `ArrayAdapter.getView` 경로, 첫 프레임에서 100% 발생. 설정 화면의 모델 스피너도 같은 코드였음)
-- **수정**: `new ArrayAdapter<>(this, R.layout.item_spinner_selected, android.R.id.text1, presets)` 처럼 글자를 넣을 `TextView` id 를 함께 넘깁니다(기본/설정 화면 모두).
-  스피너 준비가 실패해도 화면이 죽지 않도록 기본 레이아웃으로 넘기는 안전장치도 넣었습니다.
-- **추가**: `W630tApp`(`Application`) + `CrashLog` — 잡히지 않은 오류가 나면 `last_crash.txt` 에 남기고,
-  다음 실행 때 메인 화면에서 그 내용을 보여 줍니다(어떤 오류로 꺼졌는지 바로 확인 가능).
-
-## 동작 방식 (개발 메모)
-
-- **Gemini Live**: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=...`
-  - 입력 16kHz mono PCM16 (`audio/pcm;rate=16000`), 출력 24kHz mono PCM16
-  - 사진은 같은 세션에 `realtimeInput.video` (`image/jpeg`)로 넣고 질문 문장을 `realtimeInput.text`로 보냅니다
-  - `sessionResumption` 핸들로 끊김·`goAway` 후 자동 재연결, 120초 무입력 타임아웃 방지용 무음 keepalive
-  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`, `launch_app`, `search_in_app`)
-  - 폰 카메라 프레임도 같은 경로(`realtimeInput.video`)로 1.8초마다 한 장씩 보냅니다
-- **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg. 모델은 `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.0-flash` 순으로 시도하고 되는 것을 기억합니다.
-- **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
-  - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`
-  - 촬영: `0x41` + `{02,01,06,q,q}`(화질) → `{02,01,01}`(사진), 사진 조각 요청 `0xFD` + `{01,idxLo,idxHi}`, 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터
-  - 안드로이드 벤더 SDK(AAR)는 쓰지 않고 이 규약을 직접 구현했습니다(`HeyCyanProtocol.java`).
-- **오디오 라우팅**: HFP. Android 12+ `AudioManager.getAvailableCommunicationDevices()` → `setCommunicationDevice(SCO)`, 그 아래는 `startBluetoothSco()`
-- **통역 라우팅**: 통화 트랙(안경) + 미디어 트랙(폰 스피커)을 동시에 열어 두고 자막 언어에 따라 갈아탐. `AudioEngine.setOutputRoute()` / `LangDetect` / `InterpreterActivity`
-- **알림**: `NotificationListenerService` + `TextToSpeech`(USAGE_VOICE_COMMUNICATION)
-
-## 빌드
-
-```bash
-# JDK 17 + Android SDK(compileSdk 34) 필요
-gradle assembleDebug
-# 테스트(로보렉트릭): android-all jar 가 필요하면 ROBOLECTRIC_DEPS 로 폴더를 지정
-gradle testDebugUnitTest
+| `EyevueProtocol.java` | 패킷 규약 `AB 55 len cmd payload crc` / 응답 `AC 55 …`, CRC, 명령·응답 빌더, 배터리·고객코드·장치정보·음성비서 상태 파서, 조각 나뉜 알림용 `FrameDecoder` |
+| `EyevuePhotoAssembler.java` | AA15 AI 사진 스트림(`52 58 len cmd payload crc 58 52`)을 조각 주소별로 다시 맞추는 조립기. 0x97 시작 / 0x98 조각(496바이트) / 0x99 끝, 시작 4초·무응답 1.5초·`3초 + 크기/1500B/s` 제한, 빠진 조각(`hasGap`) 표시 |
+| `EyevuePhotoResult.java` | 사진 전송 결과(JPEG, 완성 여부, 빠진 조각 주소, 끝 표시 FF D9 등) |
+| `EyevueNames.java` | 스캔 이름·서비스 UUID 판정: **AG66 / EYEVUE / FUNSEEK** 강한 단서, EyeVue 모델 접두사(S3·E900·AG19·AG66·CY02·"Q1 "·S100), **서비스 UUID AA12** |
+| `GlassesBle.java` | AG66(EyeVue) GATT 경로 추가: 서비스 AA12, 쓰기 AA13(`WRITE_TYPE_DEFAULT`, 차례대로 1건씩 + 타임아웃), 명령 알림 AA14, 사진 알림 AA15, CCCD 알림 순차 설정, MTU 517 요청, LE 2M PHY, 사진 직전 MTU 511 이상 확인·`CONNECTION_PRIORITY_HIGH`, 시작 조회(고객코드·배터리·용량·음성비서 상태·장치정보), AI 호출어 자동 켜기, 배터리·모델·펌웨어 상태 표시 |
+| `GlassesCamera.java` | 연결된 안경이 AG66(EyeVue)이면 AI 셔터 `AB 55 00 03 22 31 53` 전송 → AA15 알림을 `EyevuePhotoAssembler` 로 조립 → JPEG 검증. 기존 HeyCyan(W630T) 경로도 그대로 유지 |
+
+#### 스캔 대상 (설정 → **[AG66 안경 찾기]**)
+- **이름**: `AG66`, `EYEVUE`, `FUNSEEK` (대소문자 무시, 이름에 포함되면 강한 단서 — 첫 한 대 자동 등록)
+- **EyeVue 모델 접두사**: `S3`, `E900`, `AG19`, `AG66`, `CY02`, `Q1 `, `S100` — 목록에만 올리고 자동 선택하지 않음
+- **서비스 UUID**: BLE 광고의 서비스 목록에 `0000aa12-0000-1000-8000-00805f9b34fb`(AA12)가 있으면 이름과 무관하게 안경으로 인식
+- 기존 HeyCyan 계열 안경(de5bf728)도 연결되면 그대로 동작 (설정 버튼·안내 문구는 AG66 기준으로 바뀜)
+
+#### 연결·사진 흐름 (EYEVUE, CyanBridge `EyevueManager` / `capturePhotoForAi` 이식)
+1. 연결 → 서비스 검색 → AA12 확인 → AA13/AA14/AA15 확보 → AA14·AA15 알림 켜기 → MTU 517 요청 → LE 2M PHY
+2. 벤더 앱과 같은 시작 조회: 고객코드(100) · 배터리(23) · 용량(22) · 음성비서 상태(113) · 장치정보(85). AI 호출어가 꺼져 있으면 켜도록 설정(114)
+3. **[📸 찍어서 물어보기]** 또는 음성 명령 "지금 보는 거 찍어서 알려줘" → MTU < 511 이면 재요청, 연결 간격 HIGH → 조립기 준비 → AI 셔터 `22 31` 전송 → AA15 로 오는 0x97/0x98/0x99 프레임을 조립 → JPEG(FF D8…FF D9) 검증 → Live 세션(Gemini)에 사진 전달
+
+#### 이번에 이식하지 않은 범위 (연결·사진과 무관)
+- JieLi RCSP(AE00) 펌웨어 버전 읽기·펌웨어 업데이트
+- Wi-Fi Direct 라이브 영상 스트리밍, 미디어 싱크(대용량 파일 전송)
+
+#### 실기기 미검증 사항
+코드는 CyanBridge 구현과 단위 테스트로 검증했지만, **실제 AG66 안경에서의 동작은 아직 확인하지 못했습니다.** 첫 테스트 때 확인할 점:
+- 실제 AG66 광고 이름과 AA12 서비스 UUID 광고 여부
+- MTU 517 교환(사진 조각 508바이트가 들어가도록 511 이상), LE 2M PHY·HIGH 연결 간격 수락 여부
+- AA14·AA15 알림 순차 구독 후 사진 조각 전송 속도/누락 여부(조립기가 누락 표시·시간 초과 처리)
+- 안경 오디오(블루투스 통화 HFP) 페어링: 기존처럼 설정 → [블루투스 페어링] 으로 클래식 페어링 필요
+- AA15 조각 크기(496바이트 가정)와 실제 펌웨어 동작
+
+## 설치
+
+1. 폰에서 위 다운로드 링크로 `ag66-live-v0.1.0.apk` 를 받습니다.
+2. "출처를 알 수 없는 앱 허용"을 한 번 켜고 설치합니다.
+3. 기존 **에어 보이스 AI**는 그대로 두어도 됩니다(패키지가 달라 각각 설치됩니다).
+4. 앱을 열면 도움말이 나옵니다. [설정] → Gemini API 키 입력 → [AG66 안경 찾기] → 안경 선택 → [블루투스 페어링] → [저장].
+5. 메인 화면 [📸 찍어서 물어보기] 또는 대화 중 "지금 보는 거 찍어서 알려줘" 로 안경 카메라를 시험합니다.
+
+## 빌드 · 검증 (2026-12-18)
+
+```
+export JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2
+export GRADLE_USER_HOME=/workspace/tools/gradle-home
+export ANDROID_HOME=/workspace/android-sdk
+export ROBOLECTRIC_DEPS=/workspace/tools/robolectric-deps
+/workspace/tools/gradle-8.7/bin/gradle --offline --no-daemon --max-workers=1 \
+    clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-> 0.6.0 부터 호출어 모델(약 68MB)이 assets 에 들어가 APK 가 약 66MB 입니다. (0.7.0 에서 호출어 어휘 목록 `wake_vocab.txt` 1.3MB 가 더해집니다)
-> Vosk 네이티브 라이브러리는 `arm64-v8a`, `armeabi-v7a` 두 가지로만 넣어 크기를 줄였습니다.
+- `assembleDebug` 성공 → `app/build/outputs/apk/debug/app-debug.apk` (66,995,009바이트)
+- `testDebugUnitTest` **137/137 통과**
+  - 신규 EYEVUE 테스트 25개: `EyevueProtocolTest`(9) · `EyevuePhotoAssemblerTest`(11) · `EyevueNamesTest`(5)
+  - 기존 v0.7.9 코어 테스트 112개 그대로 통과
+- `lintDebug` **오류 0건**, 경고 42건
+- APK 확인(`aapt2 dump badging`): `package name='com.kangseongsig.ag66' versionCode='1' versionName='0.1.0'`, `application-label:'AG66 라이브'`
+- 빌드 환경에서 Gradle 병렬 실행 시 테스트 스레드 생성 제한(OOM: unable to create native thread)이 간헐적으로 있어 `--max-workers=1` 로 실행했습니다.
 
-`.github/workflows/build-apk.yml` 는 저장소에 워크플로 파일을 쓸 권한(`workflows`)이 있는 계정에서 추가하면
-푸시할 때마다 APK를 자동 빌드해 `latest` 릴리스에 올립니다.
-같은 내용을 `ci/build-apk.yml` 에 두었으니, GitHub 웹에서 이 파일을 `.github/workflows/build-apk.yml` 로
-추가하면 자동 빌드가 켜집니다.
+## 라이선스 고지
+
+AG66(EYEVUE·FUNSEEK) BLE 프로토콜 이식 부분은 CyanBridge 프로젝트의 **Apache License 2.0** 코드를 Java로 이식했습니다. 자세한 내용은 `NOTICE`, 전문은 `LICENSE-APACHE-2.0.txt` 를 참고하세요.

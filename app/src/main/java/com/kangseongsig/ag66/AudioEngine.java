@@ -1,0 +1,1091 @@
+package com.kangseongsig.ag66;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 마이크 입력(16kHz mono PCM16)과 스피커 출력(24kHz mono PCM16)을 담당한다.
+ *
+ * 0.7.2 — 경로에 따라 마이크 소스와 출력 기기를 확실히 나눈다.
+ *  - "안경으로 대화하기"(블루투스 HFP 연결)일 때: 통화 모드(MODE_IN_COMMUNICATION)에서
+ *    VOICE_COMMUNICATION 소스(에코 제거·자동 이득)로 열고, SCO 기기로 흘러간다.
+ *  - 폰 스피커/마이크로 대화할 때(안경 없음/이어폰만 연결): 오디오 모드는 MODE_NORMAL 이고
+ *    마이크는 일반 **MIC** 소스, 출력은 폰의 내장 스피커로 고정한다. 예전처럼 통화 모드를
+ *    억지로 잡지 않아 삼성 폰에서 마이크가 무음이 되거나 연결된 이어폰으로 소리가 빠지지 않는다.
+ *  - 어떤 경로든 마이크가 처음부터 전부 0(무음)만 주면(삼성 일부 기기에서 VOICE_COMMUNICATION
+ *    점유 실패 시 0만 나옴) MIC 소스로 자동으로 다시 연다.
+ *
+ * 출력은 두 갈래다.
+ *  - OUTPUT_COMM : 통화 경로. 안경(블루투스 SCO)이 잡혀 있으면 안경 스피커, 블루투스 이어폰이
+ *                  있으면 그 이어폰, 둘 다 없으면 폰 아래쪽 스피커(0.7.7 — 수화기 아님).
+ *                  대면 통역에서 상대 말의 한국어 번역(내 귀로)이 이 갈래로 나간다.
+ *  - OUTPUT_MEDIA: 미디어 경로. 블루투스 통화 경로를 건드리지 않고 폰 스피커로만 크게 낸다.
+ *                  대면 통역에서 내 말의 외국어 번역(상대에게)이 이 갈래로 나간다.
+ * 두 경로의 AudioTrack 을 미리 만들어 두고 어느 쪽으로 보낼지만 바꾸기 때문에,
+ * 재생 도중에 바꿔도 SCO 연결(안경 마이크)이 끊기지 않는다.
+ *
+ * 0.7.4 — 제니 목소리가 뚝뚝 끊기던 문제(jitter/underrun) 수정.
+ *  - AudioTrack 버퍼를 minBuffer×2 · 8192바이트(24kHz PCM16 기준 약 0.17초)에서
+ *    minBuffer×4 · 24,000바이트(약 0.5초)로 키워, LTE 지터가 조금 생겨도 버퍼가 마르지 않게 했다.
+ *  - 재생 루프에 지터 프리버퍼를 넣었다. 큐가 비어 있던 뒤 새 조각이 오면 곧바로 1조각만 쓰지 않고
+ *    최대 120ms · 9,600바이트(약 200ms 분량)까지 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각은
+ *    쉬지 않고 이어서 소비한다. interrupted 신호로 재생을 비운 경우에는 모으던 조각을 버린다.
+ *
+ * 0.7.5 — 폰 스피커 경로(MODE_NORMAL + MIC)에서는 플랫폼이 자동으로 에코 제거를 걸어 주지 않는다.
+ *  - AudioRecord 를 만든 뒤 AcousticEchoCanceler 가 기기에서 쓸 수 있으면 보조로 붙인다(예외 안전).
+ *  - 업링크 잠금은 LiveSessionService 가 모델 발화 중(잔향 꼬리 포함) 폰 스피커 경로에서 건다.
+ *
+ * 0.7.6 — 일반 대화 출력을 다시 블루투스 이어폰으로도 보낼 수 있게 라우팅을 고친다.
+ *  - 예전에는 폰 경로(!communicationRoute)이면 commTrack·mediaTrack 을 모두 폰 내장 스피커로
+ *    고정해, Galaxy Buds3 Pro 같은 블루투스 이어폰을 끼고 있어도 일반 대화가 폰 스피커로만 나갔다.
+ *  - 이제 폰 내장 스피커 고정(setPreferredDevice(findBuiltinSpeaker()))은 통역 **상대방** 발화 트랙
+ *    (mediaTrack)과 사용자가 켠 폰 스피커 강제(forceSpeaker)에만 적용한다.
+ *  - 일반 대화(commTrack)는 안경(통화 SCO) → 블루투스 이어폰(A2DP/BLE) → 폰 스피커 순으로
+ *    안드로이드 라우팅을 따른다. 이어폰도 안경도 없을 때만 기본(폰 스피커)으로 간다.
+ *
+ * 0.7.7 — 안경도 블루투스 이어폰도 없을 때 소리가 수화기(earpiece)로 나가던 문제 수정.
+ *  - commTrack 은 USAGE_VOICE_COMMUNICATION 이라 setPreferredDevice(null)(기본 라우팅)로 두면
+ *    안드로이드가 기본 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보냈다.
+ *  - 이제 안경·블루투스 이어폰이 모두 없으면 폰 아래쪽 스피커(TYPE_BUILTIN_SPEAKER)로 고정한다.
+ *    (0.7.5 처럼 setPreferredDevice(findBuiltinSpeaker()) — 수화기가 아니다)
+ *
+ * 0.7.8 — 대화 도중 블루투스 연결/해제 시 실시간 자동 전환.
+ *  - 예전에는 start() 때 한 번만 블루투스 출력 장치를 찾아 고정해서, 대화 중에 버즈나 안경을
+ *    새로 연결하거나 끊어도 출력이 따라가지 않았다.
+ *  - 이제 start() 에서 AudioManager.registerAudioDeviceCallback 을 등록하고 stop() 에서 해제한다.
+ *    onAudioDevicesAdded/Removed 가 오면 지금 연결 상태를 다시 계산해 commTrack 의 preferred device
+ *    를 즉시 다시 적용한다(refreshCommTrackTarget): 강제 폰 스피커 → 폰 아래 스피커,
+ *    안경 경로 → 기본 라우팅(안경 SCO), 블루투스 이어폰 연결 → 그 이어폰, 아무것도 없음 → 폰 아래 스피커.
+ *  - 바뀐 상태를 RouteChangeListener 로 알려 LiveSessionService 가 업링크 에코 잠금을 바로 다시 계산한다.
+ */
+public class AudioEngine {
+
+    private static final String TAG = "AudioEngine";
+
+    public static final int INPUT_RATE = 16000;
+    public static final int OUTPUT_RATE = 24000;
+    private static final int INPUT_CHUNK_BYTES = 1280; // 40ms
+
+    /** 통화 경로(안경 또는 폰 통화 출력). */
+    public static final int OUTPUT_COMM = 0;
+    /** 미디어 경로(통역 상대방 — 폰 스피커 고정). 상대에게 들려줄 때. */
+    public static final int OUTPUT_MEDIA = 1;
+
+    /** 0.7.6 — 출력 트랙의 preferred device 정책: 안드로이드 기본 라우팅(안경 SCO·이어폰·폰 스피커 순). */
+    public static final int PREFER_DEFAULT = 0;
+    /** 0.7.6 — 폰 내장 스피커로 고정(통역 상대방 발화 · 폰 스피커 강제). */
+    public static final int PREFER_SPEAKER = 1;
+    /** 0.7.6 — 연결된 블루투스 이어폰(A2DP/BLE) 출력 장치로 고정. */
+    public static final int PREFER_BLUETOOTH = 2;
+
+    /**
+     * 0.7.4 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
+     * 24,000바이트가 약 0.5초다. 예전 8,192바이트(약 0.17초)는 LTE 지터에 바로 말라 버렸다.
+     */
+    static final int TRACK_BUFFER_BYTES = 24000;
+    /** 0.7.4 — 프리버퍼 목표: 약 200ms 분량(24kHz PCM16 기준 9,600바이트). */
+    static final int JITTER_PREBUFFER_BYTES = 9600;
+    /** 0.7.4 — 목표를 다 채우지 못해도 이만큼(ms) 기다리면 재생을 시작한다(늦게 들리지 않게). */
+    static final int JITTER_PREBUFFER_MAX_WAIT_MS = 120;
+
+    /** 이 크기(±32767 기준) 이상이면 "말소리가 들어오고 있다"로 본다. */
+    public static final int VOICE_PEAK_THRESHOLD = 300;
+    /** 0(완전 무음)만 이만큼(40ms × 25 = 1초) 이어지면 MIC 소스로 다시 연다. */
+    public static final int ZERO_CHUNKS_BEFORE_FALLBACK = 25;
+
+    public interface MicListener {
+        void onMic(byte[] data, int length);
+    }
+
+    /**
+     * 0.7.8 — 대화 도중 블루투스 이어폰·안경이 붙거나 끊겨 출력 대상이 바뀌었을 때 알린다.
+     * (에코 잠금·상태 문구 갱신용. 이 앱의 메인 스레드에서 불린다)
+     */
+    public interface RouteChangeListener {
+        void onAudioRouteChanged(boolean bluetoothOutputActive);
+    }
+
+    private final Context context;
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile int outputRoute = OUTPUT_COMM;
+    /** 통역에서 폰 스피커가 내 말을 다시 먹지 않도록 잠시 마이크를 올리지 않는다. */
+    private volatile boolean uplinkMuted = false;
+    /** 이번 세션이 블루투스 통화(안경) 경로인지. false 면 폰 경로(일반 모드). */
+    private volatile boolean communicationRoute = false;
+    /** 0.7.6 — 사용자가 통역에서 "폰 스피커: 강제"를 켰는지. 켜면 commTrack 도 폰 스피커로 고정. */
+    private volatile boolean forceSpeaker = false;
+    /** 0.7.6 — 폰 경로에서 소리를 보낼 연결된 블루투스 이어폰 출력 장치. 없으면 null(폰 스피커). */
+    private volatile AudioDeviceInfo bluetoothOutput = null;
+    /** 0.7.8 — 지금 잡아 둔 블루투스 출력 장치의 지문(연결/해제를 비교하기 위한 값). */
+    private volatile String bluetoothOutputKey = "";
+    /** 0.7.8 — 연결된 오디오 장치 변화를 받는 콜백(AudioManager.registerAudioDeviceCallback). */
+    private AudioDeviceCallback deviceCallback;
+    /** 0.7.8 — 장치 변화로 출력 대상이 바뀌면 LiveSessionService 에 알리는 리스너. */
+    private volatile RouteChangeListener routeChangeListener;
+
+    private final Object inputLock = new Object();
+    private volatile AudioRecord record;
+    private volatile AcousticEchoCanceler echoCanceler;
+    private volatile int inputSource = MediaRecorder.AudioSource.MIC;
+    private volatile int inputPeak = 0;
+    private volatile long lastVoiceAtMs = 0L;
+    private int inputBufferSize = 4096;
+    private Thread recordThread;
+    private MicListener micListener;
+
+    /** 재생을 비울 때마다(incremented) 오래 모아 둔 조각을 쓰지 않게 하는 세대 번호. */
+    private final AtomicLong interruptGeneration = new AtomicLong();
+
+    private AudioTrack commTrack;
+    private Thread commThread;
+    private final LinkedBlockingQueue<byte[]> commQueue = new LinkedBlockingQueue<>();
+
+    private AudioTrack mediaTrack;
+    private Thread mediaThread;
+    private final LinkedBlockingQueue<byte[]> mediaQueue = new LinkedBlockingQueue<>();
+
+    public AudioEngine(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    /**
+     * @param glassesRoute true 면 블루투스 통화(안경) 경로 — VOICE_COMMUNICATION 소스,
+     *                     false 면 폰 마이크 경로 — 일반 MIC 소스.
+     */
+    public boolean start(MicListener listener, boolean glassesRoute) {
+        return start(listener, glassesRoute, false);
+    }
+
+    /**
+     * 0.7.6 — 대화 시작. forceSpeakerOn 은 통역에서 "폰 스피커: 강제"가 켜진 상태로 시작하는지.
+     * 트랙을 만들기 **전에** 경로·이어폰·강제 여부를 모두 정해 두어, 첫 소리부터 올바른 기기로 간다.
+     */
+    public boolean start(MicListener listener, boolean glassesRoute, boolean forceSpeakerOn) {
+        stop();
+        micListener = listener;
+        communicationRoute = glassesRoute;
+        forceSpeaker = forceSpeakerOn;
+        // 0.7.6 — 안경 경로가 아니면 연결된 블루투스 이어폰(A2DP/BLE)을 찾아 둔다.
+        bluetoothOutput = glassesRoute ? null : AudioRouter.findBluetoothOutputDevice(context);
+        bluetoothOutputKey = bluetoothKey(bluetoothOutput);
+        lastVoiceAtMs = 0L;
+        inputPeak = 0;
+        running.set(true);
+        boolean inputOk = startInput();
+        boolean outputOk = startOutput();
+        if (!inputOk && !outputOk) {
+            running.set(false);
+            return false;
+        }
+        // 0.7.8 — 대화가 진행되는 동안 블루투스 이어폰·안경이 붙거나 끊기는 것을 실시간으로 감지한다.
+        registerDeviceCallback();
+        return inputOk;
+    }
+
+    /** 0.7.8 — 대화 도중 장치 변화를 알려 줄 리스너를 등록한다(LiveSessionService). */
+    public void setRouteChangeListener(RouteChangeListener listener) {
+        this.routeChangeListener = listener;
+    }
+
+    /** 0.7.8 — 오디오 장치 콜백 등록. 등록 즉시 현재 장치 목록으로 한 번 불린다. */
+    private void registerDeviceCallback() {
+        unregisterDeviceCallback();
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            deviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                    refreshCommTrackTarget();
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                    refreshCommTrackTarget();
+                }
+            };
+            manager.registerAudioDeviceCallback(deviceCallback, new Handler(Looper.getMainLooper()));
+            Log.i(TAG, "AudioDeviceCallback registered");
+        } catch (Exception e) {
+            Log.w(TAG, "registerAudioDeviceCallback failed", e);
+            deviceCallback = null;
+        }
+    }
+
+    /** 0.7.8 — 대화가 끝나면 장치 콜백을 해제한다(배터리·누수 방지). */
+    private void unregisterDeviceCallback() {
+        AudioDeviceCallback callback = deviceCallback;
+        deviceCallback = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager != null) {
+                manager.unregisterAudioDeviceCallback(callback);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "unregisterAudioDeviceCallback failed", e);
+        }
+    }
+
+    /** 연결된 블루투스 출력 장치의 종류·ID·이름을 한 문자열로(연결/해제 비교용). */
+    private static String bluetoothKey(AudioDeviceInfo info) {
+        if (info == null) {
+            return "";
+        }
+        String product = "";
+        try {
+            CharSequence name = info.getProductName();
+            if (name != null) {
+                product = name.toString();
+            }
+        } catch (Exception ignored) {
+        }
+        return info.getType() + ":" + info.getId() + ":" + product;
+    }
+
+    /**
+     * 0.7.8 — 지금 연결된 오디오 장치를 다시 조회해 commTrack(과 통역 상대방 트랙)의
+     * preferred device 를 즉시 다시 적용한다. 대화 도중 블루투스 이어폰·안경을 연결하거나
+     * 끊으면 AudioDeviceCallback 이 불러 준다.
+     * <ul>
+     *   <li>forceSpeaker → 폰 아래쪽 스피커(findBuiltinSpeaker)</li>
+     *   <li>glassesRoute(안경 경로) → 기본 라우팅(안경 SCO)</li>
+     *   <li>블루투스 이어폰 연결됨 → 그 블루투스 출력 장치(findBluetoothOutputDevice)</li>
+     *   <li>아무것도 없음 → 폰 아래쪽 스피커(findBuiltinSpeaker)</li>
+     * </ul>
+     */
+    public void refreshCommTrackTarget() {
+        refreshOutputDevices(false);
+    }
+
+    private void refreshOutputDevices(boolean forceNotify) {
+        if (!running.get()) {
+            return;
+        }
+        String previousKey = bluetoothOutputKey;
+        // 0.7.8 — 안경 경로에서는 안경 SCO(기본 라우팅)가 우선이라 블루투스 이어폰을 고르지 않는다.
+        AudioDeviceInfo found = communicationRoute
+                ? null : AudioRouter.findBluetoothOutputDevice(context);
+        bluetoothOutput = found;
+        bluetoothOutputKey = bluetoothKey(found);
+        // 대화 중에 바뀐 기기를 두 트랙 모두에 즉시 반영한다(통역 상대방 트랙은 늘 폰 스피커).
+        applyPreferredDevice(commTrack, true);
+        applyPreferredDevice(mediaTrack, false);
+        boolean changed = forceNotify || !bluetoothOutputKey.equals(previousKey);
+        if (changed) {
+            Log.i(TAG, "output device changed -> comm target=" + targetLabel(commTrackTarget())
+                    + ", bluetooth=" + (found != null));
+            notifyRouteChanged();
+        }
+    }
+
+    private static String targetLabel(int target) {
+        if (target == PREFER_BLUETOOTH) {
+            return "bluetooth";
+        }
+        if (target == PREFER_SPEAKER) {
+            return "builtin-speaker";
+        }
+        return "default";
+    }
+
+    private void notifyRouteChanged() {
+        RouteChangeListener listener = routeChangeListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onAudioRouteChanged(bluetoothOutput != null);
+        } catch (Exception e) {
+            Log.w(TAG, "routeChangeListener failed", e);
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private boolean startInput() {
+        int minBuffer = AudioRecord.getMinBufferSize(INPUT_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuffer <= 0) {
+            minBuffer = 4096;
+        }
+        inputBufferSize = Math.max(minBuffer * 2, INPUT_CHUNK_BYTES * 4);
+
+        // 폰 경로: 일반 MIC 부터. 삼성 폰에서 통화 모드가 아닌데 VOICE_COMMUNICATION 을 열면
+        // 0(무음)만 나오는 경우가 있어 일반 마이크를 우선으로 쓴다.
+        // 안경(통화) 경로: 에코 제거가 되는 VOICE_COMMUNICATION 부터, 실패하면 MIC 로.
+        int primary = communicationRoute
+                ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                : MediaRecorder.AudioSource.MIC;
+        int fallback = communicationRoute
+                ? MediaRecorder.AudioSource.MIC
+                : MediaRecorder.AudioSource.VOICE_COMMUNICATION;
+
+        int source = primary;
+        AudioRecord candidate = openRecord(primary, inputBufferSize);
+        if (candidate == null) {
+            source = fallback;
+            candidate = openRecord(fallback, inputBufferSize);
+        }
+        if (candidate == null) {
+            Log.e(TAG, "AudioRecord could not be created");
+            return false;
+        }
+        if (!communicationRoute) {
+            preferBuiltinMic(candidate);
+        }
+        attachEchoCanceler(candidate);
+        try {
+            candidate.startRecording();
+        } catch (Exception e) {
+            Log.e(TAG, "startRecording failed", e);
+            try {
+                candidate.release();
+            } catch (Exception ignored) {
+            }
+            return false;
+        }
+        inputSource = source;
+        synchronized (inputLock) {
+            record = candidate;
+        }
+        Log.i(TAG, "mic input source=" + sourceName(source)
+                + " route=" + (communicationRoute ? "glasses(comm)" : "phone(normal)")
+                + (bluetoothOutput != null ? " +bluetooth-earphones" : ""));
+        recordThread = new Thread(recordLoop, "audio-record");
+        recordThread.start();
+        return true;
+    }
+
+    @SuppressLint("MissingPermission")
+    private AudioRecord openRecord(int source, int bufferSize) {
+        AudioRecord rec = null;
+        try {
+            rec = new AudioRecord(source, INPUT_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, bufferSize);
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                return null;
+            }
+            return rec;
+        } catch (Exception e) {
+            Log.w(TAG, "AudioRecord failed source=" + sourceName(source), e);
+            if (rec != null) {
+                try {
+                    rec.release();
+                } catch (Exception ignored) {
+                }
+            }
+            return null;
+        }
+    }
+
+    /** 폰으로 대화할 때 연결된 이어폰 마이크 대신 폰의 내장 마이크를 쓰도록 지정한다. */
+    private void preferBuiltinMic(AudioRecord rec) {
+        AudioDeviceInfo mic = findBuiltinMic();
+        if (mic == null || rec == null) {
+            return;
+        }
+        try {
+            boolean accepted = rec.setPreferredDevice(mic);
+            Log.i(TAG, "mic preferred -> built-in mic: " + accepted);
+        } catch (Exception e) {
+            Log.w(TAG, "setPreferredDevice(mic) failed", e);
+        }
+    }
+
+    private AudioDeviceInfo findBuiltinMic() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return null;
+        }
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (info.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                    return info;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "findBuiltinMic failed", e);
+        }
+        return null;
+    }
+
+    /** 마이크를 계속 읽어 레벨을 재고, 업링크가 켜져 있으면 Gemini 로 보낸다. */
+    private final Runnable recordLoop = new Runnable() {
+        @Override
+        public void run() {
+            byte[] buffer = new byte[INPUT_CHUNK_BYTES];
+            int zeroChunks = 0;
+            while (running.get()) {
+                AudioRecord rec = record;
+                if (rec == null) {
+                    break;
+                }
+                int read;
+                try {
+                    read = rec.read(buffer, 0, buffer.length);
+                } catch (Exception e) {
+                    Log.w(TAG, "read failed", e);
+                    break;
+                }
+                if (read <= 0) {
+                    continue;
+                }
+                int peak = peakAmplitude(buffer, read);
+                inputPeak = peak;
+                if (peak >= VOICE_PEAK_THRESHOLD) {
+                    lastVoiceAtMs = SystemClock.elapsedRealtime();
+                    zeroChunks = 0;
+                } else if (peak == 0 && inputSource != MediaRecorder.AudioSource.MIC) {
+                    zeroChunks++;
+                    if (zeroChunks >= ZERO_CHUNKS_BEFORE_FALLBACK) {
+                        zeroChunks = 0;
+                        Log.w(TAG, "mic is all zeros on " + sourceName(inputSource)
+                                + " — reopening with MIC source");
+                        if (switchToMicSource()) {
+                            continue;
+                        }
+                    }
+                } else {
+                    zeroChunks = 0;
+                }
+                // 올리지 않는 동안에도 계속 읽어서 마이크 버퍼가 밀리지 않게 한다.
+                if (!uplinkMuted && micListener != null) {
+                    byte[] chunk = new byte[read];
+                    System.arraycopy(buffer, 0, chunk, 0, read);
+                    micListener.onMic(chunk, read);
+                }
+            }
+        }
+    };
+
+    /**
+     * 마이크가 0(무음)만 줄 때 일반 MIC 소스로 다시 연다.
+     * 레코드 스레드 안에서만 불린다(읽는 도중이 아니므로 안전).
+     */
+    @SuppressLint("MissingPermission")
+    private boolean switchToMicSource() {
+        synchronized (inputLock) {
+            if (!running.get()) {
+                return false;
+            }
+            AudioRecord old = record;
+            record = null;
+            closeQuietly(old);
+            AudioRecord fresh = openRecord(MediaRecorder.AudioSource.MIC, inputBufferSize);
+            int newSource = MediaRecorder.AudioSource.MIC;
+            if (fresh == null) {
+                // MIC 로도 못 열면 원래 소스로라도 다시 연다.
+                newSource = inputSource;
+                fresh = openRecord(newSource, inputBufferSize);
+            }
+            if (fresh == null) {
+                Log.e(TAG, "mic reopen failed");
+                return false;
+            }
+            if (!communicationRoute) {
+                preferBuiltinMic(fresh);
+            }
+            attachEchoCanceler(fresh);
+            try {
+                fresh.startRecording();
+            } catch (Exception e) {
+                Log.e(TAG, "mic reopen startRecording failed", e);
+                closeQuietly(fresh);
+                return false;
+            }
+            inputSource = newSource;
+            record = fresh;
+            Log.i(TAG, "mic reopened with source=" + sourceName(newSource));
+            return true;
+        }
+    }
+
+    /**
+     * 0.7.5 — 기기에서 AcousticEchoCanceler 를 지원하면 지금 AudioRecord 세션에 보조로 붙인다.
+     * 일부 기기는 MIC 소스에 효과를 걸지 못하거나 생성 중 예외를 던지므로 절대 앱을 멈추지 않고 넘어간다.
+     */
+    private void attachEchoCanceler(AudioRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        releaseEchoCanceler();
+        try {
+            if (!AcousticEchoCanceler.isAvailable()) {
+                Log.i(TAG, "AcousticEchoCanceler not available on this device");
+                return;
+            }
+            AcousticEchoCanceler canceler =
+                    AcousticEchoCanceler.create(rec.getAudioSessionId());
+            if (canceler == null) {
+                Log.i(TAG, "AcousticEchoCanceler.create returned null");
+                return;
+            }
+            canceler.setEnabled(true);
+            echoCanceler = canceler;
+            Log.i(TAG, "AcousticEchoCanceler attached, enabled=" + canceler.getEnabled()
+                    + " session=" + rec.getAudioSessionId());
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "AcousticEchoCanceler attach failed", e);
+            releaseEchoCanceler();
+        }
+    }
+
+    private void releaseEchoCanceler() {
+        AcousticEchoCanceler canceler = echoCanceler;
+        echoCanceler = null;
+        if (canceler == null) {
+            return;
+        }
+        try {
+            canceler.setEnabled(false);
+        } catch (Exception | LinkageError ignored) {
+        }
+        try {
+            canceler.release();
+        } catch (Exception | LinkageError ignored) {
+        }
+    }
+
+    private void closeQuietly(AudioRecord rec) {
+        releaseEchoCanceler();
+        if (rec == null) {
+            return;
+        }
+        try {
+            rec.stop();
+        } catch (Exception ignored) {
+        }
+        try {
+            rec.release();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** PCM16 little-endian 조각에서 가장 큰 진폭(0~32768). 기기 없이 계산하는 순수 함수. */
+    public static int peakAmplitude(byte[] pcm, int length) {
+        if (pcm == null) {
+            return 0;
+        }
+        int count = Math.min(length, pcm.length);
+        int peak = 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            int sample = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int abs = sample < 0 ? -sample : sample;
+            if (abs > peak) {
+                peak = abs;
+            }
+        }
+        return peak;
+    }
+
+    public static String sourceName(int source) {
+        if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+            return "VOICE_COMMUNICATION";
+        }
+        if (source == MediaRecorder.AudioSource.MIC) {
+            return "MIC";
+        }
+        return "source" + source;
+    }
+
+    private boolean startOutput() {
+        commTrack = createTrack(true);
+        mediaTrack = createTrack(false);
+        boolean ok = false;
+        if (commTrack != null) {
+            commThread = startPlayer(commTrack, commQueue, "audio-play-comm");
+            ok = true;
+        }
+        if (mediaTrack != null) {
+            mediaThread = startPlayer(mediaTrack, mediaQueue, "audio-play-media");
+            ok = true;
+        }
+        return ok;
+    }
+
+    private AudioTrack createTrack(boolean communication) {
+        int minBuffer = AudioTrack.getMinBufferSize(OUTPUT_RATE,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuffer <= 0) {
+            minBuffer = 4096;
+        }
+        int bufferSize = outputBufferBytes(minBuffer);
+        AudioAttributes attributes = new AudioAttributes.Builder()
+                .setUsage(communication
+                        ? AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        : AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+        AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(OUTPUT_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build();
+        AudioTrack track = null;
+        try {
+            track = new AudioTrack.Builder()
+                    .setAudioAttributes(attributes)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                track.release();
+                return null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "AudioTrack failed (" + communication + ")", e);
+            return null;
+        }
+        // 0.7.6 — 폰 내장 스피커 고정은 통역 상대방 트랙(media)과 폰 스피커 강제일 때만.
+        // 일반 대화(comm)는 안경(SCO) → 블루투스 이어폰 순으로 따르고,
+        // 0.7.7 — 둘 다 없으면 기본 라우팅(수화기) 대신 폰 아래쪽 스피커로 고정한다.
+        applyPreferredDevice(track, communication);
+        try {
+            track.play();
+        } catch (Exception e) {
+            Log.e(TAG, "track.play failed", e);
+            track.release();
+            return null;
+        }
+        return track;
+    }
+
+    /**
+     * 0.7.6 — 출력 트랙의 preferred device 정책(순수 함수 — 기기 없이 시험한다).
+     *
+     * @param communication          true=내 귀·일반 대화(commTrack), false=통역 상대방(mediaTrack)
+     * @param glassesRoute           블루투스 통화(안경) 경로인지
+     * @param forceSpeaker           사용자가 "폰 스피커: 강제"를 켰는지
+     * @param bluetoothOutput        연결된 블루투스 오디오 출력(이어폰 등)이 있는지
+     * @return {@link #PREFER_SPEAKER}, {@link #PREFER_BLUETOOTH}, {@link #PREFER_DEFAULT} 중 하나.
+     *         0.7.7 — 안경도 블루투스 이어폰도 없으면 {@link #PREFER_SPEAKER}(수화기 아님)
+     */
+    public static int preferredTarget(boolean communication, boolean glassesRoute,
+                                      boolean forceSpeaker, boolean bluetoothOutput) {
+        if (!communication) {
+            // 통역 상대방용(외국어 번역) 트랙은 항상 폰 내장 스피커로 크게 나간다.
+            return PREFER_SPEAKER;
+        }
+        if (forceSpeaker) {
+            // 사용자가 폰 스피커 강제를 켰다 — 이어폰이 있어도 폰 스피커로.
+            return PREFER_SPEAKER;
+        }
+        if (glassesRoute) {
+            // 안경 통화(SCO) 기기는 AudioRouter 가 통신 기기로 지정한다 — 트랙은 기본 라우팅.
+            return PREFER_DEFAULT;
+        }
+        if (bluetoothOutput) {
+            // 일반 대화·운전: 연결된 블루투스 이어폰(Buds 등)으로.
+            return PREFER_BLUETOOTH;
+        }
+        // 0.7.7 — 안경도 블루투스 이어폰도 없을 때.
+        // commTrack 은 USAGE_VOICE_COMMUNICATION 이라 기본 라우팅(null)로 두면
+        // 안드로이드가 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보낸다.
+        // 폰 아래쪽 스피커(TYPE_BUILTIN_SPEAKER)로 고정해야 크게 들린다.
+        return PREFER_SPEAKER;
+    }
+
+    /** 트랙 하나에 0.7.6 preferred device 정책을 적용한다. */
+    private void applyPreferredDevice(AudioTrack track, boolean communication) {
+        if (track == null) {
+            return;
+        }
+        AudioDeviceInfo bt = bluetoothOutput;
+        int target = preferredTarget(communication, communicationRoute, forceSpeaker, bt != null);
+        String name = communication ? "comm" : "counterpart";
+        try {
+            boolean accepted;
+            String label;
+            if (target == PREFER_SPEAKER) {
+                AudioDeviceInfo speaker = findBuiltinSpeaker();
+                if (speaker == null) {
+                    return;
+                }
+                accepted = track.setPreferredDevice(speaker);
+                label = "built-in speaker";
+            } else if (target == PREFER_BLUETOOTH) {
+                if (bt == null) {
+                    accepted = track.setPreferredDevice(null);
+                    label = "default routing (bluetooth gone)";
+                } else {
+                    accepted = track.setPreferredDevice(bt);
+                    label = "bluetooth output(type=" + bt.getType() + ")";
+                }
+            } else {
+                // 기본 라우팅 — 안경 SCO / 폰 스피커가 플랫폼 규칙대로 정해진다.
+                accepted = track.setPreferredDevice(null);
+                label = "default routing";
+            }
+            Log.i(TAG, name + " track -> " + label + ": " + accepted);
+        } catch (Exception e) {
+            Log.w(TAG, name + " setPreferredDevice failed", e);
+        }
+    }
+
+    /**
+     * 0.7.6 — 통역에서 "폰 스피커: 강제"를 켜고 끌 때 commTrack 의 출력 기기를 바로 맞춘다.
+     * (안경 경로에서는 AudioRouter 가 통신 기기를 함께 바꾼다)
+     */
+    public void setForceSpeaker(boolean on) {
+        if (forceSpeaker == on) {
+            return;
+        }
+        forceSpeaker = on;
+        applyPreferredDevice(commTrack, true);
+    }
+
+    /**
+     * 0.7.8 — 대화 도중 AudioRouter 가 안경 경로를 켜거나(안경 연결)/끌 때(안경 해제)
+     * 출력 정책을 즉시 다시 맞춘다. 마이크 소스는 처음 연 그대로 둔다.
+     */
+    public void setGlassesRoute(boolean glassesRoute) {
+        if (communicationRoute == glassesRoute) {
+            return;
+        }
+        communicationRoute = glassesRoute;
+        refreshOutputDevices(true);
+    }
+
+    /** 0.7.8 — 지금 안경 경로(안경 통화 SCO)인지. */
+    public boolean isGlassesRoute() {
+        return communicationRoute;
+    }
+
+    public boolean isForceSpeaker() {
+        return forceSpeaker;
+    }
+
+    /**
+     * 0.7.6 — 지금 일반 대화 소리가 블루투스 이어폰(Buds 등)으로 나가는 상태인지.
+     * 안경(SCO) 경로가 아니고, 폰 스피커 강제도 아니고, 블루투스 오디오 출력이 연결돼 있을 때 참.
+     * 이때는 폰 스피커 에코가 마이크로 들어가지 않으므로 업링크를 잠그지 않는다(풀듀플렉스).
+     */
+    public boolean isBluetoothOutputActive() {
+        return !communicationRoute && !forceSpeaker && bluetoothOutput != null;
+    }
+
+    /** 일반 대화(comm) 트랙에 적용할 preferred device 정책(진단·테스트용). */
+    int commTrackTarget() {
+        return preferredTarget(true, communicationRoute, forceSpeaker, bluetoothOutput != null);
+    }
+
+    /** 통역 상대방(counterpart) 트랙에 적용할 preferred device 정책(진단·테스트용). */
+    int counterpartTrackTarget() {
+        return preferredTarget(false, communicationRoute, forceSpeaker, bluetoothOutput != null);
+    }
+
+    /**
+     * 0.7.4 — 재생 트랙 버퍼 크기 계산. 기기 없이 시험하는 순수 함수.
+     * minBuffer 는 AudioTrack.getMinBufferSize() 값(24kHz mono PCM16).
+     * 최소 24,000바이트(약 0.5초)를 보장해 짧은 네트워크 지터로 소리가 끊기지 않게 한다.
+     */
+    static int outputBufferBytes(int minBuffer) {
+        int base = minBuffer > 0 ? minBuffer : 4096;
+        return Math.max(base * 4, TRACK_BUFFER_BYTES);
+    }
+
+    private AudioDeviceInfo findBuiltinSpeaker() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return null;
+        }
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (info.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    return info;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "findBuiltinSpeaker failed", e);
+        }
+        return null;
+    }
+
+    /**
+     * 재생 스레드. 0.7.4 — 큐가 비어 있던 뒤 들어온 첫 조각은 곧바로 쓰지 않고
+     * 최대 120ms · 9,600바이트까지 프리버퍼에 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각을
+     * 쉬지 않고 이어서 쓴다. 이렇게 하면 네트워크가 조금 늦게 와도 AudioTrack 이 마르지 않는다.
+     */
+    private Thread startPlayer(final AudioTrack track,
+                               final LinkedBlockingQueue<byte[]> queue,
+                               final String name) {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running.get()) {
+                    byte[] chunk;
+                    try {
+                        chunk = queue.poll(200, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                    if (chunk == null) {
+                        // 큐가 비어 있었다 = 다음 조각은 새 턴(또는 끊긴 뒤 이어진 말)의 시작.
+                        continue;
+                    }
+                    long generation = interruptGeneration.get();
+                    byte[] burst;
+                    try {
+                        burst = collectBurst(queue, chunk, JITTER_PREBUFFER_BYTES,
+                                JITTER_PREBUFFER_MAX_WAIT_MS);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                    if (interruptGeneration.get() != generation) {
+                        // 모으는 사이 사용자가 말을 시작해 재생을 비웠다 → 모아 둔 조각을 버린다.
+                        continue;
+                    }
+                    if (!write(track, burst)) {
+                        break;
+                    }
+                    if (!drain(track, queue, generation)) {
+                        break;
+                    }
+                }
+            }
+        }, name);
+        thread.start();
+        return thread;
+    }
+
+    /**
+     * 0.7.4 — 큐에 모인 조각을 목표 크기(targetBytes)나 대기 한도(maxWaitMs)까지 한 덩어리로 모은다.
+     * 기기 없이 시험하는 순수 로직. 대기 시간은 실제 시간(System.nanoTime)으로 잰다.
+     */
+    static byte[] collectBurst(LinkedBlockingQueue<byte[]> queue, byte[] first,
+                              int targetBytes, int maxWaitMs) throws InterruptedException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        if (first != null && first.length > 0) {
+            out.write(first, 0, first.length);
+        }
+        long deadline = System.nanoTime() + Math.max(0, maxWaitMs) * 1_000_000L;
+        // 기기 시계가 멈춰 있어도(테스트 환경 등) 끝나도록 대기 횟수도 함께 제한한다.
+        int maxPolls = Math.max(1, Math.max(0, maxWaitMs) / 40 + 1);
+        int polls = 0;
+        while (out.size() < targetBytes && polls < maxPolls) {
+            long leftNs = deadline - System.nanoTime();
+            if (leftNs <= 0L) {
+                break;
+            }
+            long waitMs = Math.min(Math.max(1L, leftNs / 1_000_000L), 40L);
+            byte[] more = queue.poll(waitMs, TimeUnit.MILLISECONDS);
+            polls++;
+            if (more != null && more.length > 0) {
+                out.write(more, 0, more.length);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** 큐에 이미 도착해 있는 조각을 쉬지 않고 이어서 쓴다(폴링 사이 쉼으로 생기는 끊김 방지). */
+    private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, long generation) {
+        while (running.get()) {
+            if (interruptGeneration.get() != generation) {
+                // 쓰는 도중 interrupted 신호가 왔다 → 남은 조각은 버리고 다음 말을 기다린다.
+                queue.clear();
+                return true;
+            }
+            byte[] next = queue.poll();
+            if (next == null) {
+                return true;
+            }
+            if (!write(track, next)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** 한 덩어리를 트랙에 쓴다(MODE_STREAM 이라 버퍼가 차면 찰 때까지 기다린다). */
+    private boolean write(AudioTrack track, byte[] pcm) {
+        if (pcm == null || pcm.length == 0) {
+            return true;
+        }
+        try {
+            track.write(pcm, 0, pcm.length);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "write failed", e);
+            return false;
+        }
+    }
+
+    /** 지금 소리가 나갈 갈래. OUTPUT_COMM 또는 OUTPUT_MEDIA. */
+    public int outputRoute() {
+        return outputRoute;
+    }
+
+    /**
+     * 소리 갈래를 바꾼다. 두 AudioTrack 은 그대로 두고 어느 쪽에 넣을지만 바꾸므로
+     * 블루투스 SCO 연결(안경 마이크)은 끊기지 않는다. 남아 있던 반대쪽 소리는 비운다.
+     */
+    public void setOutputRoute(int route) {
+        if (route != OUTPUT_COMM && route != OUTPUT_MEDIA) {
+            return;
+        }
+        if (route == outputRoute) {
+            return;
+        }
+        outputRoute = route;
+        (route == OUTPUT_MEDIA ? commQueue : mediaQueue).clear();
+        Log.i(TAG, "output route -> " + (route == OUTPUT_MEDIA ? "media(phone speaker)" : "comm"));
+    }
+
+    /** 통역에서 폰 스피커가 내 말을 다시 먹지 않도록 잠시 마이크를 올리지 않는다. */
+    public void setUplinkMuted(boolean muted) {
+        uplinkMuted = muted;
+    }
+
+    /** 지금 마이크 입력을 제미나이로 보내지 않고 있는지(화면 진단 표시용). */
+    public boolean isUplinkMuted() {
+        return uplinkMuted;
+    }
+
+    /** 최근 windowMs 안에 말소리 크기의 입력이 들어왔는지. */
+    public boolean isHeardRecently(long nowMs, long windowMs) {
+        long last = lastVoiceAtMs;
+        return last > 0L && nowMs - last <= windowMs;
+    }
+
+    /** 지금 쓰는 마이크 소스(MediaRecorder.AudioSource.*). */
+    public int inputSource() {
+        return inputSource;
+    }
+
+    /** 마지막으로 읽은 조각의 최대 진폭. */
+    public int lastPeak() {
+        return inputPeak;
+    }
+
+    /**
+     * 0.7.4 — 모델 오디오 조각을 재생 큐에 넣는다. OkHttp 수신 스레드에서 바로 불린다
+     * (LiveSessionService.onModelAudio → play). 메인 스레드를 거치지 않으므로
+     * 화면이 바빠도 소리 조각이 늦게 큐에 들어가지 않는다.
+     */
+    public void play(byte[] pcm) {
+        if (pcm == null || pcm.length == 0 || !running.get()) {
+            return;
+        }
+        if (outputRoute == OUTPUT_MEDIA && mediaTrack != null) {
+            mediaQueue.offer(pcm);
+        } else {
+            // 미디어 트랙을 못 만들었으면 통화 경로로라도 들려준다.
+            commQueue.offer(pcm);
+        }
+    }
+
+    /** 사용자가 말을 시작하면 Gemini 가 보내는 interrupted 신호에서 현재 재생을 비운다. */
+    public void interruptPlayback() {
+        // 프리버퍼에 모으던 조각도 버리게 세대를 올린다(끊긴 말이 뒤늦게 들리지 않게).
+        interruptGeneration.incrementAndGet();
+        commQueue.clear();
+        mediaQueue.clear();
+        flush(commTrack);
+        flush(mediaTrack);
+    }
+
+    private void flush(AudioTrack track) {
+        if (track == null) {
+            return;
+        }
+        try {
+            track.pause();
+            track.flush();
+            track.play();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void stop() {
+        // 0.7.8 — 장치 콜백부터 해제해 stop 뒤에는 어떤 장치 변화에도 반응하지 않게 한다.
+        unregisterDeviceCallback();
+        running.set(false);
+        uplinkMuted = false;
+        inputPeak = 0;
+        lastVoiceAtMs = 0L;
+        forceSpeaker = false;
+        bluetoothOutput = null;
+        bluetoothOutputKey = "";
+
+        if (recordThread != null) {
+            recordThread.interrupt();
+            recordThread = null;
+        }
+        AudioRecord rec;
+        synchronized (inputLock) {
+            rec = record;
+            record = null;
+        }
+        closeQuietly(rec);
+        releaseEchoCanceler();
+
+        if (commThread != null) {
+            commThread.interrupt();
+            commThread = null;
+        }
+        commQueue.clear();
+        release(commTrack);
+        commTrack = null;
+
+        if (mediaThread != null) {
+            mediaThread.interrupt();
+            mediaThread = null;
+        }
+        mediaQueue.clear();
+        release(mediaTrack);
+        mediaTrack = null;
+
+        outputRoute = OUTPUT_COMM;
+    }
+
+    private void release(AudioTrack track) {
+        if (track == null) {
+            return;
+        }
+        try {
+            track.pause();
+            track.flush();
+        } catch (Exception ignored) {
+        }
+        try {
+            track.release();
+        } catch (Exception ignored) {
+        }
+    }
+}

@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "W630T Gemini Live"
+rootProject.name = "AG66 Live"
 include ':app'
