@@ -132,4 +132,31 @@ public class LaunchTest {
         assertEquals("나만의 성격 문구", Prefs.systemPrompt(activity));
         assertTrue(Prefs.promptTrimmed(activity));
     }
+
+    /** 0.7.9: 앱 이름이 "에어 보이스 AI" 로 바뀌고 알림·도움말에도 새 이름이 쓰인다. */
+    @Test
+    public void appNameIsAirVoiceAi() {
+        MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        assertEquals("에어 보이스 AI", activity.getString(R.string.app_name));
+        assertEquals("에어 보이스 AI", activity.getString(R.string.main_title));
+        assertTrue("알림 제목에 새 이름", activity.getString(R.string.notif_title).contains("에어 보이스 AI"));
+        assertTrue("알림 채널에 새 이름", activity.getString(R.string.notif_channel).contains("에어 보이스 AI"));
+        assertFalse(activity.getString(R.string.app_name).contains("W630T"));
+        assertFalse(activity.getString(R.string.notif_title).contains("W630T"));
+        assertFalse(activity.getString(R.string.main_title).contains("W630T"));
+
+        // 런처에 보이는 앱 라벨도 에어 보이스 AI 이고, 패키지 ID 는 그대로다(덮어 설치 유지).
+        CharSequence label = activity.getPackageManager()
+                .getApplicationLabel(activity.getApplicationInfo());
+        assertEquals("에어 보이스 AI", String.valueOf(label));
+        assertEquals("com.kangseongsig.w630t", activity.getPackageName());
+
+        // 도움말 본문에는 새 이름이 있고, 지원 안경 모델 목록(W630T 등)은 그대로 남는다.
+        String guide = activity.getString(R.string.guide_body);
+        assertTrue(guide.contains("에어 보이스 AI"));
+        assertTrue(guide.contains("W630T / HeyCyan 계열 안경 연결하기"));
+        assertTrue(guide.contains("W610·W610T·M88"));
+        assertTrue(guide.contains("W640T·W650T"));
+        assertFalse(guide.contains("W630T 라이브"));
+    }
 }

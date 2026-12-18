@@ -1,4 +1,4 @@
-# W630T 라이브 (W630T Gemini Live)
+# 에어 보이스 AI (W630T Gemini Live)
 
 W630T AI 안경(HeyCyan 계열)과 **개인 Gemini API 키**로 Gemini Live 실시간 음성 대화를 쓰는 안드로이드 앱입니다.
 CyanBridge 같은 앱의 하루 사용 시간 제한 없이, 자기 API 키로 쓰는 것이 목표입니다.
@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **W630T 라이브** 입니다
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.7.9)
 
 ## 되는 기능
 
@@ -54,7 +54,7 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 1. **Gemini API 키 발급**: https://aistudio.google.com/apikey → `Create API key` → `AIza...` 복사
 2. 앱 **설정** → API 키 붙여넣기 → **저장**
 3. 모델은 기본 `gemini-3.8-live` 그대로 두면 됩니다 (0.7.4)
-4. 알림 읽어주기를 쓸 경우: **설정** → [알림 접근 설정 열기] → 목록에서 **W630T 라이브** 허용
+4. 알림 읽어주기를 쓸 경우: **설정** → [알림 접근 설정 열기] → 목록에서 **에어 보이스 AI** 허용
 
 > API 키는 폰의 앱 저장소(SharedPreferences)에만 저장되고 `generativelanguage.googleapis.com` 으로만 전송됩니다. 코드에는 키가 없습니다.
 
@@ -199,6 +199,28 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🏷️ 앱 이름 `에어 보이스 AI` 로 변경 (0.7.9)
+
+성식 님이 앱 이름을 **`에어 보이스 AI`** 로 확정해 주셨습니다. 아이콘·앱 서랍·최근 앱·알림에 보이는 이름이 `W630T 라이브` 에서 `에어 보이스 AI` 로 바뀝니다.
+
+### 변경
+
+- **`app/src/main/res/values/strings.xml`**
+  - `app_name` · `main_title` → **`에어 보이스 AI`** (런처 아이콘 이름·설정의 알림 접근 목록 이름 포함)
+  - `notif_title` → **`에어 보이스 AI 대화`** (포그라운드 대화 알림 제목)
+  - `notif_channel` → **`에어 보이스 AI 대화`** (안드로이드 알림 설정에 보이는 채널 이름)
+  - `main_kicker` → `AIR VOICE AI` (현재 화면에는 쓰지 않는 문자열)
+  - `guide_body`에 **23) 앱 이름 변경 (0.7.9)** 안내 항목 추가. 안내 본문에 나오는 지원 안경 모델 목록(`W630T·W610·W610T·M88·M88Pro·M01·M02S·W640T·W650T`)과 `W630T / HeyCyan 계열 안경 연결하기` 설명은 그대로 유지했습니다.
+- **`app/build.gradle`**: `versionName "0.7.9"`, `versionCode 17`
+- **그대로 유지**: `applicationId` (`com.kangseongsig.w630t`), 디버그 서명 키 → 기존 데이터(API 키·성격 문구·모드·호출어·안경 설정)를 그대로 둔 채 덮어 설치됩니다.
+- 0.7.8 의 기능(대화 중 블루투스 ↔ 폰 스피커 실시간 자동 전환, 무연결 시 폰 아래쪽 스피커, AI 성격 앞 문장 제거, 통역 상대 언어 선택·한국어 전용 규칙, 0.5초 버퍼+120ms 프리버퍼, `gemini-3.8-live` 기본/폴백, 25초 타임아웃, 호출어, HeyCyan 342종, **🛑 앱 완전 종료**)는 그대로 유지합니다.
+
+### 검증
+
+- `gradle clean :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` 성공(versionName `0.7.9`, versionCode `17`), `lintDebug` **오류 0건**(경고 46건), `apksigner verify` 로 이전 버전(`0.7.8`)과 **같은 서명 키**(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- 빌드된 APK에서 `app_name` = `에어 보이스 AI`, `notif_title` = `에어 보이스 AI 대화`, `package com.kangseongsig.w630t`, `versionCode 17`, `versionName 0.7.9` 확인
+- Robolectric 단위 테스트 **112개 전부 통과** (`LaunchTest.appNameIsAirVoiceAi` 추가 — 앱 이름·알림 제목·채널·런처 라벨·안내 본문 확인, `W630T 라이브`/`W630T LIVE` 잔존 없음, 지원 모델 목록 유지 및 패키지 ID 유지 확인)
 
 ## 🔄 대화 중 블루투스 ↔ 폰 스피커 실시간 자동 전환 (0.7.8)
 
