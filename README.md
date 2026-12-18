@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.0)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.1)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🔧 안경 로컬 HTTP 허용 수정 (0.8.1)** | 0.8.0 에서 **[📶 안경 사진 가져오기]** 가 안경 Wi-Fi 연결 뒤 `Cleartext HTTP traffic to 192.168.4.1 not permitted` 로 멈추던 문제를 고쳤습니다. `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 를 넣어 안경 로컬 HTTP 서버(`192.168.4.1`·`192.168.31.1`·`192.168.43.1` 등)와 평문 HTTP로 통신합니다 |
 | **📶 안경 사진 가져오기 (0.8.0)** | 메인 화면 **[📶 안경 사진 가져오기]** 를 누르면 안경의 Wi-Fi 전송 모드(핫스팟)를 켜고, 안경 다리 버튼으로 찍어 안경에 저장된 **사진·영상을 안경 Wi-Fi로 받아 폰 갤러리**(`Pictures/AirVoiceAI`, `Movies/AirVoiceAI`)에 저장합니다. 이미 가져온 파일은 건너뛰고 새 파일만 받으며, 진행 상태 표시와 **[취소]** 를 지원합니다. 끝나면 폰 인터넷을 바로 되돌립니다 |
 | **🖼️ 찍은 사진 갤러리 자동 저장 (0.8.0)** | [📸 찍어서 물어보기]·음성 "찍어서 알려줘"로 안경 카메라 사진을 찍을 때 **설정 → [찍은 사진 갤러리에 저장](기본 켜짐)** 이 켜져 있으면 폰 갤러리 `Pictures/AirVoiceAI` 에 JPEG 로 자동 저장합니다 |
 | Gemini Live 실시간 대화 | 개인 API 키로 직접 연결. 하루 사용 시간 제한 없음(구글 API 사용량/요금 기준). 끊기면 세션을 이어서 자동 재연결 |
@@ -203,6 +204,23 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🔧 안경 로컬 HTTP 허용 수정 (0.8.1)
+
+성식 님이 0.8.0 에서 **[📶 안경 사진 가져오기]** 를 실행해 W630T 안경 Wi-Fi 연결까지는 성공했으나,
+안경 HTTP 서버(`http://192.168.4.1`)에 목록을 요청하는 순간
+`Cleartext HTTP traffic to 192.168.4.1 not permitted` 오류로 멈추는 것을 알려 주셔서 고쳤습니다.
+
+- **원인**: Android 9(API 28)+ 는 `targetSdk` 28 이상 앱의 평문 HTTP를 기본으로 막습니다. 0.8.0 은 `targetSdk 34` 인데 매니페스트에 평문 HTTP 허용이 없어 안경의 로컬 HTTP 서버 요청이 차단됐습니다.
+- **수정**: `app/src/main/AndroidManifest.xml` 의 `<application>` 에 `android:usesCleartextTraffic="true"` 추가(안경 IP 가 `192.168.4.1`·`192.168.31.1`·`192.168.43.1` 중 어느 것이어도 허용).
+- **버전**: `versionName "0.8.1"`, `versionCode 19`. 패키지(`com.kangseongsig.w630t`)·디버그 서명키는 그대로라 기존 설치 위에 덮어 설치됩니다.
+- **회귀 방지 시험**: `CleartextTrafficTest` 3개 — 매니페스트 `usesCleartextTraffic` 플래그(`ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC`), `NetworkSecurityPolicy.isCleartextTrafficPermitted("192.168.4.1"·"192.168.31.1"·"192.168.43.1")`, 안경 요청 주소가 `http://` 인지 확인.
+
+### 검증 (0.8.1)
+
+- `gradle :app:testDebugUnitTest` **145개 전부 통과** (0.8.0 의 142개 + `CleartextTrafficTest` 3개)
+- `gradle :app:lintDebug` **오류 0건**(경고 46건), `:app:assembleDebug` 성공(`versionName 0.8.1`, `versionCode 19`), 서명 키·`applicationId` 동일
+- **실기기 미검증**: 0.8.1 APK 로 안경 사진 가져오기가 실제로 목록·파일 다운로드까지 되는지는 성식 님의 W630T 실기기에서 확인해야 합니다.
 
 ## 📶 안경 사진 가져오기 · 갤러리 저장 (0.8.0)
 
@@ -530,7 +548,7 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
   - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`
   - 촬영: `0x41` + `{02,01,06,q,q}`(화질) → `{02,01,01}`(사진), 사진 조각 요청 `0xFD` + `{01,idxLo,idxHi}`, 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터
-  - Wi-Fi 전송(0.8.0): 전송 모드 `0x41` `{02,01,04,02}` → 핫스팟 알림 `0x41` `02 01 04 <state> <ssidLen> <pskLen> <ssid> <psk>`, 기기 알림 `0x73` type 8 = 안경 IPv4, HTTP `http://<ip>/files/media.config` → `http://<ip>/files/<name>`, 종료 `0x41` `{02,01,09}`
+  - Wi-Fi 전송(0.8.0): 전송 모드 `0x41` `{02,01,04,02}` → 핫스팟 알림 `0x41` `02 01 04 <state> <ssidLen> <pskLen> <ssid> <psk>`, 기기 알림 `0x73` type 8 = 안경 IPv4, HTTP `http://<ip>/files/media.config` → `http://<ip>/files/<name>`, 종료 `0x41` `{02,01,09}` (0.8.1: `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 로 이 평문 HTTP 허용)
   - 안드로이드 벤더 SDK(AAR)는 쓰지 않고 이 규약을 직접 구현했습니다(`HeyCyanProtocol.java`).
 - **오디오 라우팅**: HFP. Android 12+ `AudioManager.getAvailableCommunicationDevices()` → `setCommunicationDevice(SCO)`, 그 아래는 `startBluetoothSco()`
 - **통역 라우팅**: 통화 트랙(안경) + 미디어 트랙(폰 스피커)을 동시에 열어 두고 자막 언어에 따라 갈아탐. `AudioEngine.setOutputRoute()` / `LangDetect` / `InterpreterActivity`
