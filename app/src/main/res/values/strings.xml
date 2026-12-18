@@ -30,6 +30,7 @@
     <string name="interp_route_phone">지금: 폰 스피커로 상대에게</string>
     <string name="interp_route_forced">지금: 폰 스피커(강제)</string>
     <string name="interp_volume_zero">폰의 미디어 볼륨이 0입니다. 볼륨을 올려야 상대가 들을 수 있습니다.</string>
+    <string name="interp_volume_low">폰 미디어 볼륨이 작습니다. 상대가 못 들을 수 있으니 볼륨을 올려 주세요.</string>
     <string name="main_no_key">먼저 설정에서 Gemini API 키를 입력해 주세요.</string>
     <string name="main_mic_permission">마이크 권한이 필요합니다. 권한을 허용해 주세요.</string>
     <string name="main_note_saved">대화를 노트로 저장했습니다.</string>

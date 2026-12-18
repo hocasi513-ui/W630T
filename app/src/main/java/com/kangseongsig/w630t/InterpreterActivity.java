@@ -171,9 +171,18 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     private void warnIfMuted() {
         try {
             AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
-            if (manager != null
-                    && manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+            if (manager == null) {
+                return;
+            }
+            int volume = manager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (volume == 0) {
                 Toast.makeText(this, R.string.interp_volume_zero, Toast.LENGTH_LONG).show();
+                return;
+            }
+            int max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max > 0 && volume * 5 < max * 2) {
+                // 최대 볼륨의 40% 미만이면 상대가 못 들을 수 있다.
+                Toast.makeText(this, R.string.interp_volume_low, Toast.LENGTH_SHORT).show();
             }
         } catch (Exception ignored) {
         }
