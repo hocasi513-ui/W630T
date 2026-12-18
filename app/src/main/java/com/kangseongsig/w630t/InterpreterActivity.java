@@ -289,10 +289,15 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
 
     private void renderRunning(boolean running, String status) {
         startButton.setText(running ? R.string.interp_stop : R.string.interp_start);
+        startButton.setBackgroundResource(running
+                ? R.drawable.bg_button_stop : R.drawable.bg_button_primary);
+        startButton.setTextColor(ContextCompat.getColor(this, R.color.on_accent));
         if (running) {
             statusText.setText(status == null ? "" : status);
+            statusText.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
         } else {
             statusText.setText(R.string.interp_idle);
+            statusText.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
         }
     }
 
@@ -370,7 +375,12 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                routeText.setText(description);
+                if (description == null || description.isEmpty()) {
+                    routeText.setVisibility(View.GONE);
+                } else {
+                    routeText.setText(description);
+                    routeText.setVisibility(View.VISIBLE);
+                }
             }
         });
     }

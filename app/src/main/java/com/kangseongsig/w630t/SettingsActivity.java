@@ -49,8 +49,8 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
 
         modelOptions = getResources().getStringArray(R.array.models);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, modelOptions);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                R.layout.item_spinner_selected, modelOptions);
+        adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
         modelSpinner.setAdapter(adapter);
         modelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override

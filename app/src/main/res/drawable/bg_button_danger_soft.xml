@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FF7A66">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/coral_container" />
+            <corners android:radius="40dp" />
+            <stroke
+                android:width="1dp"
+                android:color="@color/coral_outline" />
+        </shape>
+    </item>
+</ripple>

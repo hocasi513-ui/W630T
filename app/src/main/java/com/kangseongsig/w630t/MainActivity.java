@@ -28,6 +28,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final int REQUEST_PERMISSIONS = 101;
 
     private TextView statusText;
+    private View statusDot;
     private TextView glassesText;
     private TextView photoStageText;
     private TextView transcriptText;
@@ -46,6 +47,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         setContentView(R.layout.activity_main);
 
         statusText = findViewById(R.id.statusText);
+        statusDot = findViewById(R.id.statusDot);
         glassesText = findViewById(R.id.glassesText);
         photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
@@ -87,6 +89,12 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         interpreterButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                // 통역 화면 카드는 항상 보인다. 통역 모드가 아니면 통역 모드로 바꿔 준다.
+                if (Prefs.preset(MainActivity.this) != 1) {
+                    Prefs.setPreset(MainActivity.this, 1);
+                    presetSpinner.setSelection(1);
+                    updateInterpreterButton();
+                }
                 startActivity(new Intent(MainActivity.this, InterpreterActivity.class));
             }
         });
@@ -164,8 +172,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private void setupPresetSpinner() {
         final String[] presets = getResources().getStringArray(R.array.presets);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, presets);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                R.layout.item_spinner_selected, presets);
+        adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
         presetSpinner.setAdapter(adapter);
         presetSpinner.setSelection(Math.min(Prefs.preset(this), presets.length - 1));
         presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -193,13 +201,16 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         });
     }
 
-    /** 통역 화면 크게 버튼은 통역 모드에서만 보이게 한다. */
+    /** 통역 화면 카드는 항상 보이고, 통역 모드일 때만 에메랄드로 강조한다. */
     private void updateInterpreterButton() {
         if (interpreterButton == null) {
             return;
         }
         boolean interpreter = Prefs.preset(this) == 1;
-        interpreterButton.setVisibility(interpreter ? View.VISIBLE : View.GONE);
+        interpreterButton.setBackgroundResource(interpreter
+                ? R.drawable.bg_action_card_active : R.drawable.bg_action_card);
+        interpreterButton.setTextColor(ContextCompat.getColor(this,
+                interpreter ? R.color.accent : R.color.text_primary));
     }
 
     /** 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끈다(펌웨어에 따라 동작). */
@@ -433,6 +444,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private void renderRunning(boolean isRunning, String status) {
         statusText.setText(status == null ? "" : status);
         startButton.setText(isRunning ? R.string.main_stop : R.string.main_start);
+        // 라이브/연결 중이면 에메랄드-시안, 중지 상태면 코랄-앰버 필 버튼.
+        startButton.setBackgroundResource(isRunning
+                ? R.drawable.bg_button_stop : R.drawable.bg_button_primary);
+        startButton.setTextColor(ContextCompat.getColor(this, R.color.on_accent));
+        if (statusDot != null) {
+            boolean connecting = isRunning && status != null && status.contains("연결");
+            statusDot.setBackgroundResource(!isRunning ? R.drawable.bg_dot_idle
+                    : connecting ? R.drawable.bg_dot_warn : R.drawable.bg_dot_active);
+        }
     }
 
     private void appendTranscript(String who, String text) {
@@ -443,6 +463,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         if (transcript.length() > 8000) {
             transcript.delete(0, transcript.length() - 6000);
         }
+        transcriptText.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
         transcriptText.setText(transcript.toString());
         transcriptScroll.post(new Runnable() {
             @Override

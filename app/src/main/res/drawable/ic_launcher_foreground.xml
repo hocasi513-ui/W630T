@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 스마트 안경: 왼쪽 렌즈 -->
+    <path
+        android:pathData="M31.5,50 H45.5 A4.5,4.5 0 0 1 50,54.5 V58.5 A4.5,4.5 0 0 1 45.5,63 H31.5 A4.5,4.5 0 0 1 27,58.5 V54.5 A4.5,4.5 0 0 1 31.5,50 Z"
+        android:fillColor="#1A3EE6B0"
+        android:strokeWidth="2.6"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="27"
+                android:startY="50"
+                android:endX="81"
+                android:endY="63"
+                android:type="linear"
+                android:startColor="#3EE6B0"
+                android:endColor="#5AD8E6" />
+        </aapt:attr>
+    </path>
+
+    <!-- 스마트 안경: 오른쪽 렌즈 -->
+    <path
+        android:pathData="M62.5,50 H76.5 A4.5,4.5 0 0 1 81,54.5 V58.5 A4.5,4.5 0 0 1 76.5,63 H62.5 A4.5,4.5 0 0 1 58,58.5 V54.5 A4.5,4.5 0 0 1 62.5,50 Z"
+        android:fillColor="#1A5AD8E6"
+        android:strokeWidth="2.6"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="27"
+                android:startY="50"
+                android:endX="81"
+                android:endY="63"
+                android:type="linear"
+                android:startColor="#3EE6B0"
+                android:endColor="#5AD8E6" />
+        </aapt:attr>
+    </path>
+
+    <!-- 렌즈 안의 작은 디스플레이 도트 -->
+    <path
+        android:pathData="M38.5,52.2 a2,2 0 1,0 0,4 a2,2 0 1,0 0,-4 Z"
+        android:fillColor="#3EE6B0" />
+    <path
+        android:pathData="M69.5,52.2 a2,2 0 1,0 0,4 a2,2 0 1,0 0,-4 Z"
+        android:fillColor="#5AD8E6" />
+
+    <!-- 브리지 -->
+    <path
+        android:pathData="M50,54.5 C52.5,51.5 55.5,51.5 58,54.5"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="50"
+                android:startY="52"
+                android:endX="58"
+                android:endY="55"
+                android:type="linear"
+                android:startColor="#3EE6B0"
+                android:endColor="#5AD8E6" />
+        </aapt:attr>
+    </path>
+
+    <!-- temples -->
+    <path
+        android:pathData="M27,54 L21.5,50.5"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#3EE6B0" />
+    <path
+        android:pathData="M81,54 L86.5,50.5"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#5AD8E6" />
+
+    <!-- 웨이브(소리) 아크 -->
+    <path
+        android:pathData="M46,45.5 Q54,38 62,45.5"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#3EE6B0"
+        android:strokeAlpha="0.98" />
+    <path
+        android:pathData="M41.5,42.5 Q54,30.5 66.5,42.5"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#55DDD0"
+        android:strokeAlpha="0.72" />
+    <path
+        android:pathData="M37,39.5 Q54,22.5 71,39.5"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeColor="#5AD8E6"
+        android:strokeAlpha="0.46" />
+</vector>

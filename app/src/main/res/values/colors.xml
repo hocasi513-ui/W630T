@@ -1,4 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand">#1565C0</color>
+    <!-- ===== W630T 다크 디자인 시스템 (v0.4.0) ===== -->
+    <!-- 배경: 매트 블랙 / 옵시디언 -->
+    <color name="bg">#0A0C10</color>
+
+    <!-- 서피스 카드 -->
+    <color name="surface">#141821</color>
+    <color name="surface_high">#1A1F2B</color>
+    <color name="surface_pressed">#222838</color>
+
+    <!-- 미세 테두리 -->
+    <color name="border">#232834</color>
+    <color name="border_strong">#2F3648</color>
+
+    <!-- 타이포그래피: 화이트 / 실버 -->
+    <color name="text_primary">#F5F7FA</color>
+    <color name="text_secondary">#9AA4B5</color>
+    <color name="text_tertiary">#6C7689</color>
+    <color name="text_body">#D6DCE8</color>
+
+    <!-- 포인트: 라이브/연결 활성 — 에메랄드 → 시안 -->
+    <color name="accent">#3EE6B0</color>
+    <color name="accent_cyan">#5AD8E6</color>
+    <color name="on_accent">#04130F</color>
+    <color name="accent_container">#122B27</color>
+    <color name="accent_surface">#101E1B</color>
+    <color name="accent_outline">#2A5C50</color>
+
+    <!-- 포인트: 중지/경고 — 코랄 / 앰버 -->
+    <color name="coral">#FF7A66</color>
+    <color name="coral_container">#2A1614</color>
+    <color name="coral_outline">#5E3029</color>
+    <color name="amber">#FFB454</color>
+
 </resources>
