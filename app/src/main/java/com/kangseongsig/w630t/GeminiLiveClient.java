@@ -55,6 +55,13 @@ public class GeminiLiveClient {
         void onToolCall(String id, String name, String argsJson);
 
         void onError(String message);
+
+        /**
+         * 0.7.1 — 자동 재연결까지 모두 실패해 세션이 끝났다.
+         * 부른 쪽은 마이크를 놓고 호출 대기로 돌아가야 한다(먹통으로 남기지 않게).
+         */
+        default void onDisconnected() {
+        }
     }
 
     private final String apiKey;
@@ -662,8 +669,11 @@ public class GeminiLiveClient {
         }
         attempt++;
         if (attempt > MAX_RECONNECT) {
-            listener.onLiveState("연결 끊김");
-            listener.onError("Gemini 연결이 끊겼고 자동 재연결에 실패했습니다. (" + reason + ")");
+            listener.onLiveState("연결 끊김 — 자동 재연결 실패");
+            listener.onError("Gemini 연결이 끊겼고 자동 재연결에 실패했습니다. " +
+                    "인터넷 연결과 API 키를 확인해 주세요. (" + reason + ")");
+            // 0.7.1 — 마이크를 쥔 채로 멈춰 있지 않게 세션 정리를 부른다.
+            listener.onDisconnected();
             return;
         }
         final int current = attempt;

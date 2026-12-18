@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Log;
 
@@ -59,6 +60,8 @@ public class LiveSessionService extends Service {
     public static final String ACTION_WAKE_OFF = "com.kangseongsig.w630t.action.WAKE_OFF";
     /** 설정에서 호출어를 바꿔 저장했을 때: 대기 중이면 새 호출어로 즉시 다시 듣는다(0.7.0). */
     public static final String ACTION_WAKE_REFRESH = "com.kangseongsig.w630t.action.WAKE_REFRESH";
+    /** 0.7.1 — 대화·호출어·카메라·오디오를 모두 끄고 앱을 완전히 종료한다. */
+    public static final String ACTION_FULL_EXIT = AppExit.ACTION_FULL_EXIT;
     public static final String EXTRA_ROUTE_GLASSES = "route_glasses";
 
     public interface Listener {
@@ -105,6 +108,8 @@ public class LiveSessionService extends Service {
     private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private static volatile boolean running = false;
     private static volatile boolean wakeListening = false;
+    /** 다른 앱이 마이크를 쓰는 동안 호출어 대기를 잠시 비켜 둔 상태(0.7.1). */
+    private static volatile boolean wakeYielded = false;
     private static volatile String wakeStatus = "";
     private static volatile String lastStatus = "대기 중";
     private static volatile LiveSessionService instance;
@@ -115,10 +120,21 @@ public class LiveSessionService extends Service {
     private AudioEngine audio;
     private AudioRouter router;
     private WakeWordEngine wakeEngine;
+    /** 0.7.1 — 다른 앱 마이크·통화에 양보하는 감시자. */
+    private AudioYieldGuard yieldGuard;
     private ToneGenerator wakeTone;
     private PowerManager.WakeLock wakeLock;
     /** 대화 시작 자체가 실패했을 때는 호출 대기로 돌아가지 않는다. */
     private boolean skipWakeRearm = false;
+    /** 호출어 엔진이 마이크를 놓을 때까지 기다리는 시간. */
+    private static final long WAKE_STOP_TIMEOUT_MS = 1500L;
+    /** 대화 중 다른 앱이 마이크를 계속 쓰면 이만큼 기다렸다가 대화를 멈춘다. */
+    private static final long CONTENTION_STOP_MS = 3000L;
+    /**
+     * [⏻ 앱 완전 종료] 에서 프로세스까지 끝낼지. 테스트에서 false 로 둔다
+     * (테스트 JVM 을 죽이지 않게).
+     */
+    static boolean exitKillsProcess = true;
     private final StringBuilder sessionText = new StringBuilder();
 
     // ---- 대면 통역 상태 ----
@@ -182,6 +198,11 @@ public class LiveSessionService extends Service {
         return wakeListening;
     }
 
+    /** 다른 앱이 마이크를 쓰는 동안 호출어 대기를 잠시 비켜 둔 상태인지(0.7.1). */
+    public static boolean isYielding() {
+        return wakeYielded;
+    }
+
     public static String wakeStatus() {
         return wakeStatus;
     }
@@ -198,11 +219,18 @@ public class LiveSessionService extends Service {
         instance = this;
         PhotoAsk.warmUp(this);
         createChannel();
+        // 0.7.1 — 다른 앱의 녹음·통화를 지켜보는 감시자(호출 대기 중에는 마이크를 비켜 준다).
+        yieldGuard = new AudioYieldGuard(this);
+        yieldGuard.start(yieldListener);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
+        if (ACTION_FULL_EXIT.equals(action)) {
+            fullExit();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             stopSession();
             return START_NOT_STICKY;
@@ -211,6 +239,7 @@ public class LiveSessionService extends Service {
             // 스위치를 끈 경우: 듣던 마이크를 놓고 앱을 완전히 내린다.
             Prefs.setWakeWord(this, false);
             stopWakeListening();
+            wakeYielded = false;
             if (!running) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
                 stopSelf();
@@ -249,34 +278,49 @@ public class LiveSessionService extends Service {
     }
 
     private void startInForeground() {
-        Intent openIntent = new Intent(this, MainActivity.class);
-        PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Intent stopIntent = new Intent(this, LiveSessionService.class);
-        stopIntent.setAction(ACTION_STOP);
-        PendingIntent stopPending = PendingIntent.getService(this, 1, stopIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(getString(R.string.notif_title))
-                .setContentText(getString(R.string.notif_text))
-                .setSmallIcon(R.drawable.ic_stat_live)
-                .setOngoing(true)
-                .setContentIntent(openPending)
-                .addAction(0, getString(R.string.notif_stop), stopPending)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build();
-
         try {
             int type = 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID,
+                    liveNotification(getString(R.string.notif_text)), type);
         } catch (Exception e) {
             Log.e(TAG, "startForeground failed", e);
         }
+    }
+
+    /** 앱 열기 알림 인텐트. */
+    private PendingIntent openAppPending() {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        return PendingIntent.getActivity(this, 0, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** 서비스에 명령을 보내는 알림 버튼. */
+    private PendingIntent servicePending(String action, int requestCode) {
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(action);
+        return PendingIntent.getService(this, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
+     * 대화 중 알림 — [중지] 와 [⏻ 앱 완전 종료].
+     */
+    private Notification liveNotification(String text) {
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.notif_title))
+                .setContentText(text)
+                .setSmallIcon(R.drawable.ic_stat_live)
+                .setOngoing(true)
+                .setContentIntent(openAppPending())
+                .addAction(0, getString(R.string.notif_stop), servicePending(ACTION_STOP, 1))
+                .addAction(0, getString(R.string.notif_full_exit),
+                        servicePending(ACTION_FULL_EXIT, 3))
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .build();
     }
 
     // ---- 0.6.0/0.7.0: 호출어 대기 ----
@@ -292,6 +336,26 @@ public class LiveSessionService extends Service {
             dispatchWake(false, getString(R.string.wake_need_mic));
             return;
         }
+        // 0.7.1 — 호출 대기 중에는 통화 모드(MODE_IN_COMMUNICATION)도 블루투스 SCO 도 잡지 않는다.
+        // 우리 대화가 남겨 둔 오디오 상태만 되돌리고, 다른 앱 통화 중이면 그대로 둔다.
+        AudioRouter.resetOwnedAudioMode(this);
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null) {
+            guard.setSessionActive(false);
+            if (guard.isBusyNow()) {
+                // 다른 앱이 마이크를 쓰는 중이다. 마이크를 잡지 않고 기다리며,
+                // 조용해지면 감시자가 onFree 로 깨워 다시 듣게 한다.
+                wakeListening = false;
+                wakeYielded = true;
+                wakeStatus = getString(R.string.wake_yield_waiting);
+                dispatchWake(false, wakeStatus);
+                showWakeForeground(wakeStatus);
+                releaseWakeLock();
+                Log.i(TAG, "wake standby held back: other app uses the mic");
+                return;
+            }
+        }
+        wakeYielded = false;
         wakeListening = true;
         wakeStatus = getString(R.string.wake_preparing);
         dispatchWake(true, wakeStatus);
@@ -306,41 +370,85 @@ public class LiveSessionService extends Service {
         stopWakeListening(true);
     }
 
-    /** releaseModel=false 면 호출어 모델을 메모리에 남겨 새 호출어로 빨리 다시 시작한다. */
-    private void stopWakeListening(boolean releaseModel) {
+    /**
+     * releaseModel=false 면 호출어 모델을 메모리에 남겨 새 호출어로 빨리 다시 시작한다.
+     *
+     * @return 녹음 스레드가 끝나 마이크가 놓였으면 true.
+     */
+    private boolean stopWakeListening(boolean releaseModel) {
         WakeWordEngine engine = wakeEngine;
         wakeEngine = null;
+        boolean released = true;
         if (engine != null) {
-            // 메모리를 아끼려고 모델까지 내린다(다시 켜면 1~2초 뒤 준비된다).
-            engine.stop(releaseModel);
+            // 0.7.1 — 마이크가 놓일 때까지 기다린다(대화가 마이크를 이어받기 전에).
+            released = engine.stop(releaseModel);
         }
         boolean wasListening = wakeListening;
         wakeListening = false;
+        wakeYielded = false;
         wakeStatus = "";
         releaseWakeLock();
         if (wasListening) {
             dispatchWake(false, "");
         }
+        return released;
+    }
+
+    /**
+     * 0.7.1 — 다른 앱이 마이크를 쓰기 시작했다. 호출어 엔진을 즉시 멈추고 마이크를 놓는다.
+     * (알림과 서비스는 살려 둔다. 조용해지면 다시 듣는다)
+     */
+    private void pauseWakeForYield(int reason) {
+        WakeWordEngine engine = wakeEngine;
+        wakeEngine = null;
+        if (engine != null) {
+            boolean released = engine.stop(false);
+            Log.i(TAG, "wake paused for other app (0.7.1), mic released=" + released);
+        }
+        wakeListening = false;
+        wakeYielded = true;
+        // 마이크를 놓았으니 배터리를 잡고 있을 이유가 없다.
+        releaseWakeLock();
+        wakeStatus = getString(R.string.wake_yield_status, reasonText(reason));
+        dispatchWake(false, wakeStatus);
+        if (Prefs.wakeWord(this)) {
+            showWakeForeground(wakeStatus);
+        }
+    }
+
+    /** 양보 이유를 사용자 문구로. */
+    private String reasonText(int reason) {
+        if (reason == AudioYieldGuard.REASON_CALL) {
+            return getString(R.string.yield_reason_call);
+        }
+        if (reason == AudioYieldGuard.REASON_RECORDING) {
+            return getString(R.string.yield_reason_recording);
+        }
+        return getString(R.string.yield_reason_other);
     }
 
     /** 호출어 대기용 포그라운드 알림(대화 알림과 같은 자리를 쓴다). */
     private void startWakeForeground() {
-        Intent openIntent = new Intent(this, MainActivity.class);
-        PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Intent offIntent = new Intent(this, LiveSessionService.class);
-        offIntent.setAction(ACTION_WAKE_OFF);
-        PendingIntent offPending = PendingIntent.getService(this, 2, offIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        showWakeForeground(getString(R.string.wake_notif_text, Prefs.wakeWordLabel(this)));
+    }
+
+    /**
+     * 호출어 대기 알림. 다른 앱에 양보 중이면 그 사실을 같은 알림에 적는다(0.7.1).
+     */
+    private void showWakeForeground(String text) {
         String label = Prefs.wakeWordLabel(this);
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(getString(R.string.wake_notif_title, label))
-                .setContentText(getString(R.string.wake_notif_text, label))
+                .setContentText(text)
                 .setSmallIcon(R.drawable.ic_stat_live)
                 .setOngoing(true)
-                .setContentIntent(openPending)
-                .addAction(0, getString(R.string.wake_notif_off), offPending)
+                .setContentIntent(openAppPending())
+                .addAction(0, getString(R.string.wake_notif_off),
+                        servicePending(ACTION_WAKE_OFF, 2))
+                .addAction(0, getString(R.string.notif_full_exit),
+                        servicePending(ACTION_FULL_EXIT, 3))
                 .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
                 .build();
         try {
             int type = 0;
@@ -518,15 +626,13 @@ public class LiveSessionService extends Service {
         }
     };
 
-    private void startSession(boolean routeGlasses) {
-        // 대화가 마이크를 쓰므로 호출 대기는 먼저 완전히 멈춘다(마이크 충돌 방지).
-        stopWakeListening();
+    private void startSession(final boolean routeGlasses) {
         String apiKey = Prefs.apiKey(this);
         if (apiKey.isEmpty()) {
             // 시작 자체가 안 된 경우에는 호출 대기로 돌아가지 않는다(같은 오류 반복 방지).
             skipWakeRearm = true;
-            notifyError("Gemini API 키가 없습니다. 설정에서 키를 입력해 주세요.");
-            stopSelf();
+            notifyError(getString(R.string.session_no_key));
+            shutDownQuietly();
             return;
         }
 
@@ -535,9 +641,42 @@ public class LiveSessionService extends Service {
         resetInterpreterState();
         interpreterMode = Prefs.preset(this) == 1;
         forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
-        status("연결 준비 중…", true);
+        status(getString(R.string.status_connecting), true);
 
-        audio = new AudioEngine(this);
+        // 0.7.1 — 마이크를 넘겨받는 순서를 하나로 모은다.
+        // 호출어 엔진 정지(마이크 해제까지 기다림) → 대화 마이크 열기 → 실패하면 잠깐 뒤 재시도.
+        final AudioEngine engine = new AudioEngine(this);
+        audio = engine;
+        SessionMicHandoff.Result mic = SessionMicHandoff.run(
+                new SessionMicHandoff.WakeStopper() {
+                    @Override
+                    public boolean stopAndWait() {
+                        return stopWakeListening(true);
+                    }
+                },
+                new SessionMicHandoff.MicStarter() {
+                    @Override
+                    public boolean start() {
+                        return engine.start(micListener);
+                    }
+                },
+                SessionMicHandoff.DEFAULT_ATTEMPTS,
+                SessionMicHandoff.DEFAULT_RETRY_MS);
+        Log.i(TAG, "mic handoff: started=" + mic.started + ", wakeStopped=" + mic.wakeStopped
+                + ", attempts=" + mic.attempts);
+
+        if (!mic.started) {
+            // 마이크를 열지 못했다. 상태를 분명히 알리고, 호출 대기로 돌아간다.
+            notifyError(getString(R.string.session_no_mic));
+            stopSession();
+            return;
+        }
+
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null) {
+            guard.setSessionActive(true);
+        }
+
         router = new AudioRouter(this);
 
         String prompt = buildPrompt(Prefs.preset(this));
@@ -560,26 +699,20 @@ public class LiveSessionService extends Service {
             router.setForceSpeaker(true);
         }
 
-        boolean started = audio.start(new AudioEngine.MicListener() {
-            @Override
-            public void onMic(byte[] data, int length) {
-                GeminiLiveClient active = client;
-                if (active != null) {
-                    active.sendAudio(data, length);
-                }
-            }
-        });
-
-        if (!started) {
-            skipWakeRearm = true;
-            notifyError("마이크를 열 수 없습니다. 마이크 권한을 확인해 주세요.");
-            stopSession();
-            return;
-        }
-
         applyOutputRoute();
         client.connect();
     }
+
+    /** 대화 마이크로 들어온 소리를 Gemini 로 보낸다. */
+    private final AudioEngine.MicListener micListener = new AudioEngine.MicListener() {
+        @Override
+        public void onMic(byte[] data, int length) {
+            GeminiLiveClient active = client;
+            if (active != null) {
+                active.sendAudio(data, length);
+            }
+        }
+    };
 
     private String promptForPreset(int preset) {
         switch (preset) {
@@ -1222,27 +1355,10 @@ public class LiveSessionService extends Service {
 
     private void updateNotificationText(final String text) {
         try {
-            Intent openIntent = new Intent(this, MainActivity.class);
-            PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Intent stopIntent = new Intent(this, LiveSessionService.class);
-            stopIntent.setAction(ACTION_STOP);
-            PendingIntent stopPending = PendingIntent.getService(this, 1, stopIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                    .setContentTitle(getString(R.string.notif_title))
-                    .setContentText(text)
-                    .setSmallIcon(R.drawable.ic_stat_live)
-                    .setOngoing(true)
-                    .setContentIntent(openPending)
-                    .addAction(0, getString(R.string.notif_stop), stopPending)
-                    .setPriority(NotificationCompat.PRIORITY_LOW)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
-                    .build();
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null && running) {
-                manager.notify(NOTIFICATION_ID, notification);
+                manager.notify(NOTIFICATION_ID, liveNotification(text));
             }
         } catch (Exception e) {
             Log.w(TAG, "updateNotificationText failed", e);
@@ -1320,6 +1436,11 @@ public class LiveSessionService extends Service {
 
     private void stopSession() {
         running = false;
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null) {
+            guard.setSessionActive(false);
+        }
+        main.removeCallbacks(stopForContention);
         GeminiLiveClient activeClient = client;
         client = null;
         if (activeClient != null) {
@@ -1375,6 +1496,149 @@ public class LiveSessionService extends Service {
     private void status(String text, boolean isRunning) {
         lastStatus = text;
         dispatchSession(text, isRunning);
+    }
+
+    /** 알림까지 함께 내리고 서비스를 끝낸다(대화를 시작조차 못 한 경우). */
+    private void shutDownQuietly() {
+        running = false;
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    // ---- 0.7.1: 다른 앱에 마이크를 양보 ----
+
+    /** 다른 앱이 마이크를 쓰기 시작했다는 신호. */
+    private final AudioYieldGuard.Listener yieldListener = new AudioYieldGuard.Listener() {
+        @Override
+        public void onYield(int reason) {
+            if (running) {
+                // 대화 중: 마이크 업링크를 잠시 멈춰 다른 앱 녹음과 부딪치지 않게 한다.
+                AudioEngine engine = audio;
+                if (engine != null) {
+                    engine.setUplinkMuted(true);
+                }
+                status(getString(R.string.yield_session_status, reasonText(reason)), true);
+                main.removeCallbacks(stopForContention);
+                main.postDelayed(stopForContention, CONTENTION_STOP_MS);
+                return;
+            }
+            wakeYielded = true;
+            if (wakeListening) {
+                pauseWakeForYield(reason);
+                return;
+            }
+            // 아직 듣기 전이거나 이미 놓았다 — 화면·알림 문구만 맞춘다.
+            wakeStatus = getString(R.string.wake_yield_status, reasonText(reason));
+            dispatchWake(false, wakeStatus);
+            if (Prefs.wakeWord(LiveSessionService.this)) {
+                showWakeForeground(wakeStatus);
+            }
+        }
+
+        @Override
+        public void onFree() {
+            if (running) {
+                main.removeCallbacks(stopForContention);
+                AudioEngine engine = audio;
+                if (engine != null) {
+                    engine.setUplinkMuted(false);
+                }
+                status(getString(R.string.live_back_status), true);
+                return;
+            }
+            if (!wakeYielded) {
+                return;
+            }
+            wakeYielded = false;
+            if (Prefs.wakeWord(LiveSessionService.this) && !wakeListening) {
+                // 다른 앱의 통화/녹음이 끝났다 — 조용히 다시 듣는다.
+                Log.i(TAG, "wake standby resumed after other app released the mic");
+                startWakeListening();
+            }
+        }
+
+        @Override
+        public void onFocusLost(int reason) {
+            AudioEngine engine = audio;
+            if (engine != null) {
+                engine.setUplinkMuted(true);
+            }
+            if (running) {
+                status(getString(R.string.yield_session_status, reasonText(reason)), true);
+            }
+        }
+
+        @Override
+        public void onFocusGained() {
+            AudioEngine engine = audio;
+            if (engine != null && !(interpreterMode && modelSpeaking)) {
+                engine.setUplinkMuted(false);
+            }
+        }
+    };
+
+    /** 대화 중 다른 앱이 마이크를 계속 쓰면 대화를 멈추고 마이크를 완전히 놓는다. */
+    private final Runnable stopForContention = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) {
+                return;
+            }
+            AudioYieldGuard guard = yieldGuard;
+            if (guard == null || !guard.isBusyNow()) {
+                return;
+            }
+            Log.i(TAG, "session stopped: other app still holds the mic");
+            notifyError(getString(R.string.session_yielded_stop));
+            stopSession();
+        }
+    };
+
+    // ---- 0.7.1: [⏻ 앱 완전 종료] ----
+
+    /**
+     * 앱 완전 종료. 대화·호출어·카메라를 모두 끄고 마이크와 오디오를 놓은 뒤,
+     * 모든 화면과 알림을 닫고 서비스(필요하면 프로세스까지)를 끝낸다.
+     */
+    void fullExit() {
+        Log.i(TAG, "full exit requested");
+        // 1) 다시 혼자 켜지지 않게 설정부터 꺼 둔다(재부팅·재개 포함).
+        Prefs.setWakeWord(this, false);
+        Prefs.setPhoneCamera(this, false);
+        // 2) 호출어 엔진 정지 + 마이크 해제(동기), 대화·카메라·라우터 정지.
+        skipWakeRearm = true;
+        wakeYielded = false;
+        stopWakeListening(true);
+        stopSession();
+        // 3) 오디오 상태(통화 모드·SCO·오디오 초점) 완전 복구.
+        releaseAudioCompletely();
+        // 4) 열려 있는 모든 화면을 닫는다.
+        AppExit.finishAll();
+        // 5) 알림을 내리고 서비스를 끝낸다.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelf();
+        // 6) 프로세스까지 끝내 백그라운드에 아무것도 남기지 않는다.
+        if (exitKillsProcess) {
+            main.postDelayed(killProcess, 400L);
+        }
+    }
+
+    private final Runnable killProcess = new Runnable() {
+        @Override
+        public void run() {
+            Log.i(TAG, "full exit: finishing process " + Process.myPid());
+            Process.killProcess(Process.myPid());
+        }
+    };
+
+    /** 통화 모드·블루투스 SCO·오디오 초점을 모두 원래대로 돌린다. */
+    private void releaseAudioCompletely() {
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null) {
+            guard.setSessionActive(false);
+            guard.abandonSessionFocus();
+        }
+        AudioRouter.forceReset(this);
     }
 
     private void notifyError(final String message) {
@@ -1502,13 +1766,40 @@ public class LiveSessionService extends Service {
         public void onError(String message) {
             notifyError(message);
         }
+
+        /**
+         * 0.7.1 — 재연결까지 실패해 세션이 끝났다. 마이크를 놓고(호출 대기는 설정대로 다시) 정리한다.
+         * 이 처리가 없으면 연결이 죽은 채로 마이크만 계속 잡고 있어 다른 앱까지 먹통이 됐다.
+         */
+        @Override
+        public void onDisconnected() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!running) {
+                        return;
+                    }
+                    status(getString(R.string.status_disconnected), true);
+                    stopSession();
+                }
+            });
+        }
     };
 
     @Override
     public void onDestroy() {
         running = false;
+        wakeYielded = false;
         main.removeCallbacks(forceEnd);
+        main.removeCallbacks(stopForContention);
+        // killProcess 는 지우지 않는다 — 완전 종료 뒤 서비스가 내려가도
+        // 400ms 뒤에 프로세스까지 끝나도록 남겨 둔다.
         stopWakeListening();
+        AudioYieldGuard guard = yieldGuard;
+        yieldGuard = null;
+        if (guard != null) {
+            guard.stop();
+        }
         if (wakeTone != null) {
             try {
                 wakeTone.release();

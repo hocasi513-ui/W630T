@@ -69,6 +69,7 @@ public class WakeWordEngine {
     private volatile Thread thread;
     private volatile AudioRecord record;
     private volatile Recognizer recognizer;
+    private volatile boolean micReleased = true;
     private Listener listener;
 
     /** 모델은 한 번 올리면 대기 중에는 계속 재사용한다(다시 켤 때 1~2초 절약). */
@@ -167,24 +168,115 @@ public class WakeWordEngine {
         stop(false);
     }
 
-    /** releaseModel=true 면 모델까지 메모리에서 내린다(대화 시작 직전). */
-    public void stop(boolean releaseModel) {
-        running.set(false);
-        Thread worker = thread;
-        thread = null;
-        if (worker != null && worker != Thread.currentThread()) {
-            try {
-                worker.join(1500L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        releaseRecord();
-        closeRecognizer();
+    /**
+     * releaseModel=true 면 모델까지 메모리에서 내린다(대화 시작 직전).
+     *
+     * @return 녹음 스레드가 시간 안에 끝났고 마이크가 놓였으면 true.
+     *         false 면 마이크가 아직 잡혀 있을 수 있으니 부른 쪽이 잠깐 뒤 다시 시도해야 한다.
+     */
+    public boolean stop(boolean releaseModel) {
+        boolean ended = stopAndWait(1500L);
         if (releaseModel) {
             closeSharedModel();
         }
+        return ended;
+    }
+
+    /**
+     * 0.7.1 — 녹음 스레드를 확실히 끝내고 마이크를 놓을 때까지 기다린다.
+     * 대화를 열기 전(마이크를 넘겨받기 전)에는 반드시 이 것을 쓴다.
+     */
+    public boolean stopAndWait(long timeoutMs) {
+        RecordHandle handle = takeRecordHandle();
+        Thread worker = thread;
+        thread = null;
+        boolean ended = shutdown(running, worker, handle, new Runnable() {
+            @Override
+            public void run() {
+                closeRecognizer();
+            }
+        }, timeoutMs);
         listener = null;
+        micReleased = true;
+        return ended;
+    }
+
+    /** 지금 마이크(AudioRecord)가 놓여 있는지. */
+    public boolean isMicReleased() {
+        return micReleased || record == null;
+    }
+
+    /** AudioRecord 를 다루는 부분. 테스트에서 가짜로 바꿔 순서를 확인한다. */
+    public interface RecordHandle {
+        /** AudioRecord.stop() — 막혀 있는 read() 를 깨운다. */
+        void stopQuietly();
+
+        /** AudioRecord.release(). */
+        void releaseQuietly();
+    }
+
+    /**
+     * 녹음 스레드를 끝내고 마이크를 놓는 순서.
+     *
+     * <p>running=false → <b>AudioRecord.stop()</b>(막힌 read 를 깨운다) → 스레드 join → release.
+     * 0.7.0 은 join 을 먼저 해서, 다른 앱이 마이크를 잡고 있어 read() 가 막혀 있으면
+     * join 이 시간 초과로 끝나고 그 뒤에야 마이크를 놓았다. 그 사이 대화가 마이크를 열면
+     * 두 곳에서 마이크를 잡아 대화가 아예 되지 않았다.
+     *
+     * @return 스레드가 시간 안에 끝났으면 true
+     */
+    static boolean shutdown(AtomicBoolean running, Thread worker, RecordHandle handle,
+                            Runnable extraCleanup, long timeoutMs) {
+        if (running != null) {
+            running.set(false);
+        }
+        if (handle != null) {
+            handle.stopQuietly();
+        }
+        boolean ended = true;
+        if (worker != null && worker != Thread.currentThread()) {
+            try {
+                worker.join(Math.max(1L, timeoutMs));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                ended = false;
+            }
+            ended = ended && !worker.isAlive();
+        }
+        if (handle != null) {
+            handle.releaseQuietly();
+        }
+        if (extraCleanup != null) {
+            extraCleanup.run();
+        }
+        return ended;
+    }
+
+    /** 지금 잡고 있는 AudioRecord 를 떼어 내고(다른 곳에서 놓을 수 있게) 핸들로 감싼다. */
+    private RecordHandle takeRecordHandle() {
+        final AudioRecord active = record;
+        record = null;
+        if (active == null) {
+            return null;
+        }
+        micReleased = false;
+        return new RecordHandle() {
+            @Override
+            public void stopQuietly() {
+                try {
+                    active.stop();
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void releaseQuietly() {
+                try {
+                    active.release();
+                } catch (Exception ignored) {
+                }
+            }
+        };
     }
 
     private void listen(Context context) {
@@ -223,6 +315,7 @@ public class WakeWordEngine {
                 return;
             }
             record = mic;
+            micReleased = false;
             mic.startRecording();
             notifyListening();
 
@@ -261,6 +354,7 @@ public class WakeWordEngine {
             }
         } finally {
             running.set(false);
+            micReleased = true;
             if (mic != null) {
                 try {
                     mic.stop();
@@ -300,21 +394,6 @@ public class WakeWordEngine {
         } catch (Exception e) {
             Log.e(TAG, "openMic failed", e);
             return null;
-        }
-    }
-
-    private void releaseRecord() {
-        AudioRecord active = record;
-        record = null;
-        if (active != null) {
-            try {
-                active.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                active.release();
-            } catch (Exception ignored) {
-            }
         }
     }
 

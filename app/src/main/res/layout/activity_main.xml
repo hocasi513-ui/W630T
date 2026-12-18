@@ -322,6 +322,16 @@
             android:textSize="11sp" />
     </LinearLayout>
 
+    <!-- ===== 0.7.1 [⏻ 앱 완전 종료]: 대화·호출어·카메라를 모두 끄고 앱을 닫는다 ===== -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/exitButton"
+        style="@style/W630T.Button.Danger"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="12dp"
+        android:text="@string/main_full_exit"
+        android:textSize="14sp" />
+
     <!-- ===== 하단 실시간 대화/상태 로그 카드 ===== -->
     <LinearLayout
         android:layout_width="match_parent"

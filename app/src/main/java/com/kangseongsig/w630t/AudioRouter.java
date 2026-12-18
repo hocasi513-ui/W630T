@@ -38,6 +38,90 @@ public class AudioRouter {
     private boolean routedToGlasses = false;
     private boolean forceSpeaker = false;
 
+    /**
+     * 0.7.1 — 이 앱이 통화 모드(MODE_IN_COMMUNICATION)/SCO 를 잡아 두었는지.
+     * 호출어 대기나 완전 종료 때 "우리가 남긴 것만" 되돌리기 위해 둔다
+     * (다른 앱의 통화 중에 오디오 모드를 건드려 통화를 끊지 않게).
+     */
+    private static volatile boolean audioModeOwned = false;
+
+    /** 우리 앱이 지금 오디오 모드를 잡고 있는지(테스트·로그용). */
+    public static boolean ownsAudioMode() {
+        return audioModeOwned;
+    }
+
+    private static void markAudioModeOwned() {
+        audioModeOwned = true;
+    }
+
+    /**
+     * 우리 앱이 잡아 둔 통화 모드·SCO 를 되돌린다. 진짜 전화(수신/발신/벨) 중이면 건드리지 않는다.
+     * 호출어 대기를 켜기 전에 부른다 — 대기 중에는 통화 모드도 SCO 도 잡지 않는다.
+     */
+    public static void resetOwnedAudioMode(Context context) {
+        if (!audioModeOwned) {
+            return;
+        }
+        AudioManager manager = audioManagerOf(context);
+        if (manager == null) {
+            audioModeOwned = false;
+            return;
+        }
+        try {
+            int mode = manager.getMode();
+            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
+                // 통화 중이면 통화 오디오를 그대로 둔다. 통화가 끝나면 다음에 되돌린다.
+                Log.i(TAG, "resetOwnedAudioMode skipped: call in progress");
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        applyReset(manager);
+    }
+
+    /** [⏻ 앱 완전 종료] — 전화 중이어도 이 앱이 잡은 오디오 상태를 모두 원래대로 돌린다. */
+    public static void forceReset(Context context) {
+        AudioManager manager = audioManagerOf(context);
+        if (manager == null) {
+            audioModeOwned = false;
+            return;
+        }
+        applyReset(manager);
+    }
+
+    private static AudioManager audioManagerOf(Context context) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            return (AudioManager) context.getApplicationContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void applyReset(AudioManager manager) {
+        try {
+            manager.setSpeakerphoneOn(false);
+        } catch (Exception ignored) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.clearCommunicationDevice();
+            } else {
+                manager.stopBluetoothSco();
+                manager.setBluetoothScoOn(false);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            manager.setMode(AudioManager.MODE_NORMAL);
+        } catch (Exception ignored) {
+        }
+        audioModeOwned = false;
+    }
+
     public AudioRouter(Context context) {
         this.context = context.getApplicationContext();
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
@@ -125,10 +209,12 @@ public class AudioRouter {
             if (forceSpeaker) {
                 // 통역 화면에서 폰 스피커를 강제한 상태다. 연결은 그대로 두고 소리만 폰으로 낸다.
                 audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                markAudioModeOwned();
                 routeCommunicationToSpeaker();
                 return;
             }
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            markAudioModeOwned();
             audioManager.setSpeakerphoneOn(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioDeviceInfo scoDevice = findScoDevice();
@@ -174,6 +260,7 @@ public class AudioRouter {
         routedToGlasses = false;
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            markAudioModeOwned();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice();
             } else {
@@ -220,6 +307,7 @@ public class AudioRouter {
     private void routeCommunicationToSpeaker() {
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            markAudioModeOwned();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioDeviceInfo speaker = findDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
                 if (speaker != null) {
@@ -240,6 +328,7 @@ public class AudioRouter {
     private void restoreCommunicationDevice() {
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            markAudioModeOwned();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioDeviceInfo sco = findScoDevice();
                 if (sco != null) {
@@ -290,6 +379,7 @@ public class AudioRouter {
                 audioManager.setBluetoothScoOn(false);
             }
             audioManager.setMode(AudioManager.MODE_NORMAL);
+            audioModeOwned = false;
         } catch (Exception e) {
             Log.w(TAG, "audio reset failed", e);
         }

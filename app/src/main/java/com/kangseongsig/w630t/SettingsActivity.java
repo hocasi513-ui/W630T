@@ -51,6 +51,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
+        AppExit.attach(this);
 
         keyInput = findViewById(R.id.keyInput);
         modelSpinner = findViewById(R.id.modelSpinner);
@@ -129,6 +130,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
 
     @Override
     protected void onDestroy() {
+        AppExit.detach(this);
         if (glassesBle != null) {
             glassesBle.destroy();
         }

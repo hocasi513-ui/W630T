@@ -46,6 +46,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_interpreter);
+        AppExit.attach(this);
 
         statusText = findViewById(R.id.statusText);
         routeText = findViewById(R.id.routeText);
@@ -176,6 +177,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
 
     @Override
     protected void onDestroy() {
+        AppExit.detach(this);
         if (localTts != null) {
             localTts.shutdown();
             localTts = null;

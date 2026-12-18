@@ -1,6 +1,7 @@
 package com.kangseongsig.w630t;
 
 import android.Manifest;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -50,6 +51,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button wakeButton;
     private TextView wakeTitleText;
     private TextView wakeStatusText;
+    private Button exitButton;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -79,6 +81,18 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         wakeButton = findViewById(R.id.wakeButton);
         wakeTitleText = findViewById(R.id.wakeTitleText);
         wakeStatusText = findViewById(R.id.wakeStatusText);
+        exitButton = findViewById(R.id.exitButton);
+
+        // 0.7.1 — [⏻ 앱 완전 종료]: 대화·호출어·카메라를 모두 끄고 앱을 닫는다.
+        if (exitButton != null) {
+            exitButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmFullExit();
+                }
+            });
+        }
+        AppExit.attach(this);
 
         if (wakeButton != null) {
             wakeButton.setOnClickListener(new View.OnClickListener() {
@@ -207,8 +221,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         updateCameraUi();
         updateWakeUi();
         // 앱이 오래전에 꺼져 호출 대기가 멈춰 있으면 스위치 상태에 맞춰 다시 켜 둔다.
+        // (다른 앱이 마이크를 쓰는 중이면 서비스가 알아서 기다린다)
         if (Prefs.wakeWord(this) && !LiveSessionService.isRunning()
-                && !LiveSessionService.isListening() && hasAudioPermission()) {
+                && !LiveSessionService.isListening() && !LiveSessionService.isYielding()
+                && hasAudioPermission()) {
             Intent wake = new Intent(this, LiveSessionService.class);
             wake.setAction(LiveSessionService.ACTION_WAKE_ON);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -231,6 +247,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     @Override
     protected void onDestroy() {
+        AppExit.detach(this);
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -671,6 +688,39 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         intent.setAction(LiveSessionService.ACTION_STOP);
         startService(intent);
         renderRunning(false, "대기 중");
+    }
+
+    // ---- 0.7.1: [⏻ 앱 완전 종료] ----
+
+    /** 실수로 눌러도 되는 일이 없게 한 번 물어본다(호출 대기 설정도 함께 꺼진다). */
+    private void confirmFullExit() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.exit_confirm_title)
+                .setMessage(R.string.exit_confirm_body)
+                .setNegativeButton(R.string.exit_cancel, null)
+                .setPositiveButton(R.string.exit_confirm_ok, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        requestFullExit();
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * 앱 완전 종료를 서비스에 부탁한다. 서비스가 마이크·오디오·알림을 정리하고
+     * 열려 있는 화면([{@link AppExit}])까지 모두 닫는다.
+     */
+    void requestFullExit() {
+        // 서비스를 못 띄우는 상황이어도 혼자 다시 켜지지 않게 설정부터 꺼 둔다.
+        Prefs.setWakeWord(this, false);
+        Prefs.setPhoneCamera(this, false);
+        stopCameraFeed();
+        updateWakeUi();
+        updateCameraUi();
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_FULL_EXIT);
+        startService(intent);
     }
 
     /** 안경 카메라로 지금 눈앞을 찍어 Gemini 에게 물어본다. */

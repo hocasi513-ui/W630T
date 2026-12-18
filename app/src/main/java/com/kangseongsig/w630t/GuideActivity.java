@@ -13,6 +13,7 @@ public class GuideActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_guide);
+        AppExit.attach(this);
 
         Button close = findViewById(R.id.guideCloseButton);
         close.setOnClickListener(new View.OnClickListener() {
