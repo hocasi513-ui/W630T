@@ -88,7 +88,10 @@ public class GeminiLiveClient {
     }
 
     private final String apiKey;
-    private final String model;
+    /** 0.7.4 — 연결 실패 시 gemini-3.8-live 로 한 번 바꿔 볼 수 있게 final 을 뺐다. */
+    private volatile String model;
+    /** 0.7.4 — 모델을 바꿔 다시 연결해 봤는지(한 번만). */
+    private volatile boolean modelFallbackTried = false;
     private final String systemPrompt;
     private final String voiceName;
     private final Listener listener;
@@ -107,7 +110,10 @@ public class GeminiLiveClient {
     /** 0.7.3 — 지금 어느 단계에서 기다리는지(서버 접속 → 초기화 응답 대기). */
     private volatile int connectStage = STAGE_SOCKET;
 
-    /** 0.7.3 — setupComplete 가 25초 안에 오지 않으면 어느 단계에서 멈췄는지 알려 주고 실패로 끝낸다. */
+    /**
+     * 0.7.3 — setupComplete 가 25초 안에 오지 않으면 어느 단계에서 멈췄는지 알려 주고 실패로 끝낸다.
+     * 0.7.4 — 예전 기본 모델(gemini-live-1)이었다면 실패로 끝내기 전에 gemini-3.8-live 로 한 번 더 시도한다.
+     */
     private final Runnable setupTimeout = new Runnable() {
         @Override
         public void run() {
@@ -116,7 +122,7 @@ public class GeminiLiveClient {
             }
             boolean setupSent = connectStage == STAGE_SETUP;
             Log.w(TAG, "setup timeout (" + SETUP_TIMEOUT_MS + "ms, stage=" + connectStageText(setupSent) + ")");
-            failConnect(timeoutShortReason(setupSent), timeoutDetail(setupSent));
+            failConnect(timeoutShortReason(setupSent), timeoutDetail(setupSent), true);
         }
     };
 
@@ -379,8 +385,10 @@ public class GeminiLiveClient {
                     // API 키·모델 이름처럼 다시 시도해도 결과가 같은 오류는 원인을 바로 보여 준다.
                     String detail = httpFailureMessage(response.code());
                     String reason = t != null && t.getMessage() != null ? t.getMessage() : "";
+                    // 0.7.4 — 모델 이름이 문제일 수 있는 오류(400·404)는 다른 모델로 한 번 더 시도한다.
                     failConnect("HTTP " + response.code(),
-                            detail + (reason.isEmpty() ? "" : " (" + reason + ")"));
+                            detail + (reason.isEmpty() ? "" : " (" + reason + ")"),
+                            response.code() == 400 || response.code() == 404);
                     return;
                 }
                 String detail = response != null
@@ -430,7 +438,18 @@ public class GeminiLiveClient {
      * 상태·오류·세션 정리(마이크 해제)를 부른 쪽에 알린다.
      */
     private void failConnect(String shortReason, String detail) {
+        failConnect(shortReason, detail, false);
+    }
+
+    /**
+     * @param allowModelFallback true 면 실패로 끝내기 전에 gemini-3.8-live 로 한 번 더 연결해 본다
+     *                           (예전 기본 모델 gemini-live-1 의 25초 초기화 지연·모델 오류 대비).
+     */
+    private void failConnect(String shortReason, String detail, boolean allowModelFallback) {
         if (stopped) {
+            return;
+        }
+        if (allowModelFallback && tryFallbackModel(shortReason)) {
             return;
         }
         stopped = true;
@@ -454,6 +473,55 @@ public class GeminiLiveClient {
         listener.onLiveState(statusText);
         listener.onError(detail);
         listener.onDisconnected(statusText);
+    }
+
+    /**
+     * 0.7.4 — 이 모델로 실패했을 때 다른 모델로 자동 재시도할지. 기기 없이 시험하는 순수 함수.
+     * 예전 기본값(gemini-live-1)이면 gemini-3.8-live 로 한 번만 옮겨 본다.
+     */
+    static boolean canFallbackModel(String model, boolean alreadyTried) {
+        if (alreadyTried) {
+            return false;
+        }
+        String current = model == null ? "" : model.trim();
+        return Prefs.LEGACY_MODEL.equals(current)
+                && !Prefs.FALLBACK_MODEL.equalsIgnoreCase(current);
+    }
+
+    /**
+     * 0.7.4 — 예전 기본 모델로 연결이 실패했을 때 gemini-3.8-live 로 한 번 다시 연결한다.
+     * 성공하면 true 를 돌려주고(호출한 쪽은 실패 처리를 하지 않는다), 아니면 false.
+     */
+    private boolean tryFallbackModel(String reason) {
+        if (stopped || !canFallbackModel(model, modelFallbackTried)) {
+            return false;
+        }
+        modelFallbackTried = true;
+        String previous = model;
+        model = Prefs.FALLBACK_MODEL;
+        ready = false;
+        attempt = 0;
+        // 이전 소켓의 늦은 콜백은 무시하고, 예약된 초기화 시간 초과는 취소한다.
+        socketGeneration++;
+        main.removeCallbacks(setupTimeout);
+        connectStage = STAGE_SOCKET;
+        WebSocket ws = socket;
+        socket = null;
+        if (ws != null) {
+            try {
+                ws.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        Log.i(TAG, "model fallback " + previous + " -> " + model + " (" + reason + ")");
+        listener.onLiveState(shorten("모델 전환 — " + model + " 으로 다시 연결 중…", 48));
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                openSocket();
+            }
+        }, 300L);
+        return true;
     }
 
     private String buildSetup() {

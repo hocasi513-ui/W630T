@@ -11,7 +11,17 @@ public final class Prefs {
 
     private static final String FILE_NAME = "w630t_prefs";
 
-    public static final String DEFAULT_MODEL = "gemini-live-1";
+    /**
+     * 0.7.4 — 기본 모델을 gemini-3.8-live 로 바꾼다.
+     * gemini-live-1 은 서버가 붙어도 초기화 응답(setupComplete)이 25초를 넘기며 실패하는 일이 잦았다.
+     */
+    public static final String DEFAULT_MODEL = "gemini-3.8-live";
+    /** 0.7.4 — 예전 기본값. 이 값이 저장되어 있으면 한 번 새 기본값으로 옮긴다. */
+    public static final String LEGACY_MODEL = "gemini-live-1";
+    /** 0.7.4 — 예전 모델로 연결이 실패했을 때 자동으로 다시 시도할 모델. */
+    public static final String FALLBACK_MODEL = "gemini-3.8-live";
+    /** 0.7.4 — 예전 기본 모델을 한 번만 새 기본값으로 옮기기 위한 표시. */
+    private static final String KEY_MODEL_MIGRATED_074 = "model_migrated_074";
     public static final String GEMINI_KEY_PAGE = "https://aistudio.google.com/apikey";
 
     private Prefs() {
@@ -30,13 +40,43 @@ public final class Prefs {
         get(context).edit().putString("api_key", value == null ? "" : value.trim()).apply();
     }
 
+    /**
+     * 지금 쓸 라이브 모델.
+     * 0.7.4 — 예전 기본값(gemini-live-1)만 저장되어 있으면 한 번만 gemini-3.8-live 로 옮긴다.
+     * 사용자가 직접 다른 모델을 골라 둔 경우(또는 옮긴 뒤 다시 gemini-live-1 을 고른 경우)는 그대로 둔다.
+     */
     public static String model(Context context) {
-        String value = get(context).getString("model", DEFAULT_MODEL);
-        return value == null || value.trim().isEmpty() ? DEFAULT_MODEL : value.trim();
+        SharedPreferences prefs = get(context);
+        String value = prefs.getString("model", DEFAULT_MODEL);
+        if (value == null || value.trim().isEmpty()) {
+            return DEFAULT_MODEL;
+        }
+        value = value.trim();
+        if (LEGACY_MODEL.equals(value) && !prefs.getBoolean(KEY_MODEL_MIGRATED_074, false)) {
+            prefs.edit()
+                    .putString("model", DEFAULT_MODEL)
+                    .putBoolean(KEY_MODEL_MIGRATED_074, true)
+                    .apply();
+            return DEFAULT_MODEL;
+        }
+        return value;
     }
 
+    /** 0.7.4 — 예전 기본 모델을 새 기본값으로 옮기는 처리가 끝났는지(시험용으로도 쓴다). */
+    public static boolean modelMigrated(Context context) {
+        return get(context).getBoolean(KEY_MODEL_MIGRATED_074, false);
+    }
+
+    /**
+     * 사용자가 설정 화면에서 고른 모델을 저장한다.
+     * 0.7.4 — 직접 고른 값은 예전 기본값 마이그레이션 대상에서 뺀다(고른 대로 쓰게).
+     */
     public static void setModel(Context context, String value) {
-        get(context).edit().putString("model", value == null ? DEFAULT_MODEL : value.trim()).apply();
+        String model = value == null ? DEFAULT_MODEL : value.trim();
+        get(context).edit()
+                .putString("model", model)
+                .putBoolean(KEY_MODEL_MIGRATED_074, true)
+                .apply();
     }
 
     public static String systemPrompt(Context context) {

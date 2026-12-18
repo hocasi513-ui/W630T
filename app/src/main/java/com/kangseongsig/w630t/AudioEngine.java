@@ -13,9 +13,11 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 마이크 입력(16kHz mono PCM16)과 스피커 출력(24kHz mono PCM16)을 담당한다.
@@ -36,6 +38,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *                  대면 통역에서 내 말의 외국어 번역(상대에게)이 이 갈래로 나간다.
  * 두 경로의 AudioTrack 을 미리 만들어 두고 어느 쪽으로 보낼지만 바꾸기 때문에,
  * 재생 도중에 바꿔도 SCO 연결(안경 마이크)이 끊기지 않는다.
+ *
+ * 0.7.4 — 제니 목소리가 뚝뚝 끊기던 문제(jitter/underrun) 수정.
+ *  - AudioTrack 버퍼를 minBuffer×2 · 8192바이트(24kHz PCM16 기준 약 0.17초)에서
+ *    minBuffer×4 · 24,000바이트(약 0.5초)로 키워, LTE 지터가 조금 생겨도 버퍼가 마르지 않게 했다.
+ *  - 재생 루프에 지터 프리버퍼를 넣었다. 큐가 비어 있던 뒤 새 조각이 오면 곧바로 1조각만 쓰지 않고
+ *    최대 120ms · 9,600바이트(약 200ms 분량)까지 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각은
+ *    쉬지 않고 이어서 소비한다. interrupted 신호로 재생을 비운 경우에는 모으던 조각을 버린다.
  */
 public class AudioEngine {
 
@@ -49,6 +58,16 @@ public class AudioEngine {
     public static final int OUTPUT_COMM = 0;
     /** 미디어 경로(폰 스피커). 상대에게 들려줄 때. */
     public static final int OUTPUT_MEDIA = 1;
+
+    /**
+     * 0.7.4 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
+     * 24,000바이트가 약 0.5초다. 예전 8,192바이트(약 0.17초)는 LTE 지터에 바로 말라 버렸다.
+     */
+    static final int TRACK_BUFFER_BYTES = 24000;
+    /** 0.7.4 — 프리버퍼 목표: 약 200ms 분량(24kHz PCM16 기준 9,600바이트). */
+    static final int JITTER_PREBUFFER_BYTES = 9600;
+    /** 0.7.4 — 목표를 다 채우지 못해도 이만큼(ms) 기다리면 재생을 시작한다(늦게 들리지 않게). */
+    static final int JITTER_PREBUFFER_MAX_WAIT_MS = 120;
 
     /** 이 크기(±32767 기준) 이상이면 "말소리가 들어오고 있다"로 본다. */
     public static final int VOICE_PEAK_THRESHOLD = 300;
@@ -75,6 +94,9 @@ public class AudioEngine {
     private int inputBufferSize = 4096;
     private Thread recordThread;
     private MicListener micListener;
+
+    /** 재생을 비울 때마다(incremented) 오래 모아 둔 조각을 쓰지 않게 하는 세대 번호. */
+    private final AtomicLong interruptGeneration = new AtomicLong();
 
     private AudioTrack commTrack;
     private Thread commThread;
@@ -371,7 +393,7 @@ public class AudioEngine {
         if (minBuffer <= 0) {
             minBuffer = 4096;
         }
-        int bufferSize = Math.max(minBuffer * 2, 8192);
+        int bufferSize = outputBufferBytes(minBuffer);
         AudioAttributes attributes = new AudioAttributes.Builder()
                 .setUsage(communication
                         ? AudioAttributes.USAGE_VOICE_COMMUNICATION
@@ -419,6 +441,16 @@ public class AudioEngine {
         return track;
     }
 
+    /**
+     * 0.7.4 — 재생 트랙 버퍼 크기 계산. 기기 없이 시험하는 순수 함수.
+     * minBuffer 는 AudioTrack.getMinBufferSize() 값(24kHz mono PCM16).
+     * 최소 24,000바이트(약 0.5초)를 보장해 짧은 네트워크 지터로 소리가 끊기지 않게 한다.
+     */
+    static int outputBufferBytes(int minBuffer) {
+        int base = minBuffer > 0 ? minBuffer : 4096;
+        return Math.max(base * 4, TRACK_BUFFER_BYTES);
+    }
+
     private AudioDeviceInfo findBuiltinSpeaker() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return null;
@@ -440,9 +472,14 @@ public class AudioEngine {
         return null;
     }
 
+    /**
+     * 재생 스레드. 0.7.4 — 큐가 비어 있던 뒤 들어온 첫 조각은 곧바로 쓰지 않고
+     * 최대 120ms · 9,600바이트까지 프리버퍼에 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각을
+     * 쉬지 않고 이어서 쓴다. 이렇게 하면 네트워크가 조금 늦게 와도 AudioTrack 이 마르지 않는다.
+     */
     private Thread startPlayer(final AudioTrack track,
                                final LinkedBlockingQueue<byte[]> queue,
-                               String name) {
+                               final String name) {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -454,12 +491,25 @@ public class AudioEngine {
                         break;
                     }
                     if (chunk == null) {
+                        // 큐가 비어 있었다 = 다음 조각은 새 턴(또는 끊긴 뒤 이어진 말)의 시작.
                         continue;
                     }
+                    long generation = interruptGeneration.get();
+                    byte[] burst;
                     try {
-                        track.write(chunk, 0, chunk.length);
-                    } catch (Exception e) {
-                        Log.w(TAG, "write failed", e);
+                        burst = collectBurst(queue, chunk, JITTER_PREBUFFER_BYTES,
+                                JITTER_PREBUFFER_MAX_WAIT_MS);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                    if (interruptGeneration.get() != generation) {
+                        // 모으는 사이 사용자가 말을 시작해 재생을 비웠다 → 모아 둔 조각을 버린다.
+                        continue;
+                    }
+                    if (!write(track, burst)) {
+                        break;
+                    }
+                    if (!drain(track, queue, generation)) {
                         break;
                     }
                 }
@@ -467,6 +517,68 @@ public class AudioEngine {
         }, name);
         thread.start();
         return thread;
+    }
+
+    /**
+     * 0.7.4 — 큐에 모인 조각을 목표 크기(targetBytes)나 대기 한도(maxWaitMs)까지 한 덩어리로 모은다.
+     * 기기 없이 시험하는 순수 로직. 대기 시간은 실제 시간(System.nanoTime)으로 잰다.
+     */
+    static byte[] collectBurst(LinkedBlockingQueue<byte[]> queue, byte[] first,
+                              int targetBytes, int maxWaitMs) throws InterruptedException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        if (first != null && first.length > 0) {
+            out.write(first, 0, first.length);
+        }
+        long deadline = System.nanoTime() + Math.max(0, maxWaitMs) * 1_000_000L;
+        // 기기 시계가 멈춰 있어도(테스트 환경 등) 끝나도록 대기 횟수도 함께 제한한다.
+        int maxPolls = Math.max(1, Math.max(0, maxWaitMs) / 40 + 1);
+        int polls = 0;
+        while (out.size() < targetBytes && polls < maxPolls) {
+            long leftNs = deadline - System.nanoTime();
+            if (leftNs <= 0L) {
+                break;
+            }
+            long waitMs = Math.min(Math.max(1L, leftNs / 1_000_000L), 40L);
+            byte[] more = queue.poll(waitMs, TimeUnit.MILLISECONDS);
+            polls++;
+            if (more != null && more.length > 0) {
+                out.write(more, 0, more.length);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** 큐에 이미 도착해 있는 조각을 쉬지 않고 이어서 쓴다(폴링 사이 쉼으로 생기는 끊김 방지). */
+    private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, long generation) {
+        while (running.get()) {
+            if (interruptGeneration.get() != generation) {
+                // 쓰는 도중 interrupted 신호가 왔다 → 남은 조각은 버리고 다음 말을 기다린다.
+                queue.clear();
+                return true;
+            }
+            byte[] next = queue.poll();
+            if (next == null) {
+                return true;
+            }
+            if (!write(track, next)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** 한 덩어리를 트랙에 쓴다(MODE_STREAM 이라 버퍼가 차면 찰 때까지 기다린다). */
+    private boolean write(AudioTrack track, byte[] pcm) {
+        if (pcm == null || pcm.length == 0) {
+            return true;
+        }
+        try {
+            track.write(pcm, 0, pcm.length);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "write failed", e);
+            return false;
+        }
     }
 
     /** 지금 소리가 나갈 갈래. OUTPUT_COMM 또는 OUTPUT_MEDIA. */
@@ -516,6 +628,11 @@ public class AudioEngine {
         return inputPeak;
     }
 
+    /**
+     * 0.7.4 — 모델 오디오 조각을 재생 큐에 넣는다. OkHttp 수신 스레드에서 바로 불린다
+     * (LiveSessionService.onModelAudio → play). 메인 스레드를 거치지 않으므로
+     * 화면이 바빠도 소리 조각이 늦게 큐에 들어가지 않는다.
+     */
     public void play(byte[] pcm) {
         if (pcm == null || pcm.length == 0 || !running.get()) {
             return;
@@ -530,6 +647,8 @@ public class AudioEngine {
 
     /** 사용자가 말을 시작하면 Gemini 가 보내는 interrupted 신호에서 현재 재생을 비운다. */
     public void interruptPlayback() {
+        // 프리버퍼에 모으던 조각도 버리게 세대를 올린다(끊긴 말이 뒤늦게 들리지 않게).
+        interruptGeneration.incrementAndGet();
         commQueue.clear();
         mediaQueue.clear();
         flush(commTrack);
