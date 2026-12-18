@@ -32,14 +32,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 0.7.1 — 다른 앱 마이크 양보 · 대화 시작 순서 · [⏻ 앱 완전 종료] 검증.
+ * 0.7.1 — 다른 앱 마이크 양보 · 대화 시작 순서 · [🛑 앱 완전 종료] 검증.
  *
  * <p>실제 마이크·블루투스가 없는 테스트 환경이라 다음을 나눠서 확인한다.
  * <ul>
  *   <li>양보/재개 판단({@link AudioYieldGuard.Policy})과 상태 규칙(통화 모드·다른 앱 녹음)</li>
  *   <li>호출어 엔진 종료 순서(마이크 stop → 스레드 join → release)와 시간 초과 동작</li>
  *   <li>대화 시작 전 마이크 넘겨받기 순서와 재시도({@link SessionMicHandoff})</li>
- *   <li>[⏻ 앱 완전 종료]: 화면 버튼 → 서비스 → 설정·마이크·오디오 정리와 화면 닫기</li>
+ *   <li>[🛑 앱 완전 종료]: 화면 버튼 → 서비스 → 설정·마이크·오디오 정리와 화면 닫기</li>
  * </ul>
  */
 @RunWith(RobolectricTestRunner.class)
@@ -283,24 +283,25 @@ public class AudioYieldTest {
     public void wakeStandbyReleasesOurCommunicationModeBeforeListening() {
         AudioManager manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
         AudioRouter router = new AudioRouter(app);
-        // 대화를 열면 우리가 통화 모드를 잡는다.
+        // 0.7.2 — 폰으로 대화할 때(안경 없음)는 통화 모드를 잡지 않고 일반 모드로 둔다.
         router.start(false, "", null);
         assertTrue(AudioRouter.ownsAudioMode());
-        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.getMode());
+        assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
+        assertFalse("폰 경로에서는 안경으로 라우팅하지 않는다", router.isRoutedToGlasses());
 
         // 호출 대기를 켜기 전에 부르는 정리 — 우리가 잡은 것만 되돌린다.
         AudioRouter.resetOwnedAudioMode(app);
         assertFalse(AudioRouter.ownsAudioMode());
         assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
 
-        // [⏻ 앱 완전 종료] 는 한 번 더 확실히 되돌린다.
+        // [🛑 앱 완전 종료] 는 한 번 더 확실히 되돌린다.
         router.start(false, "", null);
         AudioRouter.forceReset(app);
         assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
         router.stop();
     }
 
-    // ---- 5. [⏻ 앱 완전 종료] ----
+    // ---- 5. [🛑 앱 완전 종료] ----
 
     @Test
     public void mainScreenShowsFullExitButton() {
@@ -308,7 +309,7 @@ public class AudioYieldTest {
         Button exit = activity.findViewById(R.id.exitButton);
         assertNotNull(exit);
         assertEquals(activity.getString(R.string.main_full_exit), exit.getText().toString());
-        assertEquals("⏻ 앱 완전 종료", exit.getText().toString());
+        assertEquals("🛑 앱 완전 종료", exit.getText().toString());
     }
 
     @Test
@@ -378,7 +379,7 @@ public class AudioYieldTest {
         assertNotNull(notification.actions);
         boolean hasFullExit = false;
         for (Notification.Action action : notification.actions) {
-            if ("⏻ 완전 종료".contentEquals(action.title)) {
+            if ("🛑 완전 종료".contentEquals(action.title)) {
                 hasFullExit = true;
             }
         }

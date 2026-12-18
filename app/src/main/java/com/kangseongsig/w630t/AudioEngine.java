@@ -10,6 +10,7 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.concurrent.LinkedBlockingQueue;
@@ -18,8 +19,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 마이크 입력(16kHz mono PCM16)과 스피커 출력(24kHz mono PCM16)을 담당한다.
- * 자동 이득/에코 제거를 위해 VOICE_COMMUNICATION 소스를 쓰고, 블루투스 통화(SCO) 경로가
- * 잡혀 있으면 안경 마이크/스피커로 그대로 흘러간다.
+ *
+ * 0.7.2 — 경로에 따라 마이크 소스와 출력 기기를 확실히 나눈다.
+ *  - "안경으로 대화하기"(블루투스 HFP 연결)일 때: 통화 모드(MODE_IN_COMMUNICATION)에서
+ *    VOICE_COMMUNICATION 소스(에코 제거·자동 이득)로 열고, SCO 기기로 흘러간다.
+ *  - 폰 스피커/마이크로 대화할 때(안경 없음/이어폰만 연결): 오디오 모드는 MODE_NORMAL 이고
+ *    마이크는 일반 **MIC** 소스, 출력은 폰의 내장 스피커로 고정한다. 예전처럼 통화 모드를
+ *    억지로 잡지 않아 삼성 폰에서 마이크가 무음이 되거나 연결된 이어폰으로 소리가 빠지지 않는다.
+ *  - 어떤 경로든 마이크가 처음부터 전부 0(무음)만 주면(삼성 일부 기기에서 VOICE_COMMUNICATION
+ *    점유 실패 시 0만 나옴) MIC 소스로 자동으로 다시 연다.
  *
  * 출력은 두 갈래다.
  *  - OUTPUT_COMM : 통화 경로. 안경(블루투스 SCO)이 잡혀 있으면 안경 스피커, 아니면 폰.
@@ -42,6 +50,11 @@ public class AudioEngine {
     /** 미디어 경로(폰 스피커). 상대에게 들려줄 때. */
     public static final int OUTPUT_MEDIA = 1;
 
+    /** 이 크기(±32767 기준) 이상이면 "말소리가 들어오고 있다"로 본다. */
+    public static final int VOICE_PEAK_THRESHOLD = 300;
+    /** 0(완전 무음)만 이만큼(40ms × 25 = 1초) 이어지면 MIC 소스로 다시 연다. */
+    public static final int ZERO_CHUNKS_BEFORE_FALLBACK = 25;
+
     public interface MicListener {
         void onMic(byte[] data, int length);
     }
@@ -51,8 +64,15 @@ public class AudioEngine {
     private volatile int outputRoute = OUTPUT_COMM;
     /** 통역에서 폰 스피커가 내 말을 다시 먹지 않도록 잠시 마이크를 올리지 않는다. */
     private volatile boolean uplinkMuted = false;
+    /** 이번 세션이 블루투스 통화(안경) 경로인지. false 면 폰 스피커/마이크(일반 모드). */
+    private volatile boolean communicationRoute = false;
 
-    private AudioRecord record;
+    private final Object inputLock = new Object();
+    private volatile AudioRecord record;
+    private volatile int inputSource = MediaRecorder.AudioSource.MIC;
+    private volatile int inputPeak = 0;
+    private volatile long lastVoiceAtMs = 0L;
+    private int inputBufferSize = 4096;
     private Thread recordThread;
     private MicListener micListener;
 
@@ -68,9 +88,16 @@ public class AudioEngine {
         this.context = context.getApplicationContext();
     }
 
-    public boolean start(MicListener listener) {
+    /**
+     * @param glassesRoute true 면 블루투스 통화(안경) 경로 — VOICE_COMMUNICATION 소스,
+     *                     false 면 폰 마이크 경로 — 일반 MIC 소스.
+     */
+    public boolean start(MicListener listener, boolean glassesRoute) {
         stop();
         micListener = listener;
+        communicationRoute = glassesRoute;
+        lastVoiceAtMs = 0L;
+        inputPeak = 0;
         running.set(true);
         boolean inputOk = startInput();
         boolean outputOk = startOutput();
@@ -88,79 +115,239 @@ public class AudioEngine {
         if (minBuffer <= 0) {
             minBuffer = 4096;
         }
-        int bufferSize = Math.max(minBuffer * 2, INPUT_CHUNK_BYTES * 4);
+        inputBufferSize = Math.max(minBuffer * 2, INPUT_CHUNK_BYTES * 4);
 
-        AudioRecord candidate = null;
-        try {
-            candidate = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    INPUT_RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, bufferSize);
-            if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
-                candidate.release();
-                candidate = null;
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "VOICE_COMMUNICATION source failed", e);
-            candidate = null;
-        }
+        // 폰 경로: 일반 MIC 부터. 삼성 폰에서 통화 모드가 아닌데 VOICE_COMMUNICATION 을 열면
+        // 0(무음)만 나오는 경우가 있어 일반 마이크를 우선으로 쓴다.
+        // 안경(통화) 경로: 에코 제거가 되는 VOICE_COMMUNICATION 부터, 실패하면 MIC 로.
+        int primary = communicationRoute
+                ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                : MediaRecorder.AudioSource.MIC;
+        int fallback = communicationRoute
+                ? MediaRecorder.AudioSource.MIC
+                : MediaRecorder.AudioSource.VOICE_COMMUNICATION;
 
+        int source = primary;
+        AudioRecord candidate = openRecord(primary, inputBufferSize);
         if (candidate == null) {
-            try {
-                candidate = new AudioRecord(MediaRecorder.AudioSource.MIC,
-                        INPUT_RATE, AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, bufferSize);
-                if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
-                    candidate.release();
-                    candidate = null;
-                }
-            } catch (Exception e) {
-                Log.e(TAG, "MIC source failed", e);
-                candidate = null;
-            }
+            source = fallback;
+            candidate = openRecord(fallback, inputBufferSize);
         }
-
         if (candidate == null) {
             Log.e(TAG, "AudioRecord could not be created");
             return false;
         }
-
-        record = candidate;
+        if (!communicationRoute) {
+            preferBuiltinMic(candidate);
+        }
         try {
-            record.startRecording();
+            candidate.startRecording();
         } catch (Exception e) {
             Log.e(TAG, "startRecording failed", e);
-            record.release();
-            record = null;
+            try {
+                candidate.release();
+            } catch (Exception ignored) {
+            }
             return false;
         }
-
-        recordThread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                byte[] buffer = new byte[INPUT_CHUNK_BYTES];
-                while (running.get()) {
-                    AudioRecord rec = record;
-                    if (rec == null) {
-                        break;
-                    }
-                    int read;
-                    try {
-                        read = rec.read(buffer, 0, buffer.length);
-                    } catch (Exception e) {
-                        Log.w(TAG, "read failed", e);
-                        break;
-                    }
-                    // 올리지 않는 동안에도 계속 읽어서 마이크 버퍼가 밀리지 않게 한다.
-                    if (read > 0 && micListener != null && !uplinkMuted) {
-                        byte[] chunk = new byte[read];
-                        System.arraycopy(buffer, 0, chunk, 0, read);
-                        micListener.onMic(chunk, read);
-                    }
-                }
-            }
-        }, "audio-record");
+        inputSource = source;
+        synchronized (inputLock) {
+            record = candidate;
+        }
+        Log.i(TAG, "mic input source=" + sourceName(source)
+                + " route=" + (communicationRoute ? "glasses(comm)" : "phone(normal)"));
+        recordThread = new Thread(recordLoop, "audio-record");
         recordThread.start();
         return true;
+    }
+
+    @SuppressLint("MissingPermission")
+    private AudioRecord openRecord(int source, int bufferSize) {
+        AudioRecord rec = null;
+        try {
+            rec = new AudioRecord(source, INPUT_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, bufferSize);
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                return null;
+            }
+            return rec;
+        } catch (Exception e) {
+            Log.w(TAG, "AudioRecord failed source=" + sourceName(source), e);
+            if (rec != null) {
+                try {
+                    rec.release();
+                } catch (Exception ignored) {
+                }
+            }
+            return null;
+        }
+    }
+
+    /** 폰으로 대화할 때 연결된 이어폰 마이크 대신 폰의 내장 마이크를 쓰도록 지정한다. */
+    private void preferBuiltinMic(AudioRecord rec) {
+        AudioDeviceInfo mic = findBuiltinMic();
+        if (mic == null || rec == null) {
+            return;
+        }
+        try {
+            boolean accepted = rec.setPreferredDevice(mic);
+            Log.i(TAG, "mic preferred -> built-in mic: " + accepted);
+        } catch (Exception e) {
+            Log.w(TAG, "setPreferredDevice(mic) failed", e);
+        }
+    }
+
+    private AudioDeviceInfo findBuiltinMic() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return null;
+        }
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+                if (info.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                    return info;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "findBuiltinMic failed", e);
+        }
+        return null;
+    }
+
+    /** 마이크를 계속 읽어 레벨을 재고, 업링크가 켜져 있으면 Gemini 로 보낸다. */
+    private final Runnable recordLoop = new Runnable() {
+        @Override
+        public void run() {
+            byte[] buffer = new byte[INPUT_CHUNK_BYTES];
+            int zeroChunks = 0;
+            while (running.get()) {
+                AudioRecord rec = record;
+                if (rec == null) {
+                    break;
+                }
+                int read;
+                try {
+                    read = rec.read(buffer, 0, buffer.length);
+                } catch (Exception e) {
+                    Log.w(TAG, "read failed", e);
+                    break;
+                }
+                if (read <= 0) {
+                    continue;
+                }
+                int peak = peakAmplitude(buffer, read);
+                inputPeak = peak;
+                if (peak >= VOICE_PEAK_THRESHOLD) {
+                    lastVoiceAtMs = SystemClock.elapsedRealtime();
+                    zeroChunks = 0;
+                } else if (peak == 0 && inputSource != MediaRecorder.AudioSource.MIC) {
+                    zeroChunks++;
+                    if (zeroChunks >= ZERO_CHUNKS_BEFORE_FALLBACK) {
+                        zeroChunks = 0;
+                        Log.w(TAG, "mic is all zeros on " + sourceName(inputSource)
+                                + " — reopening with MIC source");
+                        if (switchToMicSource()) {
+                            continue;
+                        }
+                    }
+                } else {
+                    zeroChunks = 0;
+                }
+                // 올리지 않는 동안에도 계속 읽어서 마이크 버퍼가 밀리지 않게 한다.
+                if (!uplinkMuted && micListener != null) {
+                    byte[] chunk = new byte[read];
+                    System.arraycopy(buffer, 0, chunk, 0, read);
+                    micListener.onMic(chunk, read);
+                }
+            }
+        }
+    };
+
+    /**
+     * 마이크가 0(무음)만 줄 때 일반 MIC 소스로 다시 연다.
+     * 레코드 스레드 안에서만 불린다(읽는 도중이 아니므로 안전).
+     */
+    @SuppressLint("MissingPermission")
+    private boolean switchToMicSource() {
+        synchronized (inputLock) {
+            if (!running.get()) {
+                return false;
+            }
+            AudioRecord old = record;
+            record = null;
+            closeQuietly(old);
+            AudioRecord fresh = openRecord(MediaRecorder.AudioSource.MIC, inputBufferSize);
+            int newSource = MediaRecorder.AudioSource.MIC;
+            if (fresh == null) {
+                // MIC 로도 못 열면 원래 소스로라도 다시 연다.
+                newSource = inputSource;
+                fresh = openRecord(newSource, inputBufferSize);
+            }
+            if (fresh == null) {
+                Log.e(TAG, "mic reopen failed");
+                return false;
+            }
+            if (!communicationRoute) {
+                preferBuiltinMic(fresh);
+            }
+            try {
+                fresh.startRecording();
+            } catch (Exception e) {
+                Log.e(TAG, "mic reopen startRecording failed", e);
+                closeQuietly(fresh);
+                return false;
+            }
+            inputSource = newSource;
+            record = fresh;
+            Log.i(TAG, "mic reopened with source=" + sourceName(newSource));
+            return true;
+        }
+    }
+
+    private void closeQuietly(AudioRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        try {
+            rec.stop();
+        } catch (Exception ignored) {
+        }
+        try {
+            rec.release();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** PCM16 little-endian 조각에서 가장 큰 진폭(0~32768). 기기 없이 계산하는 순수 함수. */
+    public static int peakAmplitude(byte[] pcm, int length) {
+        if (pcm == null) {
+            return 0;
+        }
+        int count = Math.min(length, pcm.length);
+        int peak = 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            int sample = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int abs = sample < 0 ? -sample : sample;
+            if (abs > peak) {
+                peak = abs;
+            }
+        }
+        return peak;
+    }
+
+    public static String sourceName(int source) {
+        if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+            return "VOICE_COMMUNICATION";
+        }
+        if (source == MediaRecorder.AudioSource.MIC) {
+            return "MIC";
+        }
+        return "source" + source;
     }
 
     private boolean startOutput() {
@@ -212,12 +399,14 @@ public class AudioEngine {
             Log.e(TAG, "AudioTrack failed (" + communication + ")", e);
             return null;
         }
-        if (!communication) {
-            // 미디어 경로는 블루투스가 아니라 폰의 아래쪽 스피커로 보내 달라고 지정한다.
+        // 미디어 경로는 폰의 아래쪽 스피커로 보내 달라고 지정한다.
+        // 통화 경로도 폰 경로(안경 없음)일 때는 폰 스피커로 고정해 블루투스 이어폰으로 빠지지 않게 한다.
+        if (!communication || !communicationRoute) {
             AudioDeviceInfo speaker = findBuiltinSpeaker();
             if (speaker != null) {
                 boolean accepted = track.setPreferredDevice(speaker);
-                Log.i(TAG, "media track -> built-in speaker: " + accepted);
+                Log.i(TAG, (communication ? "comm" : "media")
+                        + " track -> built-in speaker: " + accepted);
             }
         }
         try {
@@ -306,6 +495,27 @@ public class AudioEngine {
         uplinkMuted = muted;
     }
 
+    /** 지금 마이크 입력을 제미나이로 보내지 않고 있는지(화면 진단 표시용). */
+    public boolean isUplinkMuted() {
+        return uplinkMuted;
+    }
+
+    /** 최근 windowMs 안에 말소리 크기의 입력이 들어왔는지. */
+    public boolean isHeardRecently(long nowMs, long windowMs) {
+        long last = lastVoiceAtMs;
+        return last > 0L && nowMs - last <= windowMs;
+    }
+
+    /** 지금 쓰는 마이크 소스(MediaRecorder.AudioSource.*). */
+    public int inputSource() {
+        return inputSource;
+    }
+
+    /** 마지막으로 읽은 조각의 최대 진폭. */
+    public int lastPeak() {
+        return inputPeak;
+    }
+
     public void play(byte[] pcm) {
         if (pcm == null || pcm.length == 0 || !running.get()) {
             return;
@@ -341,23 +551,19 @@ public class AudioEngine {
     public void stop() {
         running.set(false);
         uplinkMuted = false;
+        inputPeak = 0;
+        lastVoiceAtMs = 0L;
 
         if (recordThread != null) {
             recordThread.interrupt();
             recordThread = null;
         }
-        AudioRecord rec = record;
-        record = null;
-        if (rec != null) {
-            try {
-                rec.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                rec.release();
-            } catch (Exception ignored) {
-            }
+        AudioRecord rec;
+        synchronized (inputLock) {
+            rec = record;
+            record = null;
         }
+        closeQuietly(rec);
 
         if (commThread != null) {
             commThread.interrupt();

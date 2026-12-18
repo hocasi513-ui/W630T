@@ -38,6 +38,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private TextView statusText;
     private View statusDot;
+    private TextView micStatusText;
     private TextView glassesText;
     private TextView photoStageText;
     private TextView transcriptText;
@@ -68,6 +69,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
         statusText = findViewById(R.id.statusText);
         statusDot = findViewById(R.id.statusDot);
+        micStatusText = findViewById(R.id.micStatusText);
         glassesText = findViewById(R.id.glassesText);
         photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
@@ -834,6 +836,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private void renderRunning(boolean isRunning, String status) {
         statusText.setText(status == null ? "" : status);
+        if (micStatusText != null && !isRunning) {
+            // 0.7.2 — 대화가 끝나면 마이크 진단 문구를 숨긴다.
+            micStatusText.setText("");
+            micStatusText.setVisibility(View.GONE);
+        }
         startButton.setText(isRunning ? R.string.main_stop : R.string.main_start);
         // 라이브/연결 중이면 에메랄드-시안, 중지 상태면 코랄-앰버 필 버튼.
         startButton.setBackgroundResource(isRunning
@@ -890,6 +897,26 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 updateWakeUi();
+            }
+        });
+    }
+
+    /** 0.7.2 — 대화 중 마이크 입력이 실제로 들어가는지 1초마다 작은 글씨로 보여 준다. */
+    @Override
+    public void onMicDiag(final String text, final int level) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (micStatusText == null) {
+                    return;
+                }
+                if (text == null || text.isEmpty()) {
+                    micStatusText.setText("");
+                    micStatusText.setVisibility(View.GONE);
+                } else {
+                    micStatusText.setText(text);
+                    micStatusText.setVisibility(View.VISIBLE);
+                }
             }
         });
     }

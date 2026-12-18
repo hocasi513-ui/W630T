@@ -36,6 +36,8 @@ public class GeminiLiveClient {
     private static final int MAX_RECONNECT = 6;
     private static final long KEEPALIVE_IDLE_MS = 45_000L;
     private static final int SILENCE_BYTES = 1280; // 40ms @ 16kHz mono PCM16
+    /** 0.7.2 — 연결(WebSocket 열기 + setupComplete)이 이 시간 안에 끝나지 않으면 실패로 알린다. */
+    static final long SETUP_TIMEOUT_MS = 10_000L;
 
     public interface Listener {
         void onLiveState(String status);
@@ -62,6 +64,14 @@ public class GeminiLiveClient {
          */
         default void onDisconnected() {
         }
+
+        /**
+         * 0.7.2 — 연결 실패로 세션을 끝낸다. reason 은 화면 상태 줄에 보여 줄 짧은 원인
+         * (예: "연결 실패 — HTTP 403", "연결 실패 — 응답 없음(10초)").
+         */
+        default void onDisconnected(String reason) {
+            onDisconnected();
+        }
     }
 
     private final String apiKey;
@@ -79,6 +89,22 @@ public class GeminiLiveClient {
     private volatile long lastSendMs = 0L;
     private volatile boolean useTools;
     private int attempt = 0;
+    /** 0.7.2 — 이전 소켓의 늦게 오는 콜백을 무시하기 위한 세대 번호. */
+    private volatile int socketGeneration = 0;
+
+    /** setupComplete 가 10초 안에 오지 않으면 무한 "연결 중…"에 멈추지 않고 실패로 알린다. */
+    private final Runnable setupTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (stopped || ready) {
+                return;
+            }
+            Log.w(TAG, "setup timeout (" + SETUP_TIMEOUT_MS + "ms)");
+            failConnect("응답 없음(10초)",
+                    "Gemini 연결 시간 초과 — 10초 안에 서버 응답이 없습니다. "
+                            + "인터넷 연결과 API 키를 확인해 주세요.");
+        }
+    };
 
     private final Runnable keepAlive = new Runnable() {
         @Override
@@ -136,7 +162,8 @@ public class GeminiLiveClient {
         }
     }
 
-    public void sendAudio(byte[] pcm16, int length) {        WebSocket ws = socket;
+    public void sendAudio(byte[] pcm16, int length) {
+        WebSocket ws = socket;
         if (!ready || ws == null || pcm16 == null || length <= 0) {
             return;
         }
@@ -214,6 +241,8 @@ public class GeminiLiveClient {
     public void close() {
         stopped = true;
         ready = false;
+        socketGeneration++;
+        main.removeCallbacks(setupTimeout);
         main.removeCallbacksAndMessages(null);
         WebSocket ws = socket;
         socket = null;
@@ -240,52 +269,152 @@ public class GeminiLiveClient {
         if (stopped) {
             return;
         }
+        final int gen = ++socketGeneration;
         listener.onLiveState("연결 중…");
+        main.removeCallbacks(setupTimeout);
+        main.postDelayed(setupTimeout, SETUP_TIMEOUT_MS);
         String url = "https://" + HOST + PATH + "?key=" + apiKey;
         Request request = new Request.Builder().url(url).build();
-        socket = http.newWebSocket(request, new WebSocketListener() {
+        WebSocket ws = http.newWebSocket(request, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket webSocket, Response response) {
+                if (gen != socketGeneration || stopped) {
+                    return;
+                }
                 Log.i(TAG, "onOpen");
-                webSocket.send(buildSetup());
+                // 0.7.2 — setup 초기화·전송 중 예외도 놓치지 않고 실패로 알린다.
+                try {
+                    if (!webSocket.send(buildSetup())) {
+                        throw new IllegalStateException("setup send queue full");
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "setup send failed", t);
+                    failConnect("초기화 오류",
+                            "Gemini 연결 초기화에 실패했습니다: "
+                                    + (t.getMessage() == null ? String.valueOf(t) : t.getMessage()));
+                }
             }
 
             @Override
             public void onMessage(WebSocket webSocket, String text) {
+                if (gen != socketGeneration) {
+                    return;
+                }
                 handleMessage(text);
             }
 
             @Override
             public void onMessage(WebSocket webSocket, ByteString bytes) {
+                if (gen != socketGeneration) {
+                    return;
+                }
                 handleMessage(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
             }
 
             @Override
             public void onClosing(WebSocket webSocket, int code, String reason) {
+                if (gen != socketGeneration) {
+                    return;
+                }
                 ready = false;
             }
 
             @Override
             public void onClosed(WebSocket webSocket, int code, String reason) {
+                if (gen != socketGeneration || stopped) {
+                    return;
+                }
                 ready = false;
                 socket = null;
-                if (!stopped) {
-                    scheduleReconnect("서버 종료 (" + code + ")");
-                }
+                scheduleReconnect("서버 종료 (" + code + ")");
             }
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                if (gen != socketGeneration || stopped) {
+                    return;
+                }
                 ready = false;
                 socket = null;
-                if (!stopped) {
-                    String detail = response != null
-                            ? ("HTTP " + response.code())
-                            : (t != null ? String.valueOf(t.getMessage()) : "알 수 없음");
-                    scheduleReconnect(detail);
+                if (response != null && isFatalHttp(response.code())) {
+                    // API 키·모델 이름처럼 다시 시도해도 결과가 같은 오류는 원인을 바로 보여 준다.
+                    String detail = httpFailureMessage(response.code());
+                    String reason = t != null && t.getMessage() != null ? t.getMessage() : "";
+                    failConnect("HTTP " + response.code(),
+                            detail + (reason.isEmpty() ? "" : " (" + reason + ")"));
+                    return;
                 }
+                String detail = response != null
+                        ? ("HTTP " + response.code())
+                        : (t != null ? String.valueOf(t.getMessage()) : "알 수 없음");
+                scheduleReconnect(detail);
             }
         });
+        socket = ws;
+    }
+
+    /** 400·401·403·404 처럼 원인이 분명해 재시도해도 소용없는 HTTP 오류. */
+    static boolean isFatalHttp(int code) {
+        return code == 400 || code == 401 || code == 403 || code == 404;
+    }
+
+    /** 연결 실패(HTTP 코드)를 사용자에게 보여 줄 문장으로. */
+    static String httpFailureMessage(int code) {
+        switch (code) {
+            case 400:
+                return "Gemini 요청 오류(HTTP 400) — 설정의 모델 이름을 확인해 주세요.";
+            case 401:
+                return "Gemini 연결 실패(HTTP 401) — API 키가 올바르지 않습니다. 설정에서 다시 확인해 주세요.";
+            case 403:
+                return "Gemini 연결 실패(HTTP 403) — API 키 권한과 사용량을 확인해 주세요.";
+            case 404:
+                return "Gemini 연결 실패(HTTP 404) — 모델 이름을 찾을 수 없습니다. 설정에서 모델을 확인해 주세요.";
+            default:
+                return "Gemini 연결 실패(HTTP " + code + ")";
+        }
+    }
+
+    /** 긴 오류 문구의 첫 줄을 상태 줄에 넣게 짧게 자른다. */
+    static String shorten(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String oneLine = text.replace('\n', ' ').replace('\r', ' ').trim();
+        if (oneLine.length() <= max) {
+            return oneLine;
+        }
+        return oneLine.substring(0, Math.max(0, max - 1)) + "…";
+    }
+
+    /**
+     * 0.7.2 — 연결 실패를 확정짓는다: 더 이상 재연결하지 않고 소켓을 닫은 뒤
+     * 상태·오류·세션 정리(마이크 해제)를 부른 쪽에 알린다.
+     */
+    private void failConnect(String shortReason, String detail) {
+        if (stopped) {
+            return;
+        }
+        stopped = true;
+        ready = false;
+        socketGeneration++;
+        main.removeCallbacks(setupTimeout);
+        main.removeCallbacksAndMessages(null);
+        WebSocket ws = socket;
+        socket = null;
+        if (ws != null) {
+            try {
+                ws.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            http.dispatcher().executorService().shutdown();
+        } catch (Exception ignored) {
+        }
+        String statusText = "연결 실패 — " + shortReason;
+        listener.onLiveState(statusText);
+        listener.onError(detail);
+        listener.onDisconnected(statusText);
     }
 
     private String buildSetup() {
@@ -534,6 +663,8 @@ public class GeminiLiveClient {
                     Log.w(TAG, "setup with tools failed, retrying without tools: " + text);
                     WebSocket ws = socket;
                     socket = null;
+                    socketGeneration++;   // 이전 소켓의 onClosed 가 따로 재연결하지 않게
+                    main.removeCallbacks(setupTimeout);
                     if (ws != null) {
                         try {
                             ws.close(1000, "retryWithoutTools");
@@ -549,6 +680,11 @@ public class GeminiLiveClient {
                     }, 500L);
                     return;
                 }
+                if (!ready) {
+                    // 0.7.2 — 연결(setup) 단계에서 서버가 거부했다. 원인을 보여 주고 세션을 정리한다.
+                    failConnect(shorten(text, 40), "Gemini 오류: " + text);
+                    return;
+                }
                 listener.onError("Gemini 오류: " + text);
                 return;
             }
@@ -557,6 +693,7 @@ public class GeminiLiveClient {
                 ready = true;
                 attempt = 0;
                 lastSendMs = System.currentTimeMillis();
+                main.removeCallbacks(setupTimeout);
                 listener.onReady();
                 listener.onLiveState("대화 중");
             }
@@ -667,13 +804,12 @@ public class GeminiLiveClient {
         if (stopped) {
             return;
         }
+        main.removeCallbacks(setupTimeout);
         attempt++;
         if (attempt > MAX_RECONNECT) {
-            listener.onLiveState("연결 끊김 — 자동 재연결 실패");
-            listener.onError("Gemini 연결이 끊겼고 자동 재연결에 실패했습니다. " +
-                    "인터넷 연결과 API 키를 확인해 주세요. (" + reason + ")");
-            // 0.7.1 — 마이크를 쥔 채로 멈춰 있지 않게 세션 정리를 부른다.
-            listener.onDisconnected();
+            failConnect("연결 끊김 — 자동 재연결 실패",
+                    "Gemini 연결이 끊겼고 자동 재연결에 실패했습니다. "
+                            + "인터넷 연결과 API 키를 확인해 주세요. (" + reason + ")");
             return;
         }
         final int current = attempt;

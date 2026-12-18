@@ -18,6 +18,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 
@@ -103,6 +104,13 @@ public class LiveSessionService extends Service {
         /** "헤이 제니" 호출 대기 상태가 바뀌었을 때(켜짐/꺼짐과 안내 문구). */
         default void onWakeState(boolean listening, String status) {
         }
+
+        /**
+         * 0.7.2 — 대화 중 실시간 마이크 진단 문구(1초마다). 예: "대화 중 · 마이크 소리 들어오는 중".
+         * @param level 마지막 입력 최대 진폭(0~32768)
+         */
+        default void onMicDiag(String text, int level) {
+        }
     }
 
     private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -130,6 +138,8 @@ public class LiveSessionService extends Service {
     private static final long WAKE_STOP_TIMEOUT_MS = 1500L;
     /** 대화 중 다른 앱이 마이크를 계속 쓰면 이만큼 기다렸다가 대화를 멈춘다. */
     private static final long CONTENTION_STOP_MS = 3000L;
+    /** 0.7.2 — 화면 마이크 진단 문구를 갱신하는 간격. */
+    private static final long MIC_DIAG_INTERVAL_MS = 1000L;
     /**
      * [⏻ 앱 완전 종료] 에서 프로세스까지 끝낼지. 테스트에서 false 로 둔다
      * (테스트 JVM 을 죽이지 않게).
@@ -156,6 +166,33 @@ public class LiveSessionService extends Service {
     /** 모드를 바꿔 새 세션을 열었을 때, 연결되면 한 번 보낼 안내 문장. */
     private volatile String pendingModeNotice = null;
 
+    // ---- 0.7.2: 대화 중 마이크 진단 ----
+    /** Gemini 세션이 "대화 중"(setupComplete) 상태인지. */
+    private volatile boolean sessionReady = false;
+    /** 대화 마이크를 연 시각(진단 유예 시간 계산용). */
+    private volatile long sessionStartedAtMs = 0L;
+    /** 이번 대화에서 목소리 크기 입력이 한 번이라도 들어왔는지. */
+    private volatile boolean sessionHeardVoice = false;
+    /** 마지막 양보 사유(화면 문구용). */
+    private volatile int lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
+    /** 연결 실패로 세션을 끝낼 때 상태 줄에 남길 문구. */
+    private volatile String pendingStopStatus = null;
+
+    /** 1초마다 마이크 입력 상태를 화면에 보여 주고, 양보 잠금도 함께 다시 점검한다. */
+    private final Runnable micDiagTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) {
+                return;
+            }
+            // 0.7.2 — 업링크가 잠겨 있으면 실제로 다른 앱이 쓰는지 다시 보고 푼다
+            // (0.7.1에서 초점을 잃으면 마이크가 영구 음소거되던 문제의 안전장치).
+            refreshUplinkMute();
+            emitMicDiag();
+            main.postDelayed(this, MIC_DIAG_INTERVAL_MS);
+        }
+    };
+
     /** 폰 스피커로 나가던 소리가 다 끝난 뒤에 마이크를 다시 연다. */
     private final Runnable releaseUplink = new Runnable() {
         @Override
@@ -163,10 +200,8 @@ public class LiveSessionService extends Service {
             if (modelSpeaking) {
                 return;
             }
-            AudioEngine engine = audio;
-            if (engine != null) {
-                engine.setUplinkMuted(false);
-            }
+            // 0.7.2 — 통역 재생이 끝났어도 다른 앱 통화/녹음 중이면 그대로 잠가 둔다.
+            refreshUplinkMute();
         }
     };
 
@@ -639,9 +674,32 @@ public class LiveSessionService extends Service {
         running = true;
         sessionText.setLength(0);
         resetInterpreterState();
+        // 0.7.2 — 진단·오류 상태 초기화
+        sessionReady = false;
+        sessionHeardVoice = false;
+        sessionStartedAtMs = SystemClock.elapsedRealtime();
+        lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
+        pendingStopStatus = null;
         interpreterMode = Prefs.preset(this) == 1;
         forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
         status(getString(R.string.status_connecting), true);
+
+        // 0.7.2 — 경로 결정(오디오 모드·기기)을 **먼저** 끝낸다.
+        // 예전에는 마이크를 먼저 연 뒤 라우터를 켰는데, 그러면 통화 모드가 아닌데도
+        // VOICE_COMMUNICATION 마이크를 열게 되어 삼성 폰에서 무음이 됐다.
+        // 이제 안경이 없거나(또는 이어폰·시계뿐이면) 폰 경로(MODE_NORMAL + MIC)로 열린다.
+        final AudioRouter activeRouter = new AudioRouter(this);
+        router = activeRouter;
+        activeRouter.start(routeGlasses, Prefs.glassesAddress(this), new AudioRouter.Callback() {
+            @Override
+            public void onRouted(String description) {
+                dispatchRoute(description);
+            }
+        });
+        final boolean glassesRoute = activeRouter.isRoutedToGlasses();
+        if (interpreterMode && forceSpeaker) {
+            activeRouter.setForceSpeaker(true);
+        }
 
         // 0.7.1 — 마이크를 넘겨받는 순서를 하나로 모은다.
         // 호출어 엔진 정지(마이크 해제까지 기다림) → 대화 마이크 열기 → 실패하면 잠깐 뒤 재시도.
@@ -657,17 +715,18 @@ public class LiveSessionService extends Service {
                 new SessionMicHandoff.MicStarter() {
                     @Override
                     public boolean start() {
-                        return engine.start(micListener);
+                        return engine.start(micListener, glassesRoute);
                     }
                 },
                 SessionMicHandoff.DEFAULT_ATTEMPTS,
                 SessionMicHandoff.DEFAULT_RETRY_MS);
         Log.i(TAG, "mic handoff: started=" + mic.started + ", wakeStopped=" + mic.wakeStopped
-                + ", attempts=" + mic.attempts);
+                + ", attempts=" + mic.attempts + ", route=" + (glassesRoute ? "glasses" : "phone"));
 
         if (!mic.started) {
             // 마이크를 열지 못했다. 상태를 분명히 알리고, 호출 대기로 돌아간다.
             notifyError(getString(R.string.session_no_mic));
+            pendingStopStatus = getString(R.string.session_no_mic_short);
             stopSession();
             return;
         }
@@ -676,8 +735,8 @@ public class LiveSessionService extends Service {
         if (guard != null) {
             guard.setSessionActive(true);
         }
-
-        router = new AudioRouter(this);
+        // 시작 직후에는 절대 음소거 상태로 남지 않는다.
+        engine.setUplinkMuted(false);
 
         String prompt = buildPrompt(Prefs.preset(this));
 
@@ -689,17 +748,9 @@ public class LiveSessionService extends Service {
                 Prefs.voiceCommands(this),
                 liveListener);
 
-        router.start(routeGlasses, Prefs.glassesAddress(this), new AudioRouter.Callback() {
-            @Override
-            public void onRouted(String description) {
-                dispatchRoute(description);
-            }
-        });
-        if (interpreterMode && forceSpeaker) {
-            router.setForceSpeaker(true);
-        }
-
         applyOutputRoute();
+        main.removeCallbacks(micDiagTick);
+        main.postDelayed(micDiagTick, 400L);
         client.connect();
     }
 
@@ -807,6 +858,7 @@ public class LiveSessionService extends Service {
         }
 
         pendingModeNotice = noticeForPreset(preset);
+        sessionReady = false;
         GeminiLiveClient fresh = new GeminiLiveClient(
                 Prefs.apiKey(this),
                 Prefs.model(this),
@@ -1067,8 +1119,85 @@ public class LiveSessionService extends Service {
                     ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM);
         }
         boolean speakerOut = forceSpeaker || routeForCounterpart;
-        engine.setUplinkMuted(speakerOut && modelSpeaking);
+        // 0.7.2 — 통역 재생 중이거나, 실제로 다른 앱이 마이크를 쓰고 있을 때만 잠시 멈춘다.
+        refreshUplinkMute();
         dispatchInterpreterRoute(speakerOut, routeDescription());
+    }
+
+    /**
+     * 0.7.2 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
+     * <ol>
+     *   <li>통역에서 폰 스피커로 번역을 내보내는 중(에코 방지)</li>
+     *   <li>{@link AudioYieldGuard#isBusyNow()} 가 참일 때 — 실제 전화(벨·통화) 중이거나
+     *       **다른 앱이 지금 마이크를 녹음**하고 있을 때만</li>
+     * </ol>
+     * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
+     * 1초마다 진단 타이머가 이 함수를 다시 불러, 상대가 끝났으면 자동으로 풀어 준다.
+     */
+    private void refreshUplinkMute() {
+        AudioEngine engine = audio;
+        if (engine == null) {
+            return;
+        }
+        boolean speakerOut = forceSpeaker || routeForCounterpart;
+        boolean interpreterPlayback = interpreterMode && modelSpeaking && speakerOut;
+        AudioYieldGuard guard = yieldGuard;
+        boolean guardBusy = running && guard != null && guard.isBusyNow();
+        engine.setUplinkMuted(MicDiagnostics.uplinkMuted(interpreterPlayback, guardBusy));
+    }
+
+    private void emitMicDiag() {
+        AudioEngine engine = audio;
+        if (engine == null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean heard = engine.isHeardRecently(now, MicDiagnostics.HEARD_WINDOW_MS);
+        if (heard) {
+            sessionHeardVoice = true;
+        }
+        boolean muted = engine.isUplinkMuted();
+        int state = MicDiagnostics.evaluate(muted, sessionReady, heard,
+                now - sessionStartedAtMs, sessionHeardVoice);
+        String text;
+        switch (state) {
+            case MicDiagnostics.STATE_MUTED:
+                text = getString(R.string.mic_diag_muted, micMuteReason());
+                break;
+            case MicDiagnostics.STATE_LIVE:
+                text = getString(R.string.mic_diag_live);
+                break;
+            case MicDiagnostics.STATE_SILENT:
+                text = getString(R.string.mic_diag_silent);
+                break;
+            default:
+                text = getString(sessionReady
+                        ? R.string.mic_diag_starting : R.string.mic_diag_connecting);
+                break;
+        }
+        dispatchMicDiag(text, engine.lastPeak());
+    }
+
+    private String micMuteReason() {
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null && guard.isBusyNow()) {
+            return reasonText(lastYieldReason);
+        }
+        return getString(R.string.mic_diag_muted_playback);
+    }
+
+    private void dispatchMicDiag(final String text, final int level) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onMicDiag(text, level);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
     }
 
     private String routeDescription() {
@@ -1436,6 +1565,8 @@ public class LiveSessionService extends Service {
 
     private void stopSession() {
         running = false;
+        sessionReady = false;
+        main.removeCallbacks(micDiagTick);
         AudioYieldGuard guard = yieldGuard;
         if (guard != null) {
             guard.setSessionActive(false);
@@ -1470,7 +1601,10 @@ public class LiveSessionService extends Service {
         }
         interpreterMode = false;
         resetInterpreterState();
-        status("대기 중", false);
+        // 0.7.2 — 연결 실패 등으로 멈추면 그 원인을 상태 줄에 남긴다(대기 중으로 덮지 않는다).
+        String finalStatus = pendingStopStatus;
+        pendingStopStatus = null;
+        status(finalStatus != null ? finalStatus : "대기 중", false);
         saveNote();
         // 0.6.0 — 호출 대기가 켜져 있으면 서비스를 살려 두고 조용히 새 호출어를 다시 듣는다.
         if (!skipWakeRearm && Prefs.wakeWord(this)) {
@@ -1511,13 +1645,14 @@ public class LiveSessionService extends Service {
     private final AudioYieldGuard.Listener yieldListener = new AudioYieldGuard.Listener() {
         @Override
         public void onYield(int reason) {
+            lastYieldReason = reason;
             if (running) {
-                // 대화 중: 마이크 업링크를 잠시 멈춰 다른 앱 녹음과 부딪치지 않게 한다.
+                // 대화 중: 실제로 다른 앱이 마이크를 쓰거나 전화 중일 때만 업링크를 잠시 멈춘다.
+                refreshUplinkMute();
                 AudioEngine engine = audio;
-                if (engine != null) {
-                    engine.setUplinkMuted(true);
+                if (engine != null && engine.isUplinkMuted()) {
+                    status(getString(R.string.yield_session_status, reasonText(reason)), true);
                 }
-                status(getString(R.string.yield_session_status, reasonText(reason)), true);
                 main.removeCallbacks(stopForContention);
                 main.postDelayed(stopForContention, CONTENTION_STOP_MS);
                 return;
@@ -1539,10 +1674,8 @@ public class LiveSessionService extends Service {
         public void onFree() {
             if (running) {
                 main.removeCallbacks(stopForContention);
-                AudioEngine engine = audio;
-                if (engine != null) {
-                    engine.setUplinkMuted(false);
-                }
+                // 0.7.2 — 상대가 끝났으니 실제 상태를 다시 보고 잠금을 풀어 준다.
+                refreshUplinkMute();
                 status(getString(R.string.live_back_status), true);
                 return;
             }
@@ -1559,21 +1692,27 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onFocusLost(int reason) {
-            AudioEngine engine = audio;
-            if (engine != null) {
-                engine.setUplinkMuted(true);
+            // 0.7.2 — 0.7.1 에서는 초점을 잃으면 무조건 uplinkMuted=true 로 잠갔고 초점이
+            // 다시 오지 않으면 영구 음소거됐다(대화 중인데 반응 없음). 이제 초점 상실은
+            // "진짜 통화·다른 앱 녹음 중"({@link AudioYieldGuard#isBusyNow})일 때만 반영하고,
+            // 1초 진단 타이머가 주기적으로 다시 확인해 상대가 끝나면 자동으로 푼다.
+            lastYieldReason = reason;
+            if (!running) {
+                return;
             }
-            if (running) {
+            refreshUplinkMute();
+            AudioEngine engine = audio;
+            if (engine != null && engine.isUplinkMuted()) {
                 status(getString(R.string.yield_session_status, reasonText(reason)), true);
             }
         }
 
         @Override
         public void onFocusGained() {
-            AudioEngine engine = audio;
-            if (engine != null && !(interpreterMode && modelSpeaking)) {
-                engine.setUplinkMuted(false);
+            if (!running) {
+                return;
             }
+            refreshUplinkMute();
         }
     };
 
@@ -1664,6 +1803,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onReady() {
+            sessionReady = true;
             status("대화 중", true);
             final String notice = pendingModeNotice;
             if (notice != null) {
@@ -1773,13 +1913,20 @@ public class LiveSessionService extends Service {
          */
         @Override
         public void onDisconnected() {
+            onDisconnected(getString(R.string.status_disconnected));
+        }
+
+        /** 0.7.2 — 연결 실패 원인(짧은 문구)을 상태 줄에 남기고 세션·마이크를 정리한다. */
+        @Override
+        public void onDisconnected(final String reason) {
             main.post(new Runnable() {
                 @Override
                 public void run() {
                     if (!running) {
                         return;
                     }
-                    status(getString(R.string.status_disconnected), true);
+                    pendingStopStatus = reason == null || reason.isEmpty()
+                            ? getString(R.string.status_disconnected) : reason;
                     stopSession();
                 }
             });
@@ -1789,7 +1936,9 @@ public class LiveSessionService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        sessionReady = false;
         wakeYielded = false;
+        main.removeCallbacks(micDiagTick);
         main.removeCallbacks(forceEnd);
         main.removeCallbacks(stopForContention);
         // killProcess 는 지우지 않는다 — 완전 종료 뒤 서비스가 내려가도

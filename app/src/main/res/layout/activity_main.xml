@@ -101,6 +101,18 @@
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
+            <!-- 0.7.2 — 대화 중 실시간 마이크 진단(소리 들어오는 중 / 소리 없음 / 잠시 멈춤) -->
+            <TextView
+                android:id="@+id/micStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/accent"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/glassesText"
                 android:layout_width="match_parent"
@@ -322,16 +334,6 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- ===== 0.7.1 [⏻ 앱 완전 종료]: 대화·호출어·카메라를 모두 끄고 앱을 닫는다 ===== -->
-    <androidx.appcompat.widget.AppCompatButton
-        android:id="@+id/exitButton"
-        style="@style/W630T.Button.Danger"
-        android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:layout_marginTop="12dp"
-        android:text="@string/main_full_exit"
-        android:textSize="14sp" />
-
     <!-- ===== 하단 실시간 대화/상태 로그 카드 ===== -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -383,5 +385,15 @@
                 android:textSize="15sp" />
         </ScrollView>
     </LinearLayout>
+
+    <!-- ===== 0.7.2 — [🛑 앱 완전 종료]는 화면 맨 아래로 내려 대화 카드를 크게 보이게 한다 ===== -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/exitButton"
+        style="@style/W630T.Button.Danger"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="10dp"
+        android:text="@string/main_full_exit"
+        android:textSize="14sp" />
 
 </LinearLayout>

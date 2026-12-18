@@ -3,7 +3,6 @@ package com.kangseongsig.w630t;
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
@@ -20,7 +19,11 @@ import java.util.Set;
  * 안드로이드의 블루투스 통화(HFP) 경로로 오디오를 안경에 보낸다.
  * 대상 안경은 블루투스 클래식으로 페어링되어 있어야 하고(GlassesBle.startClassicPairing),
  * 이 클래스는 그 연결에 마이크와 스피커를 묶는다.
- * 안경이 없으면 폰 스피커/마이크로 대화한다.
+ *
+ * 0.7.2 — 안경이 없거나 안경이 아닌 블루투스 기기(이어폰 Galaxy Buds·스마트워치 등)만
+ * 연결되어 있으면 절대 그 기기로 오디오를 넘기지 않고 **폰 스피커/마이크(일반 모드)** 로 대화한다.
+ * 폰 경로에서는 MODE_IN_COMMUNICATION·SCO 를 잡지 않는다(삼성 폰에서 마이크가 무음이 되거나
+ * 이어폰으로 소리가 빼앗기던 원인 제거).
  */
 public class AudioRouter {
 
@@ -32,20 +35,18 @@ public class AudioRouter {
 
     private final Context context;
     private final AudioManager audioManager;
-    private BluetoothAdapter adapter;
-    private BluetoothHeadset headset;
     private Callback callback;
     private boolean routedToGlasses = false;
     private boolean forceSpeaker = false;
 
     /**
-     * 0.7.1 — 이 앱이 통화 모드(MODE_IN_COMMUNICATION)/SCO 를 잡아 두었는지.
+     * 0.7.1 — 이 앱이 오디오 모드(MODE_IN_COMMUNICATION 등)/SCO 를 잡아 두었는지.
      * 호출어 대기나 완전 종료 때 "우리가 남긴 것만" 되돌리기 위해 둔다
      * (다른 앱의 통화 중에 오디오 모드를 건드려 통화를 끊지 않게).
      */
     private static volatile boolean audioModeOwned = false;
 
-    /** 우리 앱이 지금 오디오 모드를 잡고 있는지(테스트·로그용). */
+    /** 우리 앱이 지금 오디오 상태를 잡고 있는지(테스트·로그용). */
     public static boolean ownsAudioMode() {
         return audioModeOwned;
     }
@@ -79,7 +80,7 @@ public class AudioRouter {
         applyReset(manager);
     }
 
-    /** [⏻ 앱 완전 종료] — 전화 중이어도 이 앱이 잡은 오디오 상태를 모두 원래대로 돌린다. */
+    /** [🛑 앱 완전 종료] — 전화 중이어도 이 앱이 잡은 오디오 상태를 모두 원래대로 돌린다. */
     public static void forceReset(Context context) {
         AudioManager manager = audioManagerOf(context);
         if (manager == null) {
@@ -127,115 +128,131 @@ public class AudioRouter {
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
     }
 
+    /**
+     * 경로를 정하고 바로 오디오 모드·기기에 적용한다(0.7.2 — 동기 처리).
+     * 대화 마이크({@link AudioEngine})를 열기 **전에** 불러야 마이크 소스와 오디오 모드가
+     * 서로 어긋나지 않는다(예전에는 통화 모드가 아닌데 VOICE_COMMUNICATION 마이크를 열어
+     * 삼성 폰에서 무음이 됐다).
+     */
     public void start(boolean preferGlasses, String preferredAddress, Callback callback) {
         this.callback = callback;
+        this.forceSpeaker = false;
+        this.routedToGlasses = false;
         if (!preferGlasses) {
             routeToPhone("폰 스피커/마이크로 대화합니다");
             return;
         }
         BluetoothManager manager =
                 (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
-        adapter = manager != null ? manager.getAdapter() : null;
+        BluetoothAdapter adapter = manager != null ? manager.getAdapter() : null;
         if (adapter == null || !adapter.isEnabled()) {
-            routeToPhone("블루투스가 꺼져 있어 폰 스피커로 대화합니다");
+            routeToPhone("블루투스가 꺼져 있어 폰 스피커/마이크로 대화합니다");
             return;
         }
-        try {
-            boolean ok = adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET);
-            if (!ok) {
-                routeToPhone("블루투스 통화 연결을 열지 못해 폰 스피커로 대화합니다");
-            }
-        } catch (SecurityException e) {
-            Log.w(TAG, "getProfileProxy denied", e);
-            routeToPhone("블루투스 권한이 없어 폰 스피커로 대화합니다");
+        BluetoothDevice device = pickGlassesDevice(manager, preferredAddress);
+        if (device == null) {
+            // 연결된 통화 기기가 없거나, 이어폰(Buds)·스마트워치뿐이면 폰으로 대화한다.
+            routeToPhone("연결된 안경이 없어 폰 스피커/마이크로 대화합니다");
+            return;
         }
+        routeToGlasses(device);
     }
 
-    private final BluetoothProfile.ServiceListener profileListener =
-            new BluetoothProfile.ServiceListener() {
-                @Override
-                public void onServiceConnected(int profile, BluetoothProfile proxy) {
-                    if (profile != BluetoothProfile.HEADSET) {
-                        return;
-                    }
-                    headset = (BluetoothHeadset) proxy;
-                    BluetoothDevice device = pickDevice();
-                    if (device == null) {
-                        routeToPhone("연결된 블루투스 통화 기기가 없어 폰 스피커로 대화합니다");
-                    } else {
-                        routeToGlasses(device);
-                    }
-                }
-
-                @Override
-                public void onServiceDisconnected(int profile) {
-                    headset = null;
-                }
-            };
-
-    private BluetoothDevice pickDevice() {
-        if (headset == null) {
+    /**
+     * 실제로 연결된 HFP(통화) 기기 중 **안경만** 고른다.
+     * 예전에는 연결된 기기가 하나뿐이면 이름을 보지 않고 그 기기를 골라
+     * Galaxy Buds3 Pro 같은 이어폰이 "안경"으로 잡혔다.
+     */
+    @SuppressLint("MissingPermission")
+    private BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress) {
+        if (manager == null) {
             return null;
         }
         List<BluetoothDevice> devices;
         try {
-            devices = headset.getConnectedDevices();
+            devices = manager.getConnectedDevices(BluetoothProfile.HEADSET);
         } catch (SecurityException e) {
             Log.w(TAG, "getConnectedDevices denied", e);
+            return null;
+        } catch (Exception e) {
+            Log.w(TAG, "getConnectedDevices failed", e);
             return null;
         }
         if (devices == null || devices.isEmpty()) {
             return null;
         }
-        String preferred = Prefs.glassesAddress(context);
+        String preferred = preferredAddress == null ? "" : preferredAddress.trim();
+        // 저장된 안경 주소를 먼저, 그 다음 HeyCyan 계열 안경 이름을 찾는다.
         for (BluetoothDevice device : devices) {
-            if (!preferred.isEmpty() && preferred.equalsIgnoreCase(safeAddress(device))) {
+            String address = safeAddress(device);
+            if (!preferred.isEmpty() && preferred.equalsIgnoreCase(address)) {
                 return device;
             }
         }
         for (BluetoothDevice device : devices) {
-            if (GlassesBle.looksLikeGlasses(safeName(device))) {
+            if (isGlassesDevice(safeName(device), safeAddress(device), preferred)) {
                 return device;
             }
         }
-        return devices.size() == 1 ? devices.get(0) : null;
+        return null;
+    }
+
+    /**
+     * 연결된 블루투스 통화 기기가 "안경"인지 판단한다.
+     * HeyCyan 계열 안경 이름이거나, 우리 앱에서 안경으로 등록해 저장한 주소일 때만 참이다.
+     * 이어폰·스마트워치·헤드셋은 연결된 기기가 하나뿐이어도 거짓이다(오디오를 뺏지 않게).
+     */
+    static boolean isGlassesDevice(String name, String address, String preferredAddress) {
+        if (name != null && GlassesBle.looksLikeGlasses(name)) {
+            return true;
+        }
+        if (preferredAddress == null || preferredAddress.trim().isEmpty()) {
+            return false;
+        }
+        return address != null && preferredAddress.trim().equalsIgnoreCase(address.trim());
     }
 
     @SuppressLint("MissingPermission")
     private void routeToGlasses(BluetoothDevice device) {
         String name = safeName(device);
+        String label = (name == null || name.isEmpty()) ? "블루투스 기기" : name;
         try {
-            routedToGlasses = true;
-            if (forceSpeaker) {
-                // 통역 화면에서 폰 스피커를 강제한 상태다. 연결은 그대로 두고 소리만 폰으로 낸다.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo sco = findScoDevice();
+                if (sco == null) {
+                    // HFP 연결은 보이지만 실제 통화(SCO) 출력 기기가 없으면 폰으로 간다.
+                    routeToPhone("안경 통화 연결(SCO)을 찾지 못해 폰 스피커/마이크로 대화합니다");
+                    return;
+                }
                 audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
                 markAudioModeOwned();
-                routeCommunicationToSpeaker();
-                return;
-            }
-            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            markAudioModeOwned();
-            audioManager.setSpeakerphoneOn(false);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                AudioDeviceInfo scoDevice = findScoDevice();
-                if (scoDevice != null) {
-                    audioManager.setCommunicationDevice(scoDevice);
-                } else {
-                    audioManager.startBluetoothSco();
-                    audioManager.setBluetoothScoOn(true);
+                audioManager.setSpeakerphoneOn(false);
+                boolean accepted = audioManager.setCommunicationDevice(sco);
+                if (!accepted) {
+                    routeToPhone("안경 통화 연결에 실패해 폰 스피커/마이크로 대화합니다");
+                    return;
                 }
+                routedToGlasses = true;
+                if (forceSpeaker) {
+                    routeCommunicationToSpeaker();
+                    return;
+                }
+                notify("안경으로 대화합니다: " + label);
             } else {
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                markAudioModeOwned();
+                audioManager.setSpeakerphoneOn(false);
                 audioManager.startBluetoothSco();
                 audioManager.setBluetoothScoOn(true);
+                routedToGlasses = true;
+                notify("안경으로 대화합니다: " + label);
             }
-            routedToGlasses = true;
-            notify("안경으로 대화합니다: " + (name == null || name.isEmpty() ? "블루투스 기기" : name));
         } catch (SecurityException e) {
             Log.w(TAG, "route failed", e);
-            routeToPhone("블루투스 권한이 없어 폰 스피커로 대화합니다");
+            routeToPhone("블루투스 권한이 없어 폰 스피커/마이크로 대화합니다");
         } catch (Exception e) {
             Log.w(TAG, "route failed", e);
-            routeToPhone("안경 오디오 연결에 실패해 폰 스피커로 대화합니다");
+            routeToPhone("안경 오디오 연결에 실패해 폰 스피커/마이크로 대화합니다");
         }
     }
 
@@ -256,18 +273,26 @@ public class AudioRouter {
         return null;
     }
 
+    /**
+     * 폰 마이크·스피커로 대화한다(0.7.2).
+     * 통화 모드(MODE_IN_COMMUNICATION)도 SCO 도 잡지 않고 **MODE_NORMAL** 로 둔다.
+     * 블루투스 이어폰(Buds 등)이 연결돼 있어도 통화 경로로 넘어가지 않아 폰 마이크/스피커를 그대로 쓴다.
+     */
     private void routeToPhone(String description) {
         routedToGlasses = false;
         try {
-            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            markAudioModeOwned();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice();
-            } else {
-                audioManager.stopBluetoothSco();
-                audioManager.setBluetoothScoOn(false);
+            int mode = audioManager.getMode();
+            if (mode != AudioManager.MODE_IN_CALL && mode != AudioManager.MODE_RINGTONE) {
+                audioManager.setMode(AudioManager.MODE_NORMAL);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    audioManager.clearCommunicationDevice();
+                } else {
+                    audioManager.stopBluetoothSco();
+                    audioManager.setBluetoothScoOn(false);
+                }
+                audioManager.setSpeakerphoneOn(false);
+                markAudioModeOwned();
             }
-            audioManager.setSpeakerphoneOn(true);
         } catch (Exception e) {
             Log.w(TAG, "routeToPhone failed", e);
         }
@@ -285,14 +310,16 @@ public class AudioRouter {
     /**
      * 통역에서 "폰 스피커로 강제"를 켜면 통화 출력 기기를 폰의 스피커로 바꾼다.
      * 안경(HFP) 연결 자체는 그대로 두고 통화 출력 기기만 바꾸므로, 끄면 다시 안경으로 돌아온다.
-     * 기기에 따라 SCO 를 끊었다 잇는 동안 마이크가 0.5초쯤 끊길 수 있어서
-     * 기본 통역 경로로는 쓰지 않고, 폰 스피커 소리가 작게 들릴 때 쓰는 수동 스위치다.
+     * 폰 경로로 대화 중이면 이미 폰 스피커로 나가므로 아무것도 바꾸지 않는다(0.7.2).
      */
     public void setForceSpeaker(boolean on) {
         if (forceSpeaker == on) {
             return;
         }
         forceSpeaker = on;
+        if (!routedToGlasses) {
+            return;
+        }
         if (on) {
             routeCommunicationToSpeaker();
         } else {
@@ -305,6 +332,9 @@ public class AudioRouter {
     }
 
     private void routeCommunicationToSpeaker() {
+        if (!routedToGlasses) {
+            return;
+        }
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             markAudioModeOwned();
@@ -383,13 +413,6 @@ public class AudioRouter {
         } catch (Exception e) {
             Log.w(TAG, "audio reset failed", e);
         }
-        if (adapter != null && headset != null) {
-            try {
-                adapter.closeProfileProxy(BluetoothProfile.HEADSET, headset);
-            } catch (Exception ignored) {
-            }
-        }
-        headset = null;
         routedToGlasses = false;
     }
 
