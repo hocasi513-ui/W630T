@@ -48,6 +48,36 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <!-- ===== 상대방 언어 선택 (0.7.6) ===== -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="6dp"
+        android:paddingEnd="2dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/interp_lang_label"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <Spinner
+            android:id="@+id/interpLangSpinner"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:backgroundTint="@null"
+            android:padding="0dp"
+            android:popupBackground="@drawable/bg_popup"
+            android:spinnerMode="dropdown" />
+    </LinearLayout>
+
     <!-- ===== 큰 자막 패널 ===== -->
     <LinearLayout
         android:id="@+id/bigPanel"

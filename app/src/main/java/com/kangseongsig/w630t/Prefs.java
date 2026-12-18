@@ -186,6 +186,17 @@ public final class Prefs {
         get(context).edit().putBoolean("interp_force_speaker", value).apply();
     }
 
+    /**
+     * 0.7.6 — 통역 상대방 언어 선택(auto·en·ja·zh·es·vi). 기본은 자동 감지(auto).
+     */
+    public static String interpLanguage(Context context) {
+        return InterpLanguage.normalize(get(context).getString("interp_language", InterpLanguage.AUTO));
+    }
+
+    public static void setInterpLanguage(Context context, String code) {
+        get(context).edit().putString("interp_language", InterpLanguage.normalize(code)).apply();
+    }
+
     /** 통역 화면에서 글자를 상대에게 보여 주려고 180도 뒤집어 두었는지. */
     public static boolean interpFlip(Context context) {
         return get(context).getBoolean("interp_flip", false);

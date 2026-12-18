@@ -821,7 +821,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         String name = Prefs.glassesName(this);
         boolean route = Prefs.routeGlasses(this);
         if (!route) {
-            glassesText.setText("폰 스피커/마이크로 대화");
+            // 0.7.6 — 블루투스 이어폰이 연결돼 있으면 일반 대화 소리가 그 이어폰으로 나간다.
+            String bt = AudioRouter.bluetoothOutputLabel(this);
+            if (bt == null) {
+                glassesText.setText("폰 스피커/마이크로 대화");
+            } else if ("블루투스 이어폰".equals(bt)) {
+                glassesText.setText(R.string.main_route_earphones);
+            } else {
+                glassesText.setText(getString(R.string.main_route_earphones_named, bt));
+            }
             return;
         }
         String bonded = AudioRouter.bondedGlassesSummary(this);

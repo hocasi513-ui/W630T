@@ -50,6 +50,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * 0.7.5 — 폰 스피커 경로(MODE_NORMAL + MIC)에서는 플랫폼이 자동으로 에코 제거를 걸어 주지 않는다.
  *  - AudioRecord 를 만든 뒤 AcousticEchoCanceler 가 기기에서 쓸 수 있으면 보조로 붙인다(예외 안전).
  *  - 업링크 잠금은 LiveSessionService 가 모델 발화 중(잔향 꼬리 포함) 폰 스피커 경로에서 건다.
+ *
+ * 0.7.6 — 일반 대화 출력을 다시 블루투스 이어폰으로도 보낼 수 있게 라우팅을 고친다.
+ *  - 예전에는 폰 경로(!communicationRoute)이면 commTrack·mediaTrack 을 모두 폰 내장 스피커로
+ *    고정해, Galaxy Buds3 Pro 같은 블루투스 이어폰을 끼고 있어도 일반 대화가 폰 스피커로만 나갔다.
+ *  - 이제 폰 내장 스피커 고정(setPreferredDevice(findBuiltinSpeaker()))은 통역 **상대방** 발화 트랙
+ *    (mediaTrack)과 사용자가 켠 폰 스피커 강제(forceSpeaker)에만 적용한다.
+ *  - 일반 대화(commTrack)는 안경(통화 SCO) → 블루투스 이어폰(A2DP/BLE) → 폰 스피커 순으로
+ *    안드로이드 라우팅을 따른다. 이어폰도 안경도 없을 때만 기본(폰 스피커)으로 간다.
  */
 public class AudioEngine {
 
@@ -61,8 +69,15 @@ public class AudioEngine {
 
     /** 통화 경로(안경 또는 폰 통화 출력). */
     public static final int OUTPUT_COMM = 0;
-    /** 미디어 경로(폰 스피커). 상대에게 들려줄 때. */
+    /** 미디어 경로(통역 상대방 — 폰 스피커 고정). 상대에게 들려줄 때. */
     public static final int OUTPUT_MEDIA = 1;
+
+    /** 0.7.6 — 출력 트랙의 preferred device 정책: 안드로이드 기본 라우팅(안경 SCO·이어폰·폰 스피커 순). */
+    public static final int PREFER_DEFAULT = 0;
+    /** 0.7.6 — 폰 내장 스피커로 고정(통역 상대방 발화 · 폰 스피커 강제). */
+    public static final int PREFER_SPEAKER = 1;
+    /** 0.7.6 — 연결된 블루투스 이어폰(A2DP/BLE) 출력 장치로 고정. */
+    public static final int PREFER_BLUETOOTH = 2;
 
     /**
      * 0.7.4 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
@@ -88,8 +103,12 @@ public class AudioEngine {
     private volatile int outputRoute = OUTPUT_COMM;
     /** 통역에서 폰 스피커가 내 말을 다시 먹지 않도록 잠시 마이크를 올리지 않는다. */
     private volatile boolean uplinkMuted = false;
-    /** 이번 세션이 블루투스 통화(안경) 경로인지. false 면 폰 스피커/마이크(일반 모드). */
+    /** 이번 세션이 블루투스 통화(안경) 경로인지. false 면 폰 경로(일반 모드). */
     private volatile boolean communicationRoute = false;
+    /** 0.7.6 — 사용자가 통역에서 "폰 스피커: 강제"를 켰는지. 켜면 commTrack 도 폰 스피커로 고정. */
+    private volatile boolean forceSpeaker = false;
+    /** 0.7.6 — 폰 경로에서 소리를 보낼 연결된 블루투스 이어폰 출력 장치. 없으면 null(폰 스피커). */
+    private volatile AudioDeviceInfo bluetoothOutput = null;
 
     private final Object inputLock = new Object();
     private volatile AudioRecord record;
@@ -121,9 +140,20 @@ public class AudioEngine {
      *                     false 면 폰 마이크 경로 — 일반 MIC 소스.
      */
     public boolean start(MicListener listener, boolean glassesRoute) {
+        return start(listener, glassesRoute, false);
+    }
+
+    /**
+     * 0.7.6 — 대화 시작. forceSpeakerOn 은 통역에서 "폰 스피커: 강제"가 켜진 상태로 시작하는지.
+     * 트랙을 만들기 **전에** 경로·이어폰·강제 여부를 모두 정해 두어, 첫 소리부터 올바른 기기로 간다.
+     */
+    public boolean start(MicListener listener, boolean glassesRoute, boolean forceSpeakerOn) {
         stop();
         micListener = listener;
         communicationRoute = glassesRoute;
+        forceSpeaker = forceSpeakerOn;
+        // 0.7.6 — 안경 경로가 아니면 연결된 블루투스 이어폰(A2DP/BLE)을 찾아 둔다.
+        bluetoothOutput = glassesRoute ? null : AudioRouter.findBluetoothOutputDevice(context);
         lastVoiceAtMs = 0L;
         inputPeak = 0;
         running.set(true);
@@ -184,7 +214,8 @@ public class AudioEngine {
             record = candidate;
         }
         Log.i(TAG, "mic input source=" + sourceName(source)
-                + " route=" + (communicationRoute ? "glasses(comm)" : "phone(normal)"));
+                + " route=" + (communicationRoute ? "glasses(comm)" : "phone(normal)")
+                + (bluetoothOutput != null ? " +bluetooth-earphones" : ""));
         recordThread = new Thread(recordLoop, "audio-record");
         recordThread.start();
         return true;
@@ -476,16 +507,9 @@ public class AudioEngine {
             Log.e(TAG, "AudioTrack failed (" + communication + ")", e);
             return null;
         }
-        // 미디어 경로는 폰의 아래쪽 스피커로 보내 달라고 지정한다.
-        // 통화 경로도 폰 경로(안경 없음)일 때는 폰 스피커로 고정해 블루투스 이어폰으로 빠지지 않게 한다.
-        if (!communication || !communicationRoute) {
-            AudioDeviceInfo speaker = findBuiltinSpeaker();
-            if (speaker != null) {
-                boolean accepted = track.setPreferredDevice(speaker);
-                Log.i(TAG, (communication ? "comm" : "media")
-                        + " track -> built-in speaker: " + accepted);
-            }
-        }
+        // 0.7.6 — 폰 내장 스피커 고정은 통역 상대방 트랙(media)과 폰 스피커 강제일 때만.
+        // 일반 대화(comm)는 안경(SCO) → 블루투스 이어폰 → 폰 스피커 순으로 안드로이드 라우팅을 따른다.
+        applyPreferredDevice(track, communication);
         try {
             track.play();
         } catch (Exception e) {
@@ -494,6 +518,109 @@ public class AudioEngine {
             return null;
         }
         return track;
+    }
+
+    /**
+     * 0.7.6 — 출력 트랙의 preferred device 정책(순수 함수 — 기기 없이 시험한다).
+     *
+     * @param communication          true=내 귀·일반 대화(commTrack), false=통역 상대방(mediaTrack)
+     * @param glassesRoute           블루투스 통화(안경) 경로인지
+     * @param forceSpeaker           사용자가 "폰 스피커: 강제"를 켰는지
+     * @param bluetoothOutput        연결된 블루투스 오디오 출력(이어폰 등)이 있는지
+     * @return {@link #PREFER_SPEAKER}, {@link #PREFER_BLUETOOTH}, {@link #PREFER_DEFAULT} 중 하나
+     */
+    public static int preferredTarget(boolean communication, boolean glassesRoute,
+                                      boolean forceSpeaker, boolean bluetoothOutput) {
+        if (!communication) {
+            // 통역 상대방용(외국어 번역) 트랙은 항상 폰 내장 스피커로 크게 나간다.
+            return PREFER_SPEAKER;
+        }
+        if (forceSpeaker) {
+            // 사용자가 폰 스피커 강제를 켰다 — 이어폰이 있어도 폰 스피커로.
+            return PREFER_SPEAKER;
+        }
+        if (glassesRoute) {
+            // 안경 통화(SCO) 기기는 AudioRouter 가 통신 기기로 지정한다 — 트랙은 기본 라우팅.
+            return PREFER_DEFAULT;
+        }
+        if (bluetoothOutput) {
+            // 일반 대화·운전: 연결된 블루투스 이어폰(Buds 등)으로.
+            return PREFER_BLUETOOTH;
+        }
+        // 안경도 이어폰도 없으면 안드로이드 기본 라우팅(폰 내장 스피커).
+        return PREFER_DEFAULT;
+    }
+
+    /** 트랙 하나에 0.7.6 preferred device 정책을 적용한다. */
+    private void applyPreferredDevice(AudioTrack track, boolean communication) {
+        if (track == null) {
+            return;
+        }
+        AudioDeviceInfo bt = bluetoothOutput;
+        int target = preferredTarget(communication, communicationRoute, forceSpeaker, bt != null);
+        String name = communication ? "comm" : "counterpart";
+        try {
+            boolean accepted;
+            String label;
+            if (target == PREFER_SPEAKER) {
+                AudioDeviceInfo speaker = findBuiltinSpeaker();
+                if (speaker == null) {
+                    return;
+                }
+                accepted = track.setPreferredDevice(speaker);
+                label = "built-in speaker";
+            } else if (target == PREFER_BLUETOOTH) {
+                if (bt == null) {
+                    accepted = track.setPreferredDevice(null);
+                    label = "default routing (bluetooth gone)";
+                } else {
+                    accepted = track.setPreferredDevice(bt);
+                    label = "bluetooth output(type=" + bt.getType() + ")";
+                }
+            } else {
+                // 기본 라우팅 — 안경 SCO / 폰 스피커가 플랫폼 규칙대로 정해진다.
+                accepted = track.setPreferredDevice(null);
+                label = "default routing";
+            }
+            Log.i(TAG, name + " track -> " + label + ": " + accepted);
+        } catch (Exception e) {
+            Log.w(TAG, name + " setPreferredDevice failed", e);
+        }
+    }
+
+    /**
+     * 0.7.6 — 통역에서 "폰 스피커: 강제"를 켜고 끌 때 commTrack 의 출력 기기를 바로 맞춘다.
+     * (안경 경로에서는 AudioRouter 가 통신 기기를 함께 바꾼다)
+     */
+    public void setForceSpeaker(boolean on) {
+        if (forceSpeaker == on) {
+            return;
+        }
+        forceSpeaker = on;
+        applyPreferredDevice(commTrack, true);
+    }
+
+    public boolean isForceSpeaker() {
+        return forceSpeaker;
+    }
+
+    /**
+     * 0.7.6 — 지금 일반 대화 소리가 블루투스 이어폰(Buds 등)으로 나가는 상태인지.
+     * 안경(SCO) 경로가 아니고, 폰 스피커 강제도 아니고, 블루투스 오디오 출력이 연결돼 있을 때 참.
+     * 이때는 폰 스피커 에코가 마이크로 들어가지 않으므로 업링크를 잠그지 않는다(풀듀플렉스).
+     */
+    public boolean isBluetoothOutputActive() {
+        return !communicationRoute && !forceSpeaker && bluetoothOutput != null;
+    }
+
+    /** 일반 대화(comm) 트랙에 적용할 preferred device 정책(진단·테스트용). */
+    int commTrackTarget() {
+        return preferredTarget(true, communicationRoute, forceSpeaker, bluetoothOutput != null);
+    }
+
+    /** 통역 상대방(counterpart) 트랙에 적용할 preferred device 정책(진단·테스트용). */
+    int counterpartTrackTarget() {
+        return preferredTarget(false, communicationRoute, forceSpeaker, bluetoothOutput != null);
     }
 
     /**
@@ -727,6 +854,8 @@ public class AudioEngine {
         uplinkMuted = false;
         inputPeak = 0;
         lastVoiceAtMs = 0L;
+        forceSpeaker = false;
+        bluetoothOutput = null;
 
         if (recordThread != null) {
             recordThread.interrupt();

@@ -50,15 +50,43 @@ public final class MicDiagnostics {
     }
 
     /**
-     * 0.7.5 — 지금 소리가 폰 스피커로 나가는지.
+     * 0.7.5 — 지금 소리가 폰 스피커로 나가는지(블루투스 이어폰 없음 기준).
      * 폰 경로(안경 미연결)이거나, 통역에서 상대에게 보여 줄 말을 미디어 경로(폰 스피커)로
      * 내보내거나, 안경 연결 중이라도 "폰 스피커 강제"를 켠 경우다.
-     * 안경으로 대화 중(라우팅됨 + 강제 아님 + 상대용 미디어 출력 아님)이면 하드웨어 에코 제거가
-     * 동작하므로 풀듀플렉스를 유지한다.
+     *
+     * <p>0.7.6 — 폰 경로에서도 블루투스 이어폰(Buds 등)으로 소리가 나갈 수 있으므로,
+     * 실제 이어폰 출력 여부를 아는 {@link #isPhoneSpeakerOutput(boolean, boolean, boolean, boolean)}
+     * 을 쓰는 것이 정확하다. 이 3인자 함수는 이어폰이 없다고 보고 판단한다.
      */
     public static boolean isPhoneSpeakerOutput(boolean routedToGlasses, boolean forceSpeaker,
                                                boolean interpreterToCounterpart) {
-        return !routedToGlasses || forceSpeaker || interpreterToCounterpart;
+        return isPhoneSpeakerOutput(routedToGlasses, forceSpeaker,
+                interpreterToCounterpart, false);
+    }
+
+    /**
+     * 0.7.6 — 지금 소리가 **정말 폰 내장 스피커**로 나가는지.
+     *
+     * <ul>
+     *   <li>폰 스피커 강제(forceSpeaker) → 폰 스피커</li>
+     *   <li>통역 상대방 발화(interpreterToCounterpart) → 트랙이 폰 스피커로 고정 → 폰 스피커</li>
+     *   <li>안경 라우팅 → 안경 스피커(에코 제거 동작) → 아님</li>
+     *   <li>폰 경로 + 블루투스 이어폰 출력 → 귀에 꽂은 이어폰 소리는 폰 마이크로 잘 안 들어감 → 아님</li>
+     *   <li>폰 경로 + 이어폰 없음 → 폰 스피커 → 맞음</li>
+     * </ul>
+     *
+     * @param bluetoothEarphonesOutput 폰 경로에서 소리가 연결된 블루투스 이어폰으로 나가는지
+     */
+    public static boolean isPhoneSpeakerOutput(boolean routedToGlasses, boolean forceSpeaker,
+                                               boolean interpreterToCounterpart,
+                                               boolean bluetoothEarphonesOutput) {
+        if (forceSpeaker || interpreterToCounterpart) {
+            return true;
+        }
+        if (routedToGlasses) {
+            return false;
+        }
+        return !bluetoothEarphonesOutput;
     }
 
     /**

@@ -707,6 +707,8 @@ public class LiveSessionService extends Service {
         if (interpreterMode && forceSpeaker) {
             activeRouter.setForceSpeaker(true);
         }
+        // 0.7.6 — 통역 "폰 스피커: 강제" 상태는 트랙을 만들기 전에 AudioEngine 에 넘긴다.
+        final boolean startForceSpeaker = interpreterMode && forceSpeaker;
 
         // 0.7.1 — 마이크를 넘겨받는 순서를 하나로 모은다.
         // 호출어 엔진 정지(마이크 해제까지 기다림) → 대화 마이크 열기 → 실패하면 잠깐 뒤 재시도.
@@ -722,13 +724,14 @@ public class LiveSessionService extends Service {
                 new SessionMicHandoff.MicStarter() {
                     @Override
                     public boolean start() {
-                        return engine.start(micListener, glassesRoute);
+                        return engine.start(micListener, glassesRoute, startForceSpeaker);
                     }
                 },
                 SessionMicHandoff.DEFAULT_ATTEMPTS,
                 SessionMicHandoff.DEFAULT_RETRY_MS);
         Log.i(TAG, "mic handoff: started=" + mic.started + ", wakeStopped=" + mic.wakeStopped
-                + ", attempts=" + mic.attempts + ", route=" + (glassesRoute ? "glasses" : "phone"));
+                + ", attempts=" + mic.attempts + ", route=" + (glassesRoute ? "glasses" : "phone")
+                + ", bluetoothEarphones=" + engine.isBluetoothOutputActive());
 
         if (!mic.started) {
             // 마이크를 열지 못했다. 상태를 분명히 알리고, 호출 대기로 돌아간다.
@@ -775,12 +778,22 @@ public class LiveSessionService extends Service {
     private String promptForPreset(int preset) {
         switch (preset) {
             case 1:
-                return getString(R.string.preset_prompt_interpreter);
+                return interpreterPrompt(this);
             case 2:
                 return getString(R.string.preset_prompt_drive);
             default:
                 return getString(R.string.preset_prompt_free);
         }
+    }
+
+    /**
+     * 0.7.6 — 통역 시스템 프롬프트. 기본 통역 규칙 뒤에 지금 고른 상대방 언어 규칙
+     * ({@link InterpLanguage#promptRule})을 붙인다. 기기 없이 시험할 수 있게 분리했다.
+     * 자동 감지면 외국어(일본어 등)는 무조건 한국어로만, 영어로 번역하지 않는다고 못 박는다.
+     */
+    static String interpreterPrompt(Context context) {
+        return context.getString(R.string.preset_prompt_interpreter)
+                + "\n\n" + InterpLanguage.promptRule(Prefs.interpLanguage(context));
     }
 
     /**
@@ -850,6 +863,23 @@ public class LiveSessionService extends Service {
 
     /** 새 모드 시스템 프롬프트로 라이브 세션만 다시 연결한다(마이크·오디오 경로는 그대로). */
     private void restartForPreset(int preset) {
+        restartForPreset(preset, noticeForPreset(preset));
+    }
+
+    /**
+     * 0.7.6 — 통역 화면에서 상대방 언어를 바꿨을 때. 저장은 화면이 하고, 여기서는
+     * 새 언어 규칙이 들어간 시스템 프롬프트로 라이브 세션을 다시 연결한다.
+     */
+    public void setInterpLanguage(String code) {
+        Prefs.setInterpLanguage(this, code);
+        if (running && interpreterMode) {
+            // 모드 전환 안내문은 보내지 않고 새 언어 규칙만 프롬프트에 넣어 조용히 다시 연결한다.
+            restartForPreset(Prefs.preset(this), null);
+        }
+    }
+
+    /** 0.7.6 — 안내문(notice)을 따로 정할 수 있게 분리한 재연결. notice 가 null 이면 안내를 보내지 않는다. */
+    private void restartForPreset(int preset, String notice) {
         GeminiLiveClient oldClient = client;
         client = null;
         if (oldClient != null) {
@@ -863,8 +893,13 @@ public class LiveSessionService extends Service {
         if (activeRouter != null) {
             activeRouter.setForceSpeaker(forceSpeaker);
         }
+        AudioEngine activeEngine = audio;
+        if (activeEngine != null) {
+            // 0.7.6 — 모드 전환으로 폰 스피커 강제가 켜지거나 꺼지면 출력 트랙 기기도 맞춘다.
+            activeEngine.setForceSpeaker(forceSpeaker);
+        }
 
-        pendingModeNotice = noticeForPreset(preset);
+        pendingModeNotice = notice;
         sessionReady = false;
         GeminiLiveClient fresh = new GeminiLiveClient(
                 Prefs.apiKey(this),
@@ -1046,6 +1081,11 @@ public class LiveSessionService extends Service {
         if (activeRouter != null) {
             activeRouter.setForceSpeaker(on);
         }
+        AudioEngine activeEngine = audio;
+        if (activeEngine != null) {
+            // 0.7.6 — 이어폰으로 대화 중이어도 강제를 켜면 commTrack 도 폰 스피커로 고정한다.
+            activeEngine.setForceSpeaker(on);
+        }
         applyOutputRoute();
     }
 
@@ -1143,6 +1183,8 @@ public class LiveSessionService extends Service {
      * </ol>
      * 안경으로 대화 중(라우팅됨 + 폰 스피커 강제 아님 + 상대용 미디어 출력 아님)에는
      * 하드웨어 에코 제거가 동작하므로 업링크를 잠그지 않고 풀듀플렉스를 유지한다.
+     * 0.7.6 — 폰 경로에서 블루투스 이어폰(Buds 등)으로 소리가 나갈 때도 귀에 꽂은 이어폰 소리는
+     * 폰 마이크로 잘 들어가지 않으므로 잠그지 않는다(풀듀플렉스).
      * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
      * 폰 스피커 경로에서는 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고,
      * 1초 진단 타이머도 다시 불러 상태를 맞춘다.
@@ -1154,8 +1196,11 @@ public class LiveSessionService extends Service {
         }
         AudioRouter activeRouter = router;
         boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
+        // 0.7.6 — 폰 경로에서 연결된 블루투스 이어폰으로 소리가 나가는지(폰 스피커 에코 아님).
+        boolean bluetoothEarphones = engine.isBluetoothOutputActive();
         boolean phoneSpeakerOut = MicDiagnostics.isPhoneSpeakerOutput(
-                routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart);
+                routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart,
+                bluetoothEarphones);
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
@@ -1236,8 +1281,19 @@ public class LiveSessionService extends Service {
         if (forceSpeaker) {
             return getString(R.string.interp_route_forced);
         }
-        return getString(routeForCounterpart
-                ? R.string.interp_route_phone : R.string.interp_route_glasses);
+        if (routeForCounterpart) {
+            return getString(R.string.interp_route_phone);
+        }
+        // 0.7.6 — 내 귀(한국어 번역)는 안경 → 블루투스 이어폰 → 폰 스피커 순.
+        AudioRouter activeRouter = router;
+        if (activeRouter != null && activeRouter.isRoutedToGlasses()) {
+            return getString(R.string.interp_route_glasses);
+        }
+        AudioEngine activeEngine = audio;
+        if (activeEngine != null && activeEngine.isBluetoothOutputActive()) {
+            return getString(R.string.interp_route_earphones);
+        }
+        return getString(R.string.interp_route_phone_ear);
     }
 
     // ---- Gemini 콜백에서 쓰는 알림 ----

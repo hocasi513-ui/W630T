@@ -6,8 +6,12 @@ import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -27,6 +31,7 @@ import java.util.List;
  */
 public class InterpreterActivity extends AppCompatActivity implements LiveSessionService.Listener {
 
+    private static final String TAG = "InterpreterActivity";
     private static final int REQUEST_PERMISSIONS = 202;
 
     private TextView statusText;
@@ -36,6 +41,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     private TextView bigText;
     private Button startButton;
     private Button speakerButton;
+    private Spinner interpLangSpinner;
 
     private boolean flipped = false;
     private String lastTranslated = "";
@@ -55,6 +61,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         bigText = findViewById(R.id.bigText);
         startButton = findViewById(R.id.startButton);
         speakerButton = findViewById(R.id.speakerButton);
+        interpLangSpinner = findViewById(R.id.interpLangSpinner);
 
         flipped = Prefs.interpFlip(this);
         applyFlip();
@@ -121,6 +128,76 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         });
 
         renderSpeakerButton(Prefs.interpForceSpeaker(this));
+        setupInterpLanguageSpinner();
+    }
+
+    /**
+     * 0.7.6 — 상대방 언어 선택(자동 감지·영어·일본어·중국어·스페인어·베트남어).
+     * 처음 그리기 크래시를 막기 위해 MainActivity 의 모드 스피너와 같은 방식으로 만든다.
+     */
+    private void setupInterpLanguageSpinner() {
+        try {
+            bindInterpLanguageSpinner();
+        } catch (Throwable error) {
+            Log.e(TAG, "통역 상대 언어 목록을 만들지 못했습니다", error);
+            try {
+                interpLangSpinner.setAdapter(new ArrayAdapter<>(this,
+                        android.R.layout.simple_spinner_item,
+                        getResources().getStringArray(R.array.interp_languages)));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void bindInterpLanguageSpinner() {
+        String[] labels = getResources().getStringArray(R.array.interp_languages);
+        // item_spinner_selected 의 최상위 뷰는 LinearLayout 이라 TextView id(@android:id/text1)를 넘겨야 한다.
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                R.layout.item_spinner_selected, android.R.id.text1, labels);
+        adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
+        interpLangSpinner.setAdapter(adapter);
+        interpLangSpinner.setSelection(InterpLanguage.indexOf(Prefs.interpLanguage(this)), false);
+        interpLangSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                // 0.7.6 — 저장된 값과 같은 위치는 처음 그리기·동기화 콜백이므로 건드리지 않는다.
+                String code = InterpLanguage.codeAt(position);
+                if (code.equals(Prefs.interpLanguage(InterpreterActivity.this))) {
+                    return;
+                }
+                onInterpLanguagePicked(position);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+    }
+
+    /** 0.7.6 — 상대방 언어를 바꾸면 저장하고, 대화 중이면 새 언어 규칙으로 바로 다시 연결한다. */
+    private void onInterpLanguagePicked(int position) {
+        String code = InterpLanguage.codeAt(position);
+        Prefs.setInterpLanguage(this, code);
+        LiveSessionService service = LiveSessionService.current();
+        if (LiveSessionService.isRunning() && service != null) {
+            service.setInterpLanguage(code);
+        }
+        String name = InterpLanguage.koreanName(code);
+        Toast.makeText(this, name.isEmpty()
+                        ? getString(R.string.interp_lang_changed_auto)
+                        : getString(R.string.interp_lang_changed_specific, name),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 화면으로 돌아왔을 때 드롭다운을 저장된 언어와 맞춘다. */
+    private void syncInterpLanguageSpinner() {
+        if (interpLangSpinner == null || interpLangSpinner.getAdapter() == null) {
+            return;
+        }
+        int index = InterpLanguage.indexOf(Prefs.interpLanguage(this));
+        if (interpLangSpinner.getSelectedItemPosition() != index) {
+            interpLangSpinner.setSelection(index, false);
+        }
     }
 
     @Override
@@ -128,6 +205,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         super.onStart();
         LiveSessionService.addListener(this);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
+        syncInterpLanguageSpinner();
         LiveSessionService service = LiveSessionService.current();
         if (service != null && LiveSessionService.isRunning()) {
             renderSpeakerButton(service.isForceSpeaker());

@@ -21,9 +21,13 @@ import java.util.Set;
  * 이 클래스는 그 연결에 마이크와 스피커를 묶는다.
  *
  * 0.7.2 — 안경이 없거나 안경이 아닌 블루투스 기기(이어폰 Galaxy Buds·스마트워치 등)만
- * 연결되어 있으면 절대 그 기기로 오디오를 넘기지 않고 **폰 스피커/마이크(일반 모드)** 로 대화한다.
+ * 연결되어 있으면 절대 그 기기로 통화 오디오(SCO)를 넘기지 않고 **폰 경로(일반 모드)** 로 대화한다.
  * 폰 경로에서는 MODE_IN_COMMUNICATION·SCO 를 잡지 않는다(삼성 폰에서 마이크가 무음이 되거나
  * 이어폰으로 소리가 빼앗기던 원인 제거).
+ *
+ * 0.7.6 — 폰 경로에서도 블루투스 **이어폰**이 연결돼 있으면 일반 대화 소리는 그 이어폰으로
+ * 들린다(안경 → 이어폰 → 폰 스피커 순). 안경으로 잡지 않고 SCO 도 잡지 않으므로 마이크는
+ * 그대로 폰 내장 마이크를 쓰고, 소리만 연결된 A2DP/BLE 이어폰 출력으로 간다.
  */
 public class AudioRouter {
 
@@ -274,9 +278,10 @@ public class AudioRouter {
     }
 
     /**
-     * 폰 마이크·스피커로 대화한다(0.7.2).
+     * 폰 경로로 대화한다(0.7.2).
      * 통화 모드(MODE_IN_COMMUNICATION)도 SCO 도 잡지 않고 **MODE_NORMAL** 로 둔다.
-     * 블루투스 이어폰(Buds 등)이 연결돼 있어도 통화 경로로 넘어가지 않아 폰 마이크/스피커를 그대로 쓴다.
+     * 블루투스 이어폰(Buds 등)은 통화 기기로 잡지 않지만, 0.7.6 부터는 일반 대화 소리가
+     * 그 이어폰(미디어 출력)으로 들릴 수 있다 — 상태 카드에 그 사실을 적는다.
      */
     private void routeToPhone(String description) {
         routedToGlasses = false;
@@ -296,7 +301,107 @@ public class AudioRouter {
         } catch (Exception e) {
             Log.w(TAG, "routeToPhone failed", e);
         }
-        notify(description);
+        notify(phoneRouteMessage(description));
+    }
+
+    /**
+     * 0.7.6 — 폰 경로 안내 문구. 블루투스 이어폰이 연결돼 있으면 그 이어폰으로 들린다고 적는다.
+     * 이어폰이 없을 때만 기존 문구(폰 스피커/마이크)를 그대로 쓴다.
+     */
+    private String phoneRouteMessage(String description) {
+        String label = bluetoothOutputLabel(context);
+        if (label == null) {
+            return description;
+        }
+        if ("블루투스 이어폰".equals(label)) {
+            return "지금: 블루투스 이어폰으로 대화합니다";
+        }
+        return "지금: " + label + "(블루투스 이어폰)으로 대화합니다";
+    }
+
+    /**
+     * 0.7.6 — 연결된 블루투스 오디오 출력(이어폰·헤드셋·스피커) 중 소리를 보낼 기기 하나를 고른다.
+     * A2DP 를 가장 우선하고, LE 오디오(BLE_HEADSET/BLE_SPEAKER)·SCO·BLE 방송 순으로 본다.
+     * 없으면 null(폰 스피커). 블루투스 통화(SCO) 연결만으로 안경을 고르는 것과는 별개다.
+     */
+    public static AudioDeviceInfo findBluetoothOutputDevice(Context context) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            AudioManager manager = (AudioManager) context.getApplicationContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            AudioDeviceInfo best = null;
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int type = info.getType();
+                if (!isBluetoothAudioOutputType(type)) {
+                    continue;
+                }
+                if (best == null || bluetoothOutputRank(type) < bluetoothOutputRank(best.getType())) {
+                    best = info;
+                }
+            }
+            return best;
+        } catch (Exception e) {
+            Log.w(TAG, "findBluetoothOutputDevice failed", e);
+            return null;
+        }
+    }
+
+    /** 블루투스 오디오 출력으로 쓸 수 있는 장치 종류인지(0.7.6). */
+    public static boolean isBluetoothAudioOutputType(int type) {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && (type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) {
+            return true;
+        }
+        return Build.VERSION.SDK_INT >= 33 && type == AudioDeviceInfo.TYPE_BLE_BROADCAST;
+    }
+
+    /** 같은 블루투스 출력이 여러 개 보일 때 고르는 우선순위(작을수록 먼저). */
+    static int bluetoothOutputRank(int type) {
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+            return 0;
+        }
+        if (type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+            return 1;
+        }
+        if (type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+            return 2;
+        }
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+            return 3;
+        }
+        if (type == AudioDeviceInfo.TYPE_BLE_BROADCAST) {
+            return 4;
+        }
+        return 9;
+    }
+
+    /**
+     * 0.7.6 — 연결된 블루투스 오디오 출력의 이름. 없으면 null.
+     * 상태 카드에 "지금: <이름>(블루투스 이어폰)으로 대화합니다"처럼 보여 줄 때 쓴다.
+     */
+    public static String bluetoothOutputLabel(Context context) {
+        AudioDeviceInfo info = findBluetoothOutputDevice(context);
+        if (info == null) {
+            return null;
+        }
+        String name = "";
+        try {
+            CharSequence product = info.getProductName();
+            if (product != null) {
+                name = product.toString().trim();
+            }
+        } catch (Exception ignored) {
+        }
+        return name.isEmpty() ? "블루투스 이어폰" : name;
     }
 
     public boolean isRoutedToGlasses() {
