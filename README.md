@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.1)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.2)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🧹 안경 메모리 비우기 (0.8.2)** | 메인 화면 **[🗑️ 안경 비우기]** 를 누르면 확인 창을 거쳐 안경 내부 메모리의 사진·영상을 모두 삭제합니다. 설정 → 편의 기능 → **[가져온 뒤 안경 메모리 비우기]**(기본 OFF)를 켜면 **[📶 안경 사진 가져오기]** 로 새 사진·영상을 모두 받아 갤러리에 저장하는 데 성공했을 때만 자동으로 안경을 비웁니다. 하나라도 실패하거나 취소하면 지우지 않습니다 |
 | **🔧 안경 로컬 HTTP 허용 수정 (0.8.1)** | 0.8.0 에서 **[📶 안경 사진 가져오기]** 가 안경 Wi-Fi 연결 뒤 `Cleartext HTTP traffic to 192.168.4.1 not permitted` 로 멈추던 문제를 고쳤습니다. `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 를 넣어 안경 로컬 HTTP 서버(`192.168.4.1`·`192.168.31.1`·`192.168.43.1` 등)와 평문 HTTP로 통신합니다 |
 | **📶 안경 사진 가져오기 (0.8.0)** | 메인 화면 **[📶 안경 사진 가져오기]** 를 누르면 안경의 Wi-Fi 전송 모드(핫스팟)를 켜고, 안경 다리 버튼으로 찍어 안경에 저장된 **사진·영상을 안경 Wi-Fi로 받아 폰 갤러리**(`Pictures/AirVoiceAI`, `Movies/AirVoiceAI`)에 저장합니다. 이미 가져온 파일은 건너뛰고 새 파일만 받으며, 진행 상태 표시와 **[취소]** 를 지원합니다. 끝나면 폰 인터넷을 바로 되돌립니다 |
 | **🖼️ 찍은 사진 갤러리 자동 저장 (0.8.0)** | [📸 찍어서 물어보기]·음성 "찍어서 알려줘"로 안경 카메라 사진을 찍을 때 **설정 → [찍은 사진 갤러리에 저장](기본 켜짐)** 이 켜져 있으면 폰 갤러리 `Pictures/AirVoiceAI` 에 JPEG 로 자동 저장합니다 |
@@ -204,6 +205,37 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🧹 안경 내부 메모리 비우기 (0.8.2)
+
+성식 님이 "사진을 찍으면 AI 안경 메모리에 저장되는데, 그걸 삭제하려면 어떻게 해야 되나" 라고 물으셔서 안경 메모리(사진·영상)를 앱에서 비울 수 있게 추가했습니다.
+
+### 삭제 규격 (확인한 것만 사용)
+
+- **근거**: `/workspace/tmp/alt-heycyan/ios/QCSDK.framework/QCSDK` (벤더 iOS SDK 정적 라이브러리, `QGSetGlassesModelCmd.o`·`QCSDKCmdCreator.o` 바이트코드 직접 확인).
+  - `-[QGSetGlassesModelCmd deleleteAllMediasSuccess:fail:]` · `deleleteMedia:success:fail:` 이 `_cmdType = 5` (DWARF enum `QGOperatorDeviceCmdTypeDeleteMedia`)를 넣고, `sendCmdOnStage:` 가 형식 문자열 `02%02lX01` / `02%02lX02` 에 cmdType 5 를 채웁니다.
+  - **전체 삭제** = 0x41 프레임 payload **`02 05 01`** → `WifiTransferProtocol.deleteAllMediaFrame()`.
+  - **응답** = 0x41 프레임 payload 둘째 바이트가 `05` (`isDeleteMediaReply`) → `WifiTransferProtocol.isDeleteMediaReply()`.
+  - 파일 이름 지정 삭제(`02 05 02`)는 이름 바이트 배치가 바이트코드에서 확인되지 않아 넣지 않았습니다(추측 금지).
+  - Android AAR(`glasses_sdk_20250723_v01.aar`, Oudmon SDK)에는 삭제 명령이 없고, CyanBridge 소스에도 HeyCyan 삭제 구현은 없습니다(EyeVue·Mentra 는 별도 규격).
+
+### 안전장치
+
+- 메인 화면 **`[🗑️ 안경 비우기]`** — 누르면 `안경 메모리를 비울까요?` 확인 대화상자를 띄우고 **[🗑️ 비우기]** 를 눌러야 실행합니다. Wi-Fi 전송 모드 없이 BLE 로만 명령합니다.
+- 설정 → 편의 기능 → **`가져온 뒤 안경 메모리 비우기`** 스위치(기본 **OFF**, `Prefs.clearAfterImport` / `clear_after_import`).
+- 자동 비우기는 `WifiTransferProtocol.shouldClearAfterImport(enabled, pendingCount, saved, failed, cancelled)` 가 참일 때만 — 켜져 있고, 취소되지 않았고, 새 파일이 있었고(`pendingCount > 0`), 실패 0, `saved == pendingCount`(모든 파일 다운로드 + MediaStore 저장 성공) — 실행합니다. 다운로드 중 하나라도 실패하거나 취소하면 지우지 않습니다.
+- 자동 비우기 순서: 가져오기 성공 → 네트워크 바인딩 원복·전송 모드 종료(`02 01 09`) → 0.6초 기다림 → `02 05 01` 전송 → 0x41 `02 05 …` 응답 대기(5초) → 결과를 완료 문구에 표시.
+- 삭제는 단계적으로: `02 05 01` 전송 → 0x41 응답 수신 시 성공 처리(안경이 `{03}` 으로 거절하면 인증 안내).
+
+### 버전
+
+- `versionName "0.8.2"`, `versionCode 20`. 패키지(`com.kangseongsig.w630t`)·디버그 서명키 유지.
+
+### 검증 (0.8.2)
+
+- `gradle :app:testDebugUnitTest` **156개 전부 통과** (0.8.1 의 145개 + `ClearGlassesMemoryTest` 11개)
+- `gradle :app:lintDebug` **오류 0건**(경고 46건), `:app:assembleDebug` 성공
+- **실기기 미검증**: `02 05 01` 삭제 명령을 실제 W630T 안경이 받아들이는지, 응답 `02 05 …` 의 내용, 실제로 메모리가 비워지는지는 실기기에서 확인해야 합니다. (iOS SDK 바이트코드에서 확인한 규격이며 W630T 펌웨어에서의 동작은 아직 확인하지 못함)
 
 ## 🔧 안경 로컬 HTTP 허용 수정 (0.8.1)
 

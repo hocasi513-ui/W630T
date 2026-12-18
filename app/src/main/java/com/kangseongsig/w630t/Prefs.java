@@ -354,4 +354,16 @@ public final class Prefs {
     public static void clearImportedMedia(Context context) {
         get(context).edit().remove("wifi_imported_media").apply();
     }
+
+    /**
+     * 0.8.2 — 안경 Wi-Fi 가져오기가 모두 성공한 뒤 안경 내부 메모리(사진·영상)를 비울지.
+     * 실수로 원본을 잃지 않게 기본값 꺼짐.
+     */
+    public static boolean clearAfterImport(Context context) {
+        return get(context).getBoolean("clear_after_import", false);
+    }
+
+    public static void setClearAfterImport(Context context, boolean value) {
+        get(context).edit().putBoolean("clear_after_import", value).apply();
+    }
 }

@@ -71,6 +71,60 @@ public final class WifiTransferProtocol {
         return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL, new byte[] {0x02, 0x01, 0x09});
     }
 
+    // ---- 0.8.2: 안경 내부 메모리(사진·영상) 삭제(비우기) ----
+
+    /**
+     * 0x41 제어 명령의 종류 바이트(payload[1]). 0x05 = DeleteMedia.
+     *
+     * <p>근거: 벤더 iOS SDK(QCSDK) 정적 라이브러리 {@code QGSetGlassesModelCmd.o} 바이트코드.
+     * {@code -[QGSetGlassesModelCmd deleleteAllMediasSuccess:fail:]} 와 {@code deleleteMedia:success:fail:} 은
+     * {@code _cmdType = 5}(DWARF enum {@code QGOperatorDeviceCmdTypeDeleteMedia})를 넣고,
+     * {@code sendCmdOnStage:} 에서 {@code stringWithFormat:} 형식 문자열 {@code "02%02lX01"} / {@code "02%02lX02"} 에
+     * cmdType 5 를 채워 각각 {@code 02 05 01}(전체 삭제) · {@code 02 05 02}(파일 이름 지정 삭제)을 만든다.
+     * 같은 형식의 0x41 payload 계열은 전송 모드 {@code 02 01 04 02} 와 같다.
+     *
+     * <p>파일 이름 지정 삭제(02 05 02)는 이름 바이트를 어디에 붙이는지가 바이트코드에서 확인되지 않아 넣지 않는다.
+     */
+    public static final int CMD_TYPE_DELETE_MEDIA = 0x05;
+
+    /** DeleteMedia 의 세 번째 바이트: 0x01 = 안경 안의 사진·영상 전체 삭제(비우기). */
+    public static final int DELETE_MODE_ALL = 0x01;
+
+    /** 안경 내부 메모리 전체 삭제(비우기): 0x41 + {@code 02 05 01}. */
+    public static byte[] deleteAllMediaFrame() {
+        return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL,
+                new byte[] {0x02, (byte) CMD_TYPE_DELETE_MEDIA, (byte) DELETE_MODE_ALL});
+    }
+
+    /**
+     * 0x41 응답 payload 가 미디어 삭제 명령의 응답({@code 02 05 …})인지.
+     * (전송 모드 응답 {@code 02 01 …} · 핫스팟 알림과는 둘째 바이트로 갈린다.)
+     */
+    public static boolean isDeleteMediaReply(HeyCyanProtocol.Frame frame) {
+        if (frame == null || frame.opcode != CMD_GLASSES_CONTROL || frame.payload == null) {
+            return false;
+        }
+        byte[] p = frame.payload;
+        return p.length >= 2 && (p[0] & 0xFF) == 0x02 && (p[1] & 0xFF) == CMD_TYPE_DELETE_MEDIA;
+    }
+
+    /**
+     * 0.8.2 — 가져온 뒤 자동으로 안경 메모리를 비울지(안전장치).
+     * 설정이 켜져 있고, 취소되지 않았고, 새로 가져올 파일이 있었으며,
+     * 모두 받아 갤러리에 저장하는 데 성공(failed 0, saved == 새 파일 수)했을 때만 참이다.
+     * 하나라도 실패하거나 취소되면 안경 원본을 지우지 않는다.
+     */
+    public static boolean shouldClearAfterImport(boolean enabled, int pendingCount, int saved,
+                                                 int failed, boolean cancelled) {
+        if (!enabled || cancelled) {
+            return false;
+        }
+        if (pendingCount <= 0 || failed != 0) {
+            return false;
+        }
+        return saved == pendingCount;
+    }
+
     /** 기본 핫스팟이 5GHz 인 펌웨어(C11M10A)인지. */
     public static boolean isFiveGhzHotspotFirmware(String firmwareVersion) {
         return firmwareVersion != null

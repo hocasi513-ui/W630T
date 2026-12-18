@@ -36,6 +36,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final int REQUEST_PERMISSIONS = 101;
     private static final int REQUEST_CAMERA = 103;
     private static final int REQUEST_WIFI_IMPORT = 104;
+    private static final int REQUEST_WIFI_CLEAR = 105;
 
     private TextView statusText;
     private View statusDot;
@@ -56,8 +57,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button exitButton;
     /** 0.8.0 — 안경 Wi-Fi 사진·영상 가져오기. */
     private Button wifiImportButton;
+    /** 0.8.2 — 안경 내부 메모리 비우기. */
+    private Button wifiClearButton;
     private TextView wifiImportStatusText;
     private boolean pendingWifiImport = false;
+    private boolean pendingWifiClear = false;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -90,6 +94,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         wakeStatusText = findViewById(R.id.wakeStatusText);
         exitButton = findViewById(R.id.exitButton);
         wifiImportButton = findViewById(R.id.wifiImportButton);
+        wifiClearButton = findViewById(R.id.wifiClearButton);
         wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
 
         if (wifiImportButton != null) {
@@ -97,6 +102,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 @Override
                 public void onClick(View v) {
                     toggleWifiImport();
+                }
+            });
+        }
+        if (wifiClearButton != null) {
+            wifiClearButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmClearGlasses();
                 }
             });
         }
@@ -475,6 +488,20 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                         wifiImportStatusText.setText(R.string.wifi_import_need_permission);
                     }
                     Toast.makeText(this, R.string.wifi_import_need_permission, Toast.LENGTH_LONG).show();
+                    updateWifiImportUi();
+                }
+            }
+            return;
+        }
+        if (requestCode == REQUEST_WIFI_CLEAR) {
+            if (pendingWifiClear) {
+                pendingWifiClear = false;
+                if (missingWifiClearPermissions().length == 0) {
+                    startClearGlasses();
+                } else {
+                    if (wifiImportStatusText != null) {
+                        wifiImportStatusText.setText(R.string.wifi_clear_need_permission);
+                    }
                     updateWifiImportUi();
                 }
             }
@@ -898,13 +925,83 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
     }
 
+    // ---- 0.8.2: 안경 내부 메모리 비우기 ----
+
+    /** 안경 메모리 비우기에 필요한 권한 중 아직 허용되지 않은 것(BLE 연결만 하면 된다). */
+    private String[] missingWifiClearPermissions() {
+        List<String> missing = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        return missing.toArray(new String[0]);
+    }
+
+    /** [🗑️ 안경 비우기]: 실수로 원본을 잃지 않게 한 번 확인받은 뒤 실행한다. */
+    private void confirmClearGlasses() {
+        if (GlassesWifiImporter.isBusy()) {
+            return;
+        }
+        String name = Prefs.glassesName(this);
+        String address = Prefs.glassesAddress(this);
+        if ((address == null || address.isEmpty()) && (name == null || name.isEmpty())) {
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.wifi_import_no_glasses);
+            }
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.wifi_clear_confirm_title)
+                .setMessage(R.string.wifi_clear_confirm_message)
+                .setNegativeButton(R.string.wifi_clear_confirm_cancel, null)
+                .setPositiveButton(R.string.wifi_clear_confirm_ok, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startClearGlasses();
+                    }
+                })
+                .show();
+    }
+
+    private void startClearGlasses() {
+        if (GlassesCamera.isBusy()) {
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.wifi_import_busy_photo);
+            }
+            return;
+        }
+        String[] missing = missingWifiClearPermissions();
+        if (missing.length > 0) {
+            pendingWifiClear = true;
+            ActivityCompat.requestPermissions(this, missing, REQUEST_WIFI_CLEAR);
+            return;
+        }
+        if (wifiImportStatusText != null) {
+            wifiImportStatusText.setText(R.string.wifi_clear_stage_connect);
+        }
+        boolean started = GlassesWifiImporter.startClear(this, wifiImportListener);
+        if (!started) {
+            updateWifiImportUi();
+        }
+    }
+
     private void updateWifiImportUi() {
         if (wifiImportButton == null) {
             return;
         }
         boolean busy = GlassesWifiImporter.isBusy();
-        wifiImportButton.setEnabled(true);
-        wifiImportButton.setText(busy ? R.string.main_wifi_import_cancel : R.string.main_wifi_import);
+        wifiImportButton.setEnabled(!busy || !GlassesWifiImporter.isClearing());
+        wifiImportButton.setText(busy && !GlassesWifiImporter.isClearing()
+                ? R.string.main_wifi_import_cancel : R.string.main_wifi_import);
+        if (wifiClearButton != null) {
+            wifiClearButton.setEnabled(!busy);
+        }
         if (!busy && wifiImportStatusText != null) {
             CharSequence text = wifiImportStatusText.getText();
             if (text == null || text.length() == 0) {
@@ -924,8 +1021,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                                 wifiImportStatusText.setText(text);
                             }
                             if (wifiImportButton != null) {
-                                wifiImportButton.setEnabled(true);
-                                wifiImportButton.setText(R.string.main_wifi_import_cancel);
+                                if (GlassesWifiImporter.isClearing()) {
+                                    wifiImportButton.setEnabled(false);
+                                } else {
+                                    wifiImportButton.setEnabled(true);
+                                    wifiImportButton.setText(R.string.main_wifi_import_cancel);
+                                }
+                            }
+                            if (wifiClearButton != null) {
+                                wifiClearButton.setEnabled(false);
                             }
                         }
                     });
@@ -944,6 +1048,9 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                                 wifiImportButton.setEnabled(true);
                                 wifiImportButton.setText(R.string.main_wifi_import);
                             }
+                            if (wifiClearButton != null) {
+                                wifiClearButton.setEnabled(true);
+                            }
                             Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
                         }
                     });
@@ -960,6 +1067,9 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                             if (wifiImportButton != null) {
                                 wifiImportButton.setEnabled(true);
                                 wifiImportButton.setText(R.string.main_wifi_import);
+                            }
+                            if (wifiClearButton != null) {
+                                wifiClearButton.setEnabled(true);
                             }
                             Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
                         }

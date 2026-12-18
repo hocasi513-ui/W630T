@@ -318,6 +318,28 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
+            <!-- 0.8.2 — 가져온 뒤 안경 메모리 비우기(기본 꺼짐) -->
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/clearAfterImportSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_clear_after_import"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_clear_after_import_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/readNotificationsSwitch"
                 android:layout_width="match_parent"

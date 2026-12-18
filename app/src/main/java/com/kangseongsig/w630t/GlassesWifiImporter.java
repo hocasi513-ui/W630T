@@ -80,12 +80,47 @@ public final class GlassesWifiImporter {
     private static final int HTTP_READ_TIMEOUT_MS = 30_000;
     private static final int LIST_TIMEOUT_MS = 5_000;
     private static final int MAX_LIST_BYTES = 1024 * 1024;
+    /** 0.8.2 — 삭제 명령(0x41 02 05 01)을 보낸 뒤 안경 응답을 기다리는 시간. */
+    private static final long CLEAR_REPLY_TIMEOUT_MS = 5_000L;
+    /** 전송 모드를 끝낸 뒤 안경이 평소 상태로 돌아오기를 조금 기다렸다가 비운다. */
+    private static final long CLEAR_SETTLE_MS = 600L;
+
+    /** 0.8.2 — 지금 작업이 가져오기가 아니라 안경 메모리 비우기인지. */
+    private static volatile boolean clearing;
 
     private GlassesWifiImporter() {
     }
 
     public static boolean isBusy() {
         return BUSY.get();
+    }
+
+    /** 0.8.2 — 진행 중인 작업이 안경 메모리 비우기인지(아니면 가져오기). */
+    public static boolean isClearing() {
+        return clearing;
+    }
+
+    /**
+     * 0.8.2 — 안경 내부 메모리(사진·영상) 전체 삭제(비우기)를 시작한다. Wi-Fi 전송 모드 없이 BLE 로만 한다.
+     * 이미 다른 작업 중이거나 사진을 찍는 중이면 false(또는 onError).
+     */
+    public static boolean startClear(Context context, Listener listener) {
+        if (context == null || listener == null) {
+            return false;
+        }
+        Context app = context.getApplicationContext();
+        if (GlassesCamera.isBusy()) {
+            listener.onError(app.getString(R.string.wifi_import_busy_photo));
+            return false;
+        }
+        if (!BUSY.compareAndSet(false, true)) {
+            return false;
+        }
+        clearing = true;
+        Worker worker = new Worker(app, listener, true);
+        current = worker;
+        worker.start();
+        return true;
     }
 
     /**
@@ -103,7 +138,8 @@ public final class GlassesWifiImporter {
         if (!BUSY.compareAndSet(false, true)) {
             return false;
         }
-        Worker worker = new Worker(app, listener);
+        clearing = false;
+        Worker worker = new Worker(app, listener, false);
         current = worker;
         worker.start();
         return true;
@@ -147,8 +183,11 @@ public final class GlassesWifiImporter {
         private final Context app;
         private final Listener listener;
         private final GlassesBle ble;
+        /** 0.8.2 — true 면 사진 가져오기 없이 안경 메모리 비우기만 한다. */
+        private final boolean clearOnly;
         private final HeyCyanProtocol.FrameReader reader = new HeyCyanProtocol.FrameReader();
-        private final LinkedBlockingQueue<HeyCyanProtocol.Frame> frames = new LinkedBlockingQueue<>();
+        private final LinkedBlockingQueue<HeyCyanProtocol.Frame> frames =
+                new LinkedBlockingQueue<>(64);
 
         private final Object signal = new Object();
         private volatile WifiTransferProtocol.Hotspot announced;
@@ -174,10 +213,11 @@ public final class GlassesWifiImporter {
         private int failed;
         private int skipped;
 
-        Worker(Context app, Listener listener) {
-            super("glasses-wifi-import");
+        Worker(Context app, Listener listener, boolean clearOnly) {
+            super(clearOnly ? "glasses-memory-clear" : "glasses-wifi-import");
             this.app = app;
             this.listener = listener;
+            this.clearOnly = clearOnly;
             this.ble = GlassesBle.get(app);
         }
 
@@ -196,64 +236,100 @@ public final class GlassesWifiImporter {
         public void run() {
             String errorMessage = null;
             String doneMessage = null;
+            boolean autoClear = false;
             try {
                 connectBle();
-                WifiTransferProtocol.Hotspot hotspot = enterTransferMode();
-                joinWithRetry(hotspot);
-                List<WifiTransferProtocol.MediaFile> all = listMedia();
-                Set<String> imported = Prefs.importedMedia(app);
-                List<WifiTransferProtocol.MediaFile> pending =
-                        WifiTransferProtocol.newFiles(all, imported);
-                skipped = Math.max(0, all.size() - pending.size());
-                if (pending.isEmpty()) {
-                    doneMessage = app.getString(R.string.wifi_import_none_new, skipped);
-                } else {
-                    StringBuilder failures = new StringBuilder();
-                    for (int i = 0; i < pending.size(); i++) {
-                        checkCancelled();
-                        WifiTransferProtocol.MediaFile file = pending.get(i);
-                        int percent = 50 + (int) (49.0 * i / pending.size());
-                        stage(app.getString(R.string.wifi_import_progress,
-                                (i + 1), pending.size(), file.name), percent);
-                        GallerySaver.Result result = download(file);
-                        if (result.saved) {
-                            saved++;
-                            Prefs.markMediaImported(app, file.name);
-                        } else {
-                            failed++;
-                            if (failures.length() > 0) {
-                                failures.append(", ");
-                            }
-                            failures.append(file.name);
-                            Log.w(TAG, "download failed: " + file.name + " — " + result.error);
-                        }
+                if (clearOnly) {
+                    String clearError = deleteAllMedia();
+                    if (clearError != null) {
+                        throw new ImportException(clearError);
                     }
-                    if (failed > 0) {
-                        doneMessage = app.getString(R.string.wifi_import_done_with_fail,
-                                saved, skipped, failed);
+                    doneMessage = app.getString(R.string.wifi_clear_done);
+                } else {
+                    WifiTransferProtocol.Hotspot hotspot = enterTransferMode();
+                    joinWithRetry(hotspot);
+                    List<WifiTransferProtocol.MediaFile> all = listMedia();
+                    Set<String> imported = Prefs.importedMedia(app);
+                    List<WifiTransferProtocol.MediaFile> pending =
+                            WifiTransferProtocol.newFiles(all, imported);
+                    skipped = Math.max(0, all.size() - pending.size());
+                    if (pending.isEmpty()) {
+                        doneMessage = app.getString(R.string.wifi_import_none_new, skipped);
                     } else {
-                        doneMessage = app.getString(R.string.wifi_import_done, saved, skipped);
+                        StringBuilder failures = new StringBuilder();
+                        for (int i = 0; i < pending.size(); i++) {
+                            checkCancelled();
+                            WifiTransferProtocol.MediaFile file = pending.get(i);
+                            int percent = 50 + (int) (49.0 * i / pending.size());
+                            stage(app.getString(R.string.wifi_import_progress,
+                                    (i + 1), pending.size(), file.name), percent);
+                            GallerySaver.Result result = download(file);
+                            if (result.saved) {
+                                saved++;
+                                Prefs.markMediaImported(app, file.name);
+                            } else {
+                                failed++;
+                                if (failures.length() > 0) {
+                                    failures.append(", ");
+                                }
+                                failures.append(file.name);
+                                Log.w(TAG, "download failed: " + file.name + " — " + result.error);
+                            }
+                        }
+                        if (failed > 0) {
+                            doneMessage = app.getString(R.string.wifi_import_done_with_fail,
+                                    saved, skipped, failed);
+                        } else {
+                            doneMessage = app.getString(R.string.wifi_import_done, saved, skipped);
+                        }
+                        // 0.8.2 — 새 파일을 모두 받아 갤러리에 저장에 성공했을 때만 안경을 비운다.
+                        autoClear = WifiTransferProtocol.shouldClearAfterImport(
+                                Prefs.clearAfterImport(app), pending.size(), saved, failed, cancelled);
                     }
                 }
             } catch (Cancelled e) {
-                doneMessage = app.getString(R.string.wifi_import_cancelled, saved);
+                doneMessage = clearOnly
+                        ? app.getString(R.string.wifi_clear_cancelled)
+                        : app.getString(R.string.wifi_import_cancelled, saved);
             } catch (ImportException e) {
                 if (cancelled) {
-                    doneMessage = app.getString(R.string.wifi_import_cancelled, saved);
+                    doneMessage = clearOnly
+                            ? app.getString(R.string.wifi_clear_cancelled)
+                            : app.getString(R.string.wifi_import_cancelled, saved);
                 } else {
                     errorMessage = e.getMessage();
                 }
             } catch (Exception e) {
                 Log.w(TAG, "import failed", e);
                 if (cancelled) {
-                    doneMessage = app.getString(R.string.wifi_import_cancelled, saved);
+                    doneMessage = clearOnly
+                            ? app.getString(R.string.wifi_clear_cancelled)
+                            : app.getString(R.string.wifi_import_cancelled, saved);
                 } else {
                     errorMessage = app.getString(R.string.wifi_import_error,
                             e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 }
             } finally {
-                cleanup();
+                // 0.8.2 — 네트워크·전송 모드 정리는 먼저, BLE 알림 수신은 비우기까지 끝낸 뒤에 해제한다.
+                cleanupNetwork();
             }
+            if (autoClear) {
+                try {
+                    sleepQuietly(CLEAR_SETTLE_MS);
+                    String clearError = deleteAllMedia();
+                    if (clearError == null) {
+                        doneMessage = app.getString(R.string.wifi_import_done_cleared, saved, skipped);
+                    } else {
+                        doneMessage = app.getString(R.string.wifi_import_done_cleared_fail,
+                                saved, skipped, clearError);
+                    }
+                } catch (Cancelled e) {
+                    doneMessage = app.getString(R.string.wifi_import_done_cleared_fail,
+                            saved, skipped, app.getString(R.string.wifi_clear_cancelled));
+                }
+            }
+            cleanupBle();
+            clearing = false;
             BUSY.set(false);
             current = null;
             if (errorMessage != null) {
@@ -316,6 +392,10 @@ public final class GlassesWifiImporter {
         private void onFrame(HeyCyanProtocol.Frame frame) {
             if (frame == null) {
                 return;
+            }
+            if (!frames.offer(frame)) {
+                frames.poll();
+                frames.offer(frame);
             }
             if (frame.isRefusal()) {
                 refused = true;
@@ -871,9 +951,44 @@ public final class GlassesWifiImporter {
             }
         }
 
+        // ---- 0.8.2: 안경 내부 메모리 비우기 ----
+
+        /**
+         * 안경 내부 메모리 전체 삭제 명령(0x41 02 05 01)을 BLE 로 보내고 안경 응답(0x41 02 05 …)을 기다린다.
+         * 성공이면 null, 실패면 화면에 보여 줄 문장을 돌려준다.
+         */
+        private String deleteAllMedia() throws Cancelled {
+            stage(app.getString(R.string.wifi_clear_stage_delete), 60);
+            refused = false;
+            frames.clear();
+            ble.write(WifiTransferProtocol.deleteAllMediaFrame());
+            long deadline = SystemClock.uptimeMillis() + CLEAR_REPLY_TIMEOUT_MS;
+            while (true) {
+                checkCancelled();
+                if (refused) {
+                    return app.getString(R.string.wifi_clear_refused);
+                }
+                long remaining = deadline - SystemClock.uptimeMillis();
+                if (remaining <= 0) {
+                    return app.getString(R.string.wifi_clear_timeout);
+                }
+                try {
+                    HeyCyanProtocol.Frame frame =
+                            frames.poll(Math.min(200L, remaining), TimeUnit.MILLISECONDS);
+                    if (frame != null && WifiTransferProtocol.isDeleteMediaReply(frame)) {
+                        return null;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new Cancelled();
+                }
+            }
+        }
+
         // ---- 정리 ----
 
-        private void cleanup() {
+        /** 폰 네트워크 바인딩·전송 모드를 정리한다(폰 인터넷을 가장 먼저 되돌린다). */
+        private void cleanupNetwork() {
             // 1) 폰 인터넷을 가장 먼저 되돌린다: 프로세스 바인딩 원복 + 네트워크 요청 해제.
             ConnectivityManager manager = connectivityManager();
             if (manager != null) {
@@ -891,18 +1006,22 @@ public final class GlassesWifiImporter {
                 removeLegacyNetwork(legacyNetId);
                 legacyNetId = -1;
             }
-            // 2) 안경 BLE 알림 수신과 전송 모드를 끝낸다.
-            if (notifyListenerSet) {
-                notifyListenerSet = false;
-                try {
-                    ble.setNotifyListener(null);
-                } catch (Exception ignored) {
-                }
-            }
+            // 2) 전송 모드를 끝낸다.
             if (transferModeSent) {
                 transferModeSent = false;
                 try {
                     ble.write(WifiTransferProtocol.exitTransferModeFrame());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        /** 안경 BLE 알림 수신을 해제한다. */
+        private void cleanupBle() {
+            if (notifyListenerSet) {
+                notifyListenerSet = false;
+                try {
+                    ble.setNotifyListener(null);
                 } catch (Exception ignored) {
                 }
             }

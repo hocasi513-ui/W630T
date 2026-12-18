@@ -242,6 +242,16 @@
             android:text="@string/main_wifi_import"
             android:textSize="14sp" />
 
+        <!-- 0.8.2 — 안경 내부 메모리 비우기(확인 창을 거쳐 실행) -->
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/wifiClearButton"
+            style="@style/W630T.Button"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="8dp"
+            android:text="@string/main_wifi_clear"
+            android:textSize="14sp" />
+
         <TextView
             android:id="@+id/wifiImportStatusText"
             android:layout_width="match_parent"
