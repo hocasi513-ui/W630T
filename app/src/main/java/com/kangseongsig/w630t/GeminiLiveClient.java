@@ -514,7 +514,7 @@ public class GeminiLiveClient {
             }
         }
         Log.i(TAG, "model fallback " + previous + " -> " + model + " (" + reason + ")");
-        listener.onLiveState(shorten("모델 전환 — " + model + " 으로 다시 연결 중…", 48));
+        listener.onLiveState(shorten("모델 전환 — " + model + " 로 다시 연결 중…", 48));
         main.postDelayed(new Runnable() {
             @Override
             public void run() {
