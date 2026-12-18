@@ -3,6 +3,9 @@ package com.kangseongsig.w630t;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * 앱 설정 저장소. Gemini API 키는 기기 안의 SharedPreferences 에만 저장하고
  * 코드에 하드코딩하지 않는다.
@@ -314,5 +317,41 @@ public final class Prefs {
     /** 현재 고른 호출어로 Vosk 에 넣을 문법 JSON. */
     public static String wakeWordGrammar(Context context) {
         return WakeWordPresets.grammarForSelection(wakeWordId(context), wakeWordCustom(context));
+    }
+
+    /**
+     * 0.8.0 — 안경 카메라로 찍어 물어본 사진을 폰 갤러리(Pictures/AirVoiceAI)에도 저장한다.
+     * 기본값 켜짐.
+     */
+    public static boolean saveGallery(Context context) {
+        return get(context).getBoolean("save_gallery", true);
+    }
+
+    public static void setSaveGallery(Context context, boolean value) {
+        get(context).edit().putBoolean("save_gallery", value).apply();
+    }
+
+    /**
+     * 0.8.0 — 안경 Wi-Fi 로 이미 가져와 갤러리에 저장한 파일 이름들.
+     * 다음에 가져올 때 이 이름은 건너뛴다. 돌려주는 집합은 복사본이라 마음대로 고쳐도 저장되지 않는다.
+     */
+    public static Set<String> importedMedia(Context context) {
+        Set<String> saved = get(context).getStringSet("wifi_imported_media", null);
+        return saved == null ? new HashSet<String>() : new HashSet<>(saved);
+    }
+
+    /** 갤러리에 저장을 마친 파일 이름을 기록한다. */
+    public static void markMediaImported(Context context, String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return;
+        }
+        Set<String> saved = importedMedia(context);
+        saved.add(name.trim());
+        get(context).edit().putStringSet("wifi_imported_media", saved).apply();
+    }
+
+    /** 가져온 기록을 모두 지워 다음에 다시 전부 가져오게 한다. */
+    public static void clearImportedMedia(Context context) {
+        get(context).edit().remove("wifi_imported_media").apply();
     }
 }

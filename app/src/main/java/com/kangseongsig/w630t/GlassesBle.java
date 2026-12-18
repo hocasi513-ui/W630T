@@ -170,6 +170,11 @@ public class GlassesBle {
         return isConnected() && heyCyanReady && notifyChar != null && writeChar != null;
     }
 
+    /** 0.8.0 — 안경 펌웨어 문자열(DIS 0x2a26). 아직 받지 못했으면 null. */
+    public String firmwareVersion() {
+        return firmware;
+    }
+
     public void addListener(Listener listener) {
         if (listener != null && !listeners.contains(listener)) {
             listeners.add(listener);
@@ -792,14 +797,14 @@ public class GlassesBle {
         }
     }
 
-    /** 화면이 닫힐 때. 사진을 찍는 중이면 연결과 알림 수신은 그대로 둔다. */
+    /** 화면이 닫힐 때. 사진을 찍거나 Wi-Fi 로 가져오는 중이면 연결과 알림 수신은 그대로 둔다. */
     public void destroy() {
         stopScan();
         unregisterDiscovery();
         handler.removeCallbacks(connectTimeout);
         pendingLink = null;
         listeners.clear();
-        if (!GlassesCamera.isBusy()) {
+        if (!GlassesCamera.isBusy() && !GlassesWifiImporter.isBusy()) {
             notifyListener = null;
             closeGatt();
         }

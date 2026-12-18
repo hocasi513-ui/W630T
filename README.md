@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.7.9)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.0)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,8 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **📶 안경 사진 가져오기 (0.8.0)** | 메인 화면 **[📶 안경 사진 가져오기]** 를 누르면 안경의 Wi-Fi 전송 모드(핫스팟)를 켜고, 안경 다리 버튼으로 찍어 안경에 저장된 **사진·영상을 안경 Wi-Fi로 받아 폰 갤러리**(`Pictures/AirVoiceAI`, `Movies/AirVoiceAI`)에 저장합니다. 이미 가져온 파일은 건너뛰고 새 파일만 받으며, 진행 상태 표시와 **[취소]** 를 지원합니다. 끝나면 폰 인터넷을 바로 되돌립니다 |
+| **🖼️ 찍은 사진 갤러리 자동 저장 (0.8.0)** | [📸 찍어서 물어보기]·음성 "찍어서 알려줘"로 안경 카메라 사진을 찍을 때 **설정 → [찍은 사진 갤러리에 저장](기본 켜짐)** 이 켜져 있으면 폰 갤러리 `Pictures/AirVoiceAI` 에 JPEG 로 자동 저장합니다 |
 | Gemini Live 실시간 대화 | 개인 API 키로 직접 연결. 하루 사용 시간 제한 없음(구글 API 사용량/요금 기준). 끊기면 세션을 이어서 자동 재연결 |
 | **📸 눈앞 찍어 물어보기** | 안경 카메라로 지금 눈앞을 찍어 Gemini가 설명·번역·읽기를 해 줍니다. 대화 중이면 "지금 보는 거 찍어서 알려줘"라고 말해도 됩니다 |
 | 안경 마이크·스피커 | 블루투스 통화(HFP) 경로로 안경에 대고 말하고 안경으로 답을 듣기. 안경이 없으면 폰 마이크/스피커로 자동 전환 |
@@ -201,6 +203,36 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 📶 안경 사진 가져오기 · 갤러리 저장 (0.8.0)
+
+성식 님이 안경 다리 버튼으로 찍어 안경에 저장된 사진을 폰으로 가져오고, 앱에서 찍은 사진도 폰 갤러리에 남기게 해 달라고 하여 추가했습니다.
+
+### (A) 찍은 사진 폰 갤러리 자동 저장
+
+- 설정 → 편의 기능 → **찍은 사진 갤러리에 저장**(기본 ON).
+- `[📸 찍어서 물어보기]` 및 음성 `look_and_answer` 로 안경 카메라 사진을 받으면 `GallerySaver.saveImage()` 가 Android 10+ `MediaStore.Images.Media` (`RELATIVE_PATH = Pictures/AirVoiceAI/`, `IS_PENDING=1` → 쓰기 → `IS_PENDING=0`, 실패 시 행 삭제)에 저장합니다. Android 9 이하는 `Pictures/AirVoiceAI` 폴더에 쓰고 MediaScanner 로 알립니다.
+- 파일 이름은 `AVAI_yyyyMMdd_HHmmss_SSS.jpg`.
+
+### (B) 안경 Wi-Fi 사진·영상 가져오기
+
+- **`WifiTransferProtocol.java`** — 안경 BLE 규약을 순수 자바로 옮김(벤더 AAR 없음):
+  - 전송 모드(핫스팟) `0x41` `{02 01 04 02}` · C11M10A 2.4GHz `{02 01 04 02 02}` · 종료 `{02 01 09}`
+  - 핫스팟 알림 `0x41` `02 01 04 <state> <ssidLen u16> <pskLen u16> <ssid> <psk>` 파서, 기기 알림 `0x73` type 8(안경 IPv4)·type 9(Wi-Fi 오류) 파서, 안경이 이름을 알려 주지 않을 때의 이름 규칙(벤더 규칙), `media.config` / `vf_list.txt` 목록 파서, 새 파일 고르기
+- **`GlassesWifiImporter.java`** — 작업 스레드 전체 흐름:
+  1. BLE 연결 → 전송 모드 명령 → 핫스팟 SSID/비밀번호 수신(최대 6초, 없으면 벤더 규칙으로 유추)
+  2. Android 10+ `WifiNetworkSpecifier`(WPA2) 로 안경 핫스팟에 연결 → `bindProcessToNetwork(network)` 로 모바일 데이터가 켜져 있어도 안경 HTTP 서버와 통신. Android 9 이하는 `WifiManager` 로 연결. 연결이 첫 시도에 실패하면 핫스팟을 한 번 새로 켜서 다시 시도
+  3. 안경 IP: BLE 알림 → 핫스팟 게이트웨이 → 흔한 게이트웨이 순으로 후보를 골라 `GET /files/media.config`(또는 AQC `vf_list.txt`) 목록 요청(응답이 없으면 최대 3회 재시도)
+  4. 이미 가져온 이름(SharedPreferences `wifi_imported_media`)은 건너뛰고 새 사진·영상만 내려받아 MediaStore `Pictures/AirVoiceAI` / `Movies/AirVoiceAI` 에 저장
+  5. **정리(항상)**: `bindProcessToNetwork(null)` · `unregisterNetworkCallback` · 전송 모드 종료(`02 01 09`) — 끝나거나 취소·오류가 나면 폰 인터넷이 바로 돌아옵니다
+- 메인 화면 **[📶 안경 사진 가져오기]** 카드: 진행 상태 문구(1/5~5/5, 파일별 진행) 표시, 진행 중에는 **[취소]** 로 전환.
+- 권한: `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, `CHANGE_NETWORK_STATE`, `NEARBY_WIFI_DEVICES`(Android 13+, 런타임), `WRITE_EXTERNAL_STORAGE`(Android 9 이하만).
+- **실기기 미검증**: W630T 실제 안경에서의 핫스팟 이름/비밀번호 알림, Wi-Fi 연결 창, HTTP 목록·다운로드가 실제로 동작하는지는 아직 실기기로 확인하지 못했습니다(규약·파서·저장 로직은 단위 시험으로 검증).
+
+### 검증
+
+- `gradle :app:testDebugUnitTest` **142개 전부 통과** — 새 시험 `WifiTransferProtocolTest` 14개, `GallerySaverTest` 12개, `GalleryUiTest` 4개
+- `gradle :app:lintDebug` **오류 0건**, `:app:assembleDebug` 성공(versionName `0.8.0`, versionCode `18`), 서명 키·`applicationId` 동일
 
 ## 🏷️ 앱 이름 `에어 보이스 AI` 로 변경 (0.7.9)
 
@@ -498,6 +530,7 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
   - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`
   - 촬영: `0x41` + `{02,01,06,q,q}`(화질) → `{02,01,01}`(사진), 사진 조각 요청 `0xFD` + `{01,idxLo,idxHi}`, 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터
+  - Wi-Fi 전송(0.8.0): 전송 모드 `0x41` `{02,01,04,02}` → 핫스팟 알림 `0x41` `02 01 04 <state> <ssidLen> <pskLen> <ssid> <psk>`, 기기 알림 `0x73` type 8 = 안경 IPv4, HTTP `http://<ip>/files/media.config` → `http://<ip>/files/<name>`, 종료 `0x41` `{02,01,09}`
   - 안드로이드 벤더 SDK(AAR)는 쓰지 않고 이 규약을 직접 구현했습니다(`HeyCyanProtocol.java`).
 - **오디오 라우팅**: HFP. Android 12+ `AudioManager.getAvailableCommunicationDevices()` → `setCommunicationDevice(SCO)`, 그 아래는 `startBluetoothSco()`
 - **통역 라우팅**: 통화 트랙(안경) + 미디어 트랙(폰 스피커)을 동시에 열어 두고 자막 언어에 따라 갈아탐. `AudioEngine.setOutputRoute()` / `LangDetect` / `InterpreterActivity`

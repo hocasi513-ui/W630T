@@ -296,6 +296,28 @@
                 android:layout_height="wrap_content"
                 android:text="@string/settings_assist_label" />
 
+            <!-- 0.8.0 — 찍은 사진 갤러리 자동 저장 -->
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/saveGallerySwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_save_gallery"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_save_gallery_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/readNotificationsSwitch"
                 android:layout_width="match_parent"

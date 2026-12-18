@@ -35,6 +35,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final String TAG = "MainActivity";
     private static final int REQUEST_PERMISSIONS = 101;
     private static final int REQUEST_CAMERA = 103;
+    private static final int REQUEST_WIFI_IMPORT = 104;
 
     private TextView statusText;
     private View statusDot;
@@ -53,6 +54,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView wakeTitleText;
     private TextView wakeStatusText;
     private Button exitButton;
+    /** 0.8.0 — 안경 Wi-Fi 사진·영상 가져오기. */
+    private Button wifiImportButton;
+    private TextView wifiImportStatusText;
+    private boolean pendingWifiImport = false;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -84,6 +89,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         wakeTitleText = findViewById(R.id.wakeTitleText);
         wakeStatusText = findViewById(R.id.wakeStatusText);
         exitButton = findViewById(R.id.exitButton);
+        wifiImportButton = findViewById(R.id.wifiImportButton);
+        wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
+
+        if (wifiImportButton != null) {
+            wifiImportButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleWifiImport();
+                }
+            });
+        }
 
         // 0.7.1 — [⏻ 앱 완전 종료]: 대화·호출어·카메라를 모두 끄고 앱을 닫는다.
         if (exitButton != null) {
@@ -186,6 +202,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         updateInterpreterButton();
         updateCameraUi();
         updateWakeUi();
+        updateWifiImportUi();
         ensurePermissions();
         showLastCrashIfAny();
     }
@@ -222,6 +239,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
         updateCameraUi();
         updateWakeUi();
+        updateWifiImportUi();
         // 앱이 오래전에 꺼져 호출 대기가 멈춰 있으면 스위치 상태에 맞춰 다시 켜 둔다.
         // (다른 앱이 마이크를 쓰는 중이면 서비스가 알아서 기다린다)
         if (Prefs.wakeWord(this) && !LiveSessionService.isRunning()
@@ -250,6 +268,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     @Override
     protected void onDestroy() {
         AppExit.detach(this);
+        // 가져오기 중에 화면이 닫히면 네트워크 바인딩·전송 모드를 정리하게 멈춘다.
+        if (GlassesWifiImporter.isBusy()) {
+            GlassesWifiImporter.cancel();
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -394,6 +416,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS);
+            permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         }
         return permissions.toArray(new String[0]);
     }
@@ -436,6 +462,21 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 pendingCameraOn = false;
                 Toast.makeText(this, R.string.camera_permission, Toast.LENGTH_LONG).show();
                 updateCameraUi();
+            }
+            return;
+        }
+        if (requestCode == REQUEST_WIFI_IMPORT) {
+            if (pendingWifiImport) {
+                pendingWifiImport = false;
+                if (missingWifiImportPermissions().length == 0) {
+                    startWifiImport();
+                } else {
+                    if (wifiImportStatusText != null) {
+                        wifiImportStatusText.setText(R.string.wifi_import_need_permission);
+                    }
+                    Toast.makeText(this, R.string.wifi_import_need_permission, Toast.LENGTH_LONG).show();
+                    updateWifiImportUi();
+                }
             }
             return;
         }
@@ -785,6 +826,146 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             });
         }
     };
+
+    // ---- 0.8.0: 안경 Wi-Fi 사진·영상 가져오기 ----
+
+    /** 안경 Wi-Fi 가져오기에만 필요한 권한 중 아직 허용되지 않은 것. */
+    private String[] missingWifiImportPermissions() {
+        List<String> missing = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES)
+                != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            }
+        }
+        return missing.toArray(new String[0]);
+    }
+
+    private void toggleWifiImport() {
+        if (GlassesWifiImporter.isBusy()) {
+            GlassesWifiImporter.cancel();
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.wifi_import_cancelling);
+            }
+            if (wifiImportButton != null) {
+                wifiImportButton.setEnabled(false);
+            }
+            return;
+        }
+        if (GlassesCamera.isBusy()) {
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.wifi_import_busy_photo);
+            }
+            return;
+        }
+        String name = Prefs.glassesName(this);
+        String address = Prefs.glassesAddress(this);
+        if ((address == null || address.isEmpty()) && (name == null || name.isEmpty())) {
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.wifi_import_no_glasses);
+            }
+            return;
+        }
+        String[] missing = missingWifiImportPermissions();
+        if (missing.length > 0) {
+            pendingWifiImport = true;
+            ActivityCompat.requestPermissions(this, missing, REQUEST_WIFI_IMPORT);
+            return;
+        }
+        startWifiImport();
+    }
+
+    private void startWifiImport() {
+        if (wifiImportButton != null) {
+            wifiImportButton.setEnabled(true);
+            wifiImportButton.setText(R.string.main_wifi_import_cancel);
+        }
+        if (wifiImportStatusText != null) {
+            wifiImportStatusText.setText(R.string.wifi_import_stage_connect);
+        }
+        boolean started = GlassesWifiImporter.start(this, wifiImportListener);
+        if (!started) {
+            updateWifiImportUi();
+        }
+    }
+
+    private void updateWifiImportUi() {
+        if (wifiImportButton == null) {
+            return;
+        }
+        boolean busy = GlassesWifiImporter.isBusy();
+        wifiImportButton.setEnabled(true);
+        wifiImportButton.setText(busy ? R.string.main_wifi_import_cancel : R.string.main_wifi_import);
+        if (!busy && wifiImportStatusText != null) {
+            CharSequence text = wifiImportStatusText.getText();
+            if (text == null || text.length() == 0) {
+                wifiImportStatusText.setText(R.string.wifi_import_hint);
+            }
+        }
+    }
+
+    private final GlassesWifiImporter.Listener wifiImportListener =
+            new GlassesWifiImporter.Listener() {
+                @Override
+                public void onStage(final String text, final int percent) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (wifiImportStatusText != null) {
+                                wifiImportStatusText.setText(text);
+                            }
+                            if (wifiImportButton != null) {
+                                wifiImportButton.setEnabled(true);
+                                wifiImportButton.setText(R.string.main_wifi_import_cancel);
+                            }
+                        }
+                    });
+                }
+
+                @Override
+                public void onDone(final int saved, final int failed, final int skipped,
+                                   final String message) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (wifiImportStatusText != null) {
+                                wifiImportStatusText.setText(message);
+                            }
+                            if (wifiImportButton != null) {
+                                wifiImportButton.setEnabled(true);
+                                wifiImportButton.setText(R.string.main_wifi_import);
+                            }
+                            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(final String message) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (wifiImportStatusText != null) {
+                                wifiImportStatusText.setText(message);
+                            }
+                            if (wifiImportButton != null) {
+                                wifiImportButton.setEnabled(true);
+                                wifiImportButton.setText(R.string.main_wifi_import);
+                            }
+                            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            };
 
     private void checkGlasses() {
         glassesText.setText("안경 상태 확인 중…");

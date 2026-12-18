@@ -50,6 +50,10 @@ public final class PhotoAsk {
         final Context app = context.getApplicationContext();
         final String ask = (question == null || question.trim().isEmpty())
                 ? DEFAULT_QUESTION : question.trim();
+        if (GlassesWifiImporter.isBusy()) {
+            ui.onError(app.getString(R.string.wifi_import_busy_photo));
+            return false;
+        }
         boolean started = GlassesCamera.capture(app, Prefs.photoQuality(app),
                 new GlassesCamera.Stage() {
                     @Override
@@ -60,6 +64,17 @@ public final class PhotoAsk {
                 new GlassesCamera.Callback() {
                     @Override
                     public void onPhoto(final byte[] jpeg) {
+                        // 0.8.0 — 찍어서 물어본 사진을 폰 갤러리(Pictures/AirVoiceAI)에도 저장한다.
+                        // (글래스 카메라 스레드에서 불리므로 MediaStore 쓰기가 화면을 막지 않는다)
+                        if (Prefs.saveGallery(app)) {
+                            GallerySaver.Result saved =
+                                    GallerySaver.saveImage(app, jpeg, System.currentTimeMillis());
+                            if (saved.saved) {
+                                Log.i(TAG, "gallery saved: " + saved.displayName);
+                            } else {
+                                Log.w(TAG, "gallery save failed: " + saved.error);
+                            }
+                        }
                         answer(app, jpeg, ask, live, ui);
                     }
 

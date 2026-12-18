@@ -39,6 +39,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private SwitchCompat routeGlassesSwitch;
     private SwitchCompat readNotificationsSwitch;
     private SwitchCompat voiceCommandsSwitch;
+    private SwitchCompat saveGallerySwitch;
     private TextView glassesInfo;
     private LinearLayout glassesCandidates;
     private final Map<String, String> foundGlasses = new LinkedHashMap<>();
@@ -62,6 +63,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         routeGlassesSwitch = findViewById(R.id.routeGlassesSwitch);
         readNotificationsSwitch = findViewById(R.id.readNotificationsSwitch);
         voiceCommandsSwitch = findViewById(R.id.voiceCommandsSwitch);
+        saveGallerySwitch = findViewById(R.id.saveGallerySwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
         glassesCandidates = findViewById(R.id.glassesCandidates);
 
@@ -78,6 +80,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         routeGlassesSwitch.setChecked(Prefs.routeGlasses(this));
         readNotificationsSwitch.setChecked(Prefs.readNotifications(this));
         voiceCommandsSwitch.setChecked(Prefs.voiceCommands(this));
+        if (saveGallerySwitch != null) {
+            saveGallerySwitch.setChecked(Prefs.saveGallery(this));
+        }
         selectModel(Prefs.model(this));
         selectWakeWord(Prefs.wakeWordId(this), Prefs.wakeWordCustom(this));
         updateGlassesInfo();
@@ -284,6 +289,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         Prefs.setRouteGlasses(this, routeGlassesSwitch.isChecked());
         Prefs.setReadNotifications(this, readNotificationsSwitch.isChecked());
         Prefs.setVoiceCommands(this, voiceCommandsSwitch.isChecked());
+        if (saveGallerySwitch != null) {
+            Prefs.setSaveGallery(this, saveGallerySwitch.isChecked());
+        }
 
         // 호출 대기가 켜져 있으면 서비스가 새 호출어로 바로 다시 듣는다.
         if (Prefs.wakeWord(this)) {
