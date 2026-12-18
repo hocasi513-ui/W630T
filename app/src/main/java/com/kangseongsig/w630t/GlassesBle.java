@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -18,6 +19,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
@@ -26,16 +28,24 @@ import android.util.Log;
 import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * W630T(HeyCyan 계열) 안경의 BLE 상태 확인과 블루투스 클래식 페어링을 담당한다.
+ * W630T(HeyCyan 계열) 안경의 BLE 연결을 혼자 맡는 클래스.
  *
- * HeyCyan 계열 안경은 BLE 서비스 de5bf728-d711-4e47-af26-65e3012a5dc7 을 광고/노출한다.
- * 이 앱은 상태 확인(연결 여부, 배터리, 펌웨어)만 하고, 소리는 블루투스 통화(HFP) 경로로 보낸다.
- * 배터리·펌웨어는 표준 GATT 서비스(Battery 0x180F, Device Information 0x180A)가 있을 때만 읽는다.
+ * HeyCyan 계열 안경은 BLE 서비스 de5bf728-d711-4e47-af26-65e3012a5dc7 을 광고한다.
+ *   - 쓰기 de5bf72a (WRITE NO RESPONSE) : 명령 프레임을 보낸다
+ *   - 알림 de5bf729                      : 명령 응답과 사진 조각이 온다
+ * 소리는 블루투스 통화(HFP) 경로로 보내고, 이 연결은 상태 확인과 사진 촬영에 쓴다.
+ *
+ * 한 프로세스에 GATT 연결은 하나만 둔다(안경은 상대가 하나만 붙기를 기대한다).
+ * 그래서 {@link #get(Context)} 로 같은 인스턴스를 나눠 쓴다.
  */
 public class GlassesBle {
 
@@ -49,8 +59,25 @@ public class GlassesBle {
         void onNote(String text);
     }
 
+    /** 연결이 준비됐는지(또는 실패했는지) 한 번 알려 주는 콜백. */
+    public interface LinkListener {
+        void onLink(boolean ready, String message);
+    }
+
+    /** 안경이 보낸 알림 원본 바이트. */
+    public interface NotifyListener {
+        void onNotify(byte[] value);
+    }
+
     public static final UUID SERVICE_HEYCYAN =
             UUID.fromString("de5bf728-d711-4e47-af26-65e3012a5dc7");
+    public static final UUID CHAR_HEYCYAN_NOTIFY =
+            UUID.fromString("de5bf729-d711-4e47-af26-65e3012a5dc7");
+    public static final UUID CHAR_HEYCYAN_WRITE =
+            UUID.fromString("de5bf72a-d711-4e47-af26-65e3012a5dc7");
+    private static final UUID CHAR_CCCD =
+            UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
     private static final UUID SERVICE_BATTERY =
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
     private static final UUID CHAR_BATTERY_LEVEL =
@@ -62,13 +89,32 @@ public class GlassesBle {
     private static final UUID CHAR_MODEL =
             UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb");
 
+    private static final long CONNECT_TIMEOUT_MS = 15_000L;
+    private static final int WANTED_MTU = 517;
+
+    private static GlassesBle shared;
+
+    public static synchronized GlassesBle get(Context context) {
+        if (shared == null) {
+            shared = new GlassesBle(context.getApplicationContext());
+        }
+        return shared;
+    }
+
     private final Context context;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final ExecutorService writeExecutor = Executors.newSingleThreadExecutor();
 
     private BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
-    private Listener listener;
+    private volatile BluetoothGattCharacteristic notifyChar;
+    private volatile BluetoothGattCharacteristic writeChar;
+    private volatile NotifyListener notifyListener;
+    private volatile boolean connected = false;
+    private volatile boolean heyCyanReady = false;
+    private volatile int mtu = 23;
 
     private Integer batteryPercent = null;
     private String firmware = null;
@@ -76,6 +122,7 @@ public class GlassesBle {
     private String deviceName = null;
 
     private boolean receiverRegistered = false;
+    private LinkListener pendingLink;
 
     private final Runnable stopScanRunnable = new Runnable() {
         @Override
@@ -84,8 +131,15 @@ public class GlassesBle {
         }
     };
 
-    public GlassesBle(Context context) {
-        this.context = context.getApplicationContext();
+    private final Runnable connectTimeout = new Runnable() {
+        @Override
+        public void run() {
+            completeLink(false, "안경 연결 시간이 초과되었습니다. 안경 전원과 거리를 확인해 주세요.");
+        }
+    };
+
+    private GlassesBle(Context context) {
+        this.context = context;
     }
 
     public static boolean looksLikeGlasses(String name) {
@@ -104,11 +158,34 @@ public class GlassesBle {
         return adapter;
     }
 
+    public boolean isConnected() {
+        return connected && gatt != null;
+    }
+
+    /** 안경 서비스(de5bf728)와 두 특성이 준비됐는지. 사진 촬영은 이게 참이어야 한다. */
+    public boolean isHeyCyanReady() {
+        return isConnected() && heyCyanReady && notifyChar != null && writeChar != null;
+    }
+
+    public void addListener(Listener listener) {
+        if (listener != null && !listeners.contains(listener)) {
+            listeners.add(listener);
+        }
+    }
+
+    public void removeListener(Listener listener) {
+        listeners.remove(listener);
+    }
+
+    public void setNotifyListener(NotifyListener listener) {
+        notifyListener = listener;
+    }
+
     public void startScan(Listener listener) {
-        this.listener = listener;
+        addListener(listener);
         BluetoothAdapter bt = adapter();
         if (bt == null || !bt.isEnabled()) {
-            listener.onNote("블루투스가 꺼져 있습니다. 블루투스를 켜 주세요.");
+            note("블루투스가 꺼져 있습니다. 블루투스를 켜 주세요.");
             return;
         }
         try {
@@ -117,7 +194,7 @@ public class GlassesBle {
             scanner = null;
         }
         if (scanner == null) {
-            listener.onNote("블루투스 검색을 시작할 수 없습니다. 권한을 확인해 주세요.");
+            note("블루투스 검색을 시작할 수 없습니다. 권한을 확인해 주세요.");
             return;
         }
 
@@ -133,14 +210,14 @@ public class GlassesBle {
         try {
             scanner.startScan(filters, settings, scanCallback);
         } catch (SecurityException e) {
-            listener.onNote("블루투스 검색 권한이 없습니다.");
+            note("블루투스 검색 권한이 없습니다.");
             return;
         }
-        listener.onScan(true);
+        scan(true);
         handler.postDelayed(stopScanRunnable, 12_000L);
     }
 
-    @android.annotation.SuppressLint("MissingPermission")
+    @SuppressLint("MissingPermission")
     public void stopScan() {
         handler.removeCallbacks(stopScanRunnable);
         BluetoothLeScanner current = scanner;
@@ -151,9 +228,7 @@ public class GlassesBle {
             } catch (Exception ignored) {
             }
         }
-        if (listener != null) {
-            listener.onScan(false);
-        }
+        scan(false);
     }
 
     private final ScanCallback scanCallback = new ScanCallback() {
@@ -171,21 +246,58 @@ public class GlassesBle {
             }
             Prefs.setGlasses(context, name, safeAddress(device));
             stopScan();
-            if (listener != null) {
-                listener.onNote("안경을 찾았습니다: " + name + " (" + safeAddress(device) + ")");
-            }
+            note("안경을 찾았습니다: " + name + " (" + safeAddress(device) + ")");
             connect(device);
         }
 
         @Override
         public void onScanFailed(int errorCode) {
             Log.w(TAG, "scan failed: " + errorCode);
-            if (listener != null) {
-                listener.onNote("블루투스 검색 실패 (코드 " + errorCode + ")");
-                listener.onScan(false);
-            }
+            note("블루투스 검색 실패 (코드 " + errorCode + ")");
+            scan(false);
         }
     };
+
+    /**
+     * 저장된 안경으로 연결하고, 명령 준비까지 끝나면 [LinkListener] 를 한 번 부른다.
+     * 이미 붙어 있으면 바로 알려 준다.
+     */
+    public void ensureConnected(LinkListener listener) {
+        if (isHeyCyanReady()) {
+            listener.onLink(true, "안경에 이미 연결되어 있습니다");
+            return;
+        }
+        pendingLink = listener;
+        handler.removeCallbacks(connectTimeout);
+        handler.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS);
+        if (isConnected()) {
+            // BLE 는 붙었는데 서비스/특성이 아직이면 한 번 더 확인한다.
+            try {
+                if (gatt != null) {
+                    gatt.discoverServices();
+                }
+            } catch (SecurityException e) {
+                Log.w(TAG, "discoverServices denied", e);
+            }
+            return;
+        }
+        String address = Prefs.glassesAddress(context);
+        BluetoothAdapter bt = adapter();
+        if (bt == null || !bt.isEnabled()) {
+            completeLink(false, "블루투스가 꺼져 있습니다. 블루투스를 켜 주세요.");
+            return;
+        }
+        if (address == null || address.isEmpty()) {
+            note("저장된 안경이 없습니다. 안경을 찾습니다…");
+            startScan(null);
+            return;
+        }
+        try {
+            connect(bt.getRemoteDevice(address));
+        } catch (Exception e) {
+            completeLink(false, "안경 주소로 연결하지 못했습니다: " + e.getMessage());
+        }
+    }
 
     @SuppressLint("MissingPermission")
     public void connectToSaved() {
@@ -208,10 +320,13 @@ public class GlassesBle {
         batteryPercent = null;
         firmware = null;
         model = null;
+        heyCyanReady = false;
+        connected = false;
         try {
             gatt = device.connectGatt(context, false, gattCallback);
         } catch (SecurityException e) {
             Log.w(TAG, "connectGatt denied", e);
+            completeLink(false, "블루투스 연결 권한이 없습니다.");
         }
     }
 
@@ -220,20 +335,45 @@ public class GlassesBle {
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             Log.i(TAG, "gatt state " + newState + " status " + status);
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                connected = true;
                 try {
                     g.discoverServices();
                 } catch (SecurityException e) {
                     Log.w(TAG, "discoverServices denied", e);
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                connected = false;
+                heyCyanReady = false;
                 report("안경 BLE 연결이 끊겼습니다");
+                completeLink(false, "안경 연결이 끊겼습니다. 안경 전원을 확인해 주세요.");
             }
         }
 
         @Override
         public void onServicesDiscovered(BluetoothGatt g, int status) {
-            boolean heyCyan = g.getService(SERVICE_HEYCYAN) != null;
-            Log.i(TAG, "services discovered, heycyan service=" + heyCyan);
+            BluetoothGattService heyCyan = g.getService(SERVICE_HEYCYAN);
+            Log.i(TAG, "services discovered, heycyan service=" + (heyCyan != null));
+
+            if (heyCyan != null) {
+                BluetoothGattCharacteristic notify = heyCyan.getCharacteristic(CHAR_HEYCYAN_NOTIFY);
+                BluetoothGattCharacteristic write = heyCyan.getCharacteristic(CHAR_HEYCYAN_WRITE);
+                if (notify != null) {
+                    notifyChar = notify;
+                    enableNotifications(g, notify);
+                }
+                if (write != null) {
+                    writeChar = write;
+                }
+                heyCyanReady = notify != null && write != null;
+                try {
+                    g.requestMtu(WANTED_MTU);
+                } catch (SecurityException e) {
+                    Log.w(TAG, "requestMtu denied", e);
+                }
+                report("안경 연결됨 · 촬영 준비 " + (heyCyanReady ? "완료" : "일부 없음"));
+            } else {
+                report("안경 서비스를 찾지 못했습니다");
+            }
 
             BluetoothGattService batteryService = g.getService(SERVICE_BATTERY);
             if (batteryService != null) {
@@ -267,7 +407,20 @@ public class GlassesBle {
                     }
                 }
             }
-            report("안경 BLE 연결됨" + (heyCyan ? " (HeyCyan 서비스 확인)" : ""));
+
+            if (isHeyCyanReady()) {
+                completeLink(true, "안경 연결 준비 완료");
+            } else if (heyCyan == null) {
+                completeLink(false, "안경 서비스(de5bf728)를 찾지 못했습니다. 다른 앱이 연결 중인지 확인해 주세요.");
+            }
+        }
+
+        @Override
+        public void onMtuChanged(BluetoothGatt g, int newMtu, int status) {
+            if (status == BluetoothGatt.GATT_SUCCESS && newMtu > 23) {
+                mtu = newMtu;
+            }
+            Log.i(TAG, "mtu changed to " + newMtu + " status " + status);
         }
 
         @Override
@@ -290,7 +443,124 @@ public class GlassesBle {
                 report("모델 " + model);
             }
         }
+
+        @Override
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic characteristic,
+                                            byte[] value) {
+            dispatchNotify(characteristic, value);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic characteristic) {
+            dispatchNotify(characteristic, characteristic != null ? characteristic.getValue() : null);
+        }
     };
+
+    private void dispatchNotify(BluetoothGattCharacteristic characteristic, byte[] value) {
+        if (characteristic == null || value == null || value.length == 0) {
+            return;
+        }
+        if (!CHAR_HEYCYAN_NOTIFY.equals(characteristic.getUuid())) {
+            return;
+        }
+        NotifyListener listener = notifyListener;
+        if (listener != null) {
+            try {
+                listener.onNotify(Arrays.copyOf(value, value.length));
+            } catch (Exception e) {
+                Log.w(TAG, "notify listener failed", e);
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void enableNotifications(BluetoothGatt g, BluetoothGattCharacteristic characteristic) {
+        try {
+            g.setCharacteristicNotification(characteristic, true);
+        } catch (SecurityException e) {
+            Log.w(TAG, "setCharacteristicNotification denied", e);
+        }
+        BluetoothGattDescriptor cccd = characteristic.getDescriptor(CHAR_CCCD);
+        if (cccd == null) {
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+            } else {
+                cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                g.writeDescriptor(cccd);
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "writeDescriptor denied", e);
+        }
+    }
+
+    /**
+     * 안경으로 명령 프레임을 보낸다. MTU 에 맞춰 잘라서 차례로 쓴다.
+     * 사진 요청은 8~9바이트라 한 번에 나간다.
+     */
+    public void write(byte[] frame) {
+        if (frame == null || frame.length == 0) {
+            return;
+        }
+        final BluetoothGatt g = gatt;
+        final BluetoothGattCharacteristic ch = writeChar;
+        if (g == null || ch == null) {
+            Log.w(TAG, "write skipped: link is not ready");
+            return;
+        }
+        writeExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                int chunkSize = Math.max(20, mtu - 3);
+                for (int offset = 0; offset < frame.length; offset += chunkSize) {
+                    int end = Math.min(frame.length, offset + chunkSize);
+                    byte[] part = Arrays.copyOfRange(frame, offset, end);
+                    try {
+                        boolean ok;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            int status = g.writeCharacteristic(ch, part,
+                                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                            ok = status == 0; // BluetoothStatusCodes.SUCCESS
+                        } else {
+                            ch.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                            ch.setValue(part);
+                            ok = g.writeCharacteristic(ch);
+                        }
+                        if (!ok) {
+                            Log.w(TAG, "writeCharacteristic returned false");
+                        }
+                    } catch (SecurityException e) {
+                        Log.w(TAG, "write denied", e);
+                        return;
+                    } catch (Exception e) {
+                        Log.w(TAG, "write failed", e);
+                        return;
+                    }
+                    sleep(12);
+                }
+            }
+        });
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void completeLink(boolean ready, String message) {
+        handler.removeCallbacks(connectTimeout);
+        LinkListener listener = pendingLink;
+        pendingLink = null;
+        if (listener != null) {
+            listener.onLink(ready, message);
+        }
+    }
 
     private void report(String extra) {
         StringBuilder builder = new StringBuilder();
@@ -309,8 +579,30 @@ public class GlassesBle {
         handler.post(new Runnable() {
             @Override
             public void run() {
-                if (listener != null) {
+                for (Listener listener : listeners) {
                     listener.onStatus(summary);
+                }
+            }
+        });
+    }
+
+    private void note(final String text) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener listener : listeners) {
+                    listener.onNote(text);
+                }
+            }
+        });
+    }
+
+    private void scan(final boolean scanning) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener listener : listeners) {
+                    listener.onScan(scanning);
                 }
             }
         });
@@ -321,16 +613,16 @@ public class GlassesBle {
      * 기존 앱(Prism Pro 등)으로 한 번 페어링한 적이 있으면 이미 목록에 있다.
      */
     public void startClassicPairing(Listener listener) {
-        this.listener = listener;
+        addListener(listener);
         BluetoothAdapter bt = adapter();
         if (bt == null || !bt.isEnabled()) {
-            listener.onNote("블루투스가 꺼져 있습니다.");
+            note("블루투스가 꺼져 있습니다.");
             return;
         }
 
         String bonded = AudioRouter.bondedGlassesSummary(context);
         if (bonded != null && !bonded.isEmpty()) {
-            listener.onNote("이미 페어링된 안경: " + bonded);
+            note("이미 페어링된 안경: " + bonded);
             return;
         }
 
@@ -349,11 +641,11 @@ public class GlassesBle {
                 bt.cancelDiscovery();
             }
             boolean started = bt.startDiscovery();
-            listener.onNote(started
+            note(started
                     ? "블루투스 기기를 찾는 중입니다. 안경 전원을 켜 두세요."
                     : "블루투스 검색을 시작하지 못했습니다.");
         } catch (SecurityException e) {
-            listener.onNote("블루투스 권한이 없습니다.");
+            note("블루투스 권한이 없습니다.");
         }
         handler.postDelayed(new Runnable() {
             @Override
@@ -368,9 +660,7 @@ public class GlassesBle {
         public void onReceive(Context ctx, Intent intent) {
             String action = intent.getAction();
             if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
-                if (listener != null) {
-                    listener.onNote("블루투스 검색이 끝났습니다. 안경이 보이지 않으면 다시 시도해 주세요.");
-                }
+                note("블루투스 검색이 끝났습니다. 안경이 보이지 않으면 다시 시도해 주세요.");
                 unregisterDiscovery();
                 return;
             }
@@ -397,13 +687,9 @@ public class GlassesBle {
                 }
                 Prefs.setGlasses(context, name, safeAddress(device));
                 device.createBond();
-                if (listener != null) {
-                    listener.onNote("페어링 요청을 보냈습니다: " + name + " — 폰 화면의 확인 창을 눌러 주세요.");
-                }
+                note("페어링 요청을 보냈습니다: " + name + " — 폰 화면의 확인 창을 눌러 주세요.");
             } catch (SecurityException e) {
-                if (listener != null) {
-                    listener.onNote("페어링 권한이 없습니다.");
-                }
+                note("페어링 권한이 없습니다.");
             }
             unregisterDiscovery();
         }
@@ -437,10 +723,14 @@ public class GlassesBle {
         }
     }
 
-    @android.annotation.SuppressLint("MissingPermission")
+    @SuppressLint("MissingPermission")
     public void closeGatt() {
         BluetoothGatt g = gatt;
         gatt = null;
+        connected = false;
+        heyCyanReady = false;
+        notifyChar = null;
+        writeChar = null;
         if (g != null) {
             try {
                 g.disconnect();
@@ -453,11 +743,16 @@ public class GlassesBle {
         }
     }
 
+    /** 화면이 닫힐 때. 사진을 찍는 중이면 연결과 알림 수신은 그대로 둔다. */
     public void destroy() {
         stopScan();
         unregisterDiscovery();
-        closeGatt();
-        handler.removeCallbacksAndMessages(null);
-        listener = null;
+        handler.removeCallbacks(connectTimeout);
+        pendingLink = null;
+        listeners.clear();
+        if (!GlassesCamera.isBusy()) {
+            notifyListener = null;
+            closeGatt();
+        }
     }
 }

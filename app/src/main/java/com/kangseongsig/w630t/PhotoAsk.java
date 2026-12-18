@@ -1,0 +1,111 @@
+package com.kangseongsig.w630t;
+
+import android.content.Context;
+import android.util.Log;
+
+/**
+ * "눈앞 찍어 물어보기" 한 번의 흐름을 맡는다.
+ *
+ *   1) 안경 연결 → 2) 촬영 명령 → 3) 사진 받기 → 4) Gemini 에게 묻기
+ *
+ * 4단계는 두 갈래다.
+ *   - Live 대화가 켜져 있으면: 사진을 그 세션에 그대로 넣고 음성 답변을 받는다(안경 스피커로 들린다).
+ *   - 아니면: Gemini REST 로 답을 받아 화면에 보여 주고 TTS 로 읽어 준다.
+ */
+public final class PhotoAsk {
+
+    private static final String TAG = "PhotoAsk";
+
+    /** 화면에 진행 상황을 알려 준다. */
+    public interface Ui {
+        void onStage(int step, String text, int percent);
+
+        void onAnswer(String text);
+
+        void onError(String message);
+    }
+
+    /** Live 세션에 사진을 넣는 쪽(대화 중일 때). */
+    public interface LiveSink {
+        boolean isReady();
+
+        boolean sendImage(byte[] jpeg, String question);
+    }
+
+    public static final String DEFAULT_QUESTION =
+            "지금 눈앞에 있는 것을 알려 줘. 무엇이 보이는지, 글자가 있으면 읽어 주고, "
+                    + "조심할 것이 있으면 짧게 알려 줘.";
+
+    private static TtsReader tts;
+
+    private PhotoAsk() {
+    }
+
+    /**
+     * 사진을 찍어 질문에 답한다. 이미 찍는 중이면 false.
+     * [live] 가 준비돼 있으면 그쪽으로 사진을 보내고, 아니면 REST 로 묻는다.
+     */
+    public static boolean ask(final Context context, final String question, final LiveSink live,
+                              final Ui ui) {
+        final Context app = context.getApplicationContext();
+        final String ask = (question == null || question.trim().isEmpty())
+                ? DEFAULT_QUESTION : question.trim();
+        boolean started = GlassesCamera.capture(app, Prefs.photoQuality(app),
+                new GlassesCamera.Stage() {
+                    @Override
+                    public void onStage(int step, String text, int percent) {
+                        ui.onStage(step, text, percent);
+                    }
+                },
+                new GlassesCamera.Callback() {
+                    @Override
+                    public void onPhoto(final byte[] jpeg) {
+                        answer(app, jpeg, ask, live, ui);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        ui.onError(message);
+                    }
+                });
+        return started;
+    }
+
+    private static void answer(Context context, byte[] jpeg, String question, LiveSink live,
+                               final Ui ui) {
+        if (live != null && live.isReady() && live.sendImage(jpeg, question)) {
+            ui.onStage(4, "4/4 Gemini에게 물어보는 중… (대화 중)", 100);
+            return;
+        }
+        ui.onStage(4, "4/4 Gemini에게 사진을 보내는 중…", 92);
+        GeminiPhotoAsk.ask(context, jpeg, question, new GeminiPhotoAsk.Callback() {
+            @Override
+            public void onAnswer(String text) {
+                ui.onStage(4, "4/4 답변 도착", 100);
+                ui.onAnswer(text);
+                speak(text);
+            }
+
+            @Override
+            public void onError(String message) {
+                ui.onError(message);
+            }
+        });
+    }
+
+    private static synchronized void speak(String text) {
+        Log.i(TAG, "speaking answer");
+        if (tts == null) {
+            Log.w(TAG, "TTS is not ready yet; answer only on screen");
+            return;
+        }
+        tts.speak(text);
+    }
+
+    /** 앱이 처음 뜰 때 TTS 를 미리 준비해 두면 답이 늦게 읽히지 않는다. */
+    public static synchronized void warmUp(Context context) {
+        if (tts == null) {
+            tts = new TtsReader(context.getApplicationContext());
+        }
+    }
+}

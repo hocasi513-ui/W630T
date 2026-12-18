@@ -29,6 +29,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private TextView statusText;
     private TextView glassesText;
+    private TextView photoStageText;
     private TextView transcriptText;
     private ScrollView transcriptScroll;
     private Button startButton;
@@ -45,6 +46,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
         statusText = findViewById(R.id.statusText);
         glassesText = findViewById(R.id.glassesText);
+        photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
@@ -73,6 +75,13 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        findViewById(R.id.photoButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                askPhoto();
+            }
+        });
+
         findViewById(R.id.logButton).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -91,7 +100,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             startActivity(new Intent(this, GuideActivity.class));
         }
 
-        glassesBle = new GlassesBle(this);
+        glassesBle = GlassesBle.get(this);
+        PhotoAsk.warmUp(this);
         setupMediaSession();
         refreshGlassesLine();
         ensurePermissions();
@@ -276,6 +286,67 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         renderRunning(false, "대기 중");
     }
 
+    /** 안경 카메라로 지금 눈앞을 찍어 Gemini 에게 물어본다. */
+    private void askPhoto() {
+        if (GlassesCamera.isBusy()) {
+            photoStageText.setText("사진을 찍고 있습니다. 끝날 때까지 기다려 주세요.");
+            return;
+        }
+        if (!Prefs.routeGlasses(this) && (Prefs.glassesAddress(this) == null
+                || Prefs.glassesAddress(this).isEmpty())) {
+            photoStageText.setText("안경이 아직 등록되지 않았습니다. 설정에서 [안경 찾기]를 먼저 해 주세요.");
+            return;
+        }
+        LiveSessionService service = LiveSessionService.current();
+        if (service != null && LiveSessionService.isRunning()) {
+            photoStageText.setText("1/4 안경 연결 중…");
+            if (!service.askPhoto(PhotoAsk.DEFAULT_QUESTION)) {
+                photoStageText.setText("지금은 사진을 찍을 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+            }
+            return;
+        }
+        photoStageText.setText("1/4 안경 연결 중…");
+        boolean started = PhotoAsk.ask(this, PhotoAsk.DEFAULT_QUESTION, null, photoUi);
+        if (!started) {
+            photoStageText.setText("지금은 사진을 찍을 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+        }
+    }
+
+    /** 대화 중이 아닐 때(앱이 직접 REST 로 묻는 길)의 진행 표시. */
+    private final PhotoAsk.Ui photoUi = new PhotoAsk.Ui() {
+        @Override
+        public void onStage(final int step, final String text, final int percent) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    photoStageText.setText(text);
+                }
+            });
+        }
+
+        @Override
+        public void onAnswer(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    appendTranscript("AI", text);
+                    photoStageText.setText("4/4 답변 도착 — 위 대화창을 보세요");
+                }
+            });
+        }
+
+        @Override
+        public void onError(final String message) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    photoStageText.setText(message);
+                    appendTranscript("오류", message);
+                }
+            });
+        }
+    };
+
     private void checkGlasses() {
         glassesText.setText("안경 상태 확인 중…");
         GlassesBle.Listener bleListener = new GlassesBle.Listener() {
@@ -395,6 +466,27 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             public void run() {
                 appendTranscript("오류", message);
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    @Override
+    public void onPhotoStage(final int step, final String text, final int percent) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                photoStageText.setText(text);
+            }
+        });
+    }
+
+    @Override
+    public void onPhotoAnswer(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                appendTranscript("AI", text);
+                photoStageText.setText("4/4 답변 도착 — 위 대화창을 보세요");
             }
         });
     }

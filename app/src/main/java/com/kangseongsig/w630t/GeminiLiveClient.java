@@ -128,8 +128,7 @@ public class GeminiLiveClient {
         }
     }
 
-    public void sendAudio(byte[] pcm16, int length) {
-        WebSocket ws = socket;
+    public void sendAudio(byte[] pcm16, int length) {        WebSocket ws = socket;
         if (!ready || ws == null || pcm16 == null || length <= 0) {
             return;
         }
@@ -145,6 +144,42 @@ public class GeminiLiveClient {
             lastSendMs = System.currentTimeMillis();
         } catch (Exception e) {
             Log.w(TAG, "sendAudio failed", e);
+        }
+    }
+
+    /**
+     * 안경 카메라로 찍은 사진을 Live 세션에 넣는다.
+     * Live API 는 realtimeInput.video(Blob) 로 정지 사진(image/jpeg)을 받는다.
+     * 사진을 넣은 직후 질문 문장을 보내면 모델이 그 사진을 보고 음성으로 답한다.
+     */
+    public boolean sendImage(byte[] jpeg, String question) {
+        WebSocket ws = socket;
+        if (!ready || ws == null || jpeg == null || jpeg.length == 0) {
+            return false;
+        }
+        try {
+            JSONObject blob = new JSONObject();
+            blob.put("mimeType", "image/jpeg");
+            blob.put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            JSONObject realtime = new JSONObject();
+            realtime.put("video", blob);
+            JSONObject root = new JSONObject();
+            root.put("realtimeInput", realtime);
+            ws.send(root.toString());
+            lastSendMs = System.currentTimeMillis();
+
+            JSONObject textInput = new JSONObject();
+            textInput.put("text", (question == null || question.trim().isEmpty()
+                    ? "방금 안경 카메라로 찍은 사진을 보고 짧게 답해 줘."
+                    : "방금 안경 카메라로 찍은 사진입니다. " + question.trim()));
+            JSONObject textRoot = new JSONObject();
+            textRoot.put("realtimeInput", textInput);
+            ws.send(textRoot.toString());
+            Log.i(TAG, "sent image to live session: " + jpeg.length + " bytes");
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "sendImage failed", e);
+            return false;
         }
     }
 
@@ -315,6 +350,21 @@ public class GeminiLiveClient {
                 .put("name", "play_music")
                 .put("description", "사용자가 노래나 음악 재생을 원할 때 음악 앱에서 재생을 시작한다.")
                 .put("parameters", musicParams));
+
+        JSONObject lookParams = new JSONObject();
+        lookParams.put("type", "OBJECT");
+        JSONObject lookProps = new JSONObject();
+        lookProps.put("question", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "사진을 보고 답해야 하는 질문. 비우면 \"지금 보이는 것을 알려 줘\"로 묻는다."));
+        lookParams.put("properties", lookProps);
+
+        declarations.put(new JSONObject()
+                .put("name", "look_and_answer")
+                .put("description", "사용자가 지금 눈앞에 있는 것을 사진으로 찍어 보라고 할 때 "
+                        + "(예: \"이거 뭐야\", \"앞에 글자 읽어 줘\", \"찍어서 알려 줘\") "
+                        + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다.")
+                .put("parameters", lookParams));
 
         return declarations;
     }

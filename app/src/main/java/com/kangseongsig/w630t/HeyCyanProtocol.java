@@ -1,0 +1,354 @@
+package com.kangseongsig.w630t;
+
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * W630T(HeyCyan / JieLi 계열) 안경의 BLE 명령 프레임 규약.
+ *
+ * 안드로이드에 의존하지 않는 순수 자바라서 그대로 단위 시험할 수 있다.
+ * ( vendor SDK 의 LargeDataHandler.addHeader / CRC16.calcCrc16 과 같은 규약을 옮긴 것 )
+ *
+ * 프레임:  BC | opcode(1) | 길이(2, little endian) | CRC16-MODBUS(payload)(2, little endian) | payload
+ *   - payload 가 비면 길이 00 00, CRC 자리는 FF FF.
+ *
+ * 쓰임:
+ *   - 카메라 제어   opcode 0x41, payload {02, 01, <동작>, ...}   (동작 01=사진, 02=영상시작, 03=영상끝, 06=사진화질)
+ *   - 사진 조각 요청 opcode 0xFD, payload {01, indexLo, indexHi}
+ *   - 사진 조각 응답 opcode 0xFD, payload {?, countLo, countHi, indexLo, indexHi, 사진바이트...}
+ *     (프레임 기준 오프셋: count 7~8, index 9~10, 데이터 11~ )
+ */
+public final class HeyCyanProtocol {
+
+    public static final int BC_HEADER = 0xBC;
+    /** 안경 제어(카메라 등) 명령. */
+    public static final int CMD_CAMERA = 0x41;
+    /** 사진(썸네일) 조각 전송. */
+    public static final int CMD_PICTURE = 0xFD;
+
+    /** 사진 찍기 (payload {02,01,01}). */
+    public static final int CAM_SUB_PHOTO = 0x01;
+    /** 사진 화질 (payload {02,01,06,q,q}). */
+    public static final int CAM_SUB_PHOTO_QUALITY = 0x06;
+
+    /** 프레임 머리 길이. */
+    public static final int HEADER_LEN = 6;
+    /** 사진 조각 응답에서 데이터가 시작하는 위치. */
+    public static final int PICTURE_DATA_OFFSET = 11;
+
+    private HeyCyanProtocol() {
+    }
+
+    /** CRC-16/MODBUS (init 0xFFFF, poly 0xA001, reflected). 안경 SDK 와 같은 값. */
+    public static int crc16(byte[] payload) {
+        int crc = 0xFFFF;
+        if (payload == null || payload.length == 0) {
+            return crc;
+        }
+        for (byte b : payload) {
+            crc ^= (b & 0xFF);
+            for (int i = 0; i < 8; i++) {
+                if ((crc & 0x0001) != 0) {
+                    crc = (crc >>> 1) ^ 0xA001;
+                } else {
+                    crc >>>= 1;
+                }
+            }
+        }
+        return crc & 0xFFFF;
+    }
+
+    /** payload 를 opcode 아래에 넣어 완전한 프레임으로 만든다. */
+    public static byte[] frame(int opcode, byte[] payload) {
+        int len = payload == null ? 0 : payload.length;
+        byte[] out = new byte[HEADER_LEN + len];
+        out[0] = (byte) BC_HEADER;
+        out[1] = (byte) opcode;
+        out[2] = (byte) (len & 0xFF);
+        out[3] = (byte) ((len >>> 8) & 0xFF);
+        if (len == 0) {
+            out[4] = (byte) 0xFF;
+            out[5] = (byte) 0xFF;
+        } else {
+            int crc = crc16(payload);
+            out[4] = (byte) (crc & 0xFF);
+            out[5] = (byte) ((crc >>> 8) & 0xFF);
+            System.arraycopy(payload, 0, out, HEADER_LEN, len);
+        }
+        return out;
+    }
+
+    /** 사진 화질 지정 (0~5). 숫자가 클수록 선명하지만 전송이 오래 걸린다. */
+    public static byte[] photoQualityFrame(int quality) {
+        int q = Math.max(0, Math.min(5, quality));
+        return frame(CMD_CAMERA, new byte[] {0x02, 0x01, (byte) CAM_SUB_PHOTO_QUALITY,
+                (byte) q, (byte) q});
+    }
+
+    /** 사진 찍기 명령. */
+    public static byte[] shutterFrame() {
+        return frame(CMD_CAMERA, new byte[] {0x02, 0x01, (byte) CAM_SUB_PHOTO});
+    }
+
+    /** 사진 조각 하나를 달라는 요청. */
+    public static byte[] pictureRequestFrame(int index) {
+        return frame(CMD_PICTURE, new byte[] {0x01, (byte) (index & 0xFF),
+                (byte) ((index >>> 8) & 0xFF)});
+    }
+
+    /** 수신한 프레임 하나. */
+    public static final class Frame {
+        public final int opcode;
+        public final byte[] payload;
+
+        public Frame(int opcode, byte[] payload) {
+            this.opcode = opcode;
+            this.payload = payload;
+        }
+
+        /** 카메라 상태 보고(0x41)인지. */
+        public boolean isCameraReport() {
+            return opcode == CMD_CAMERA;
+        }
+
+        /** 사진 조각(0xFD)인지. */
+        public boolean isPicturePacket() {
+            return opcode == CMD_PICTURE && payload != null && payload.length >= 5;
+        }
+
+        /** 사진 조각의 전체 개수. 아직 모르면 -1. */
+        public int pictureCount() {
+            if (payload.length < 3) {
+                return -1;
+            }
+            return u16(payload, 1);
+        }
+
+        /** 이 조각의 번호(0부터). */
+        public int pictureIndex() {
+            if (payload.length < 5) {
+                return -1;
+            }
+            return u16(payload, 3);
+        }
+
+        /** 이 조각에 담긴 사진 바이트. */
+        public byte[] pictureData() {
+            if (payload.length <= 5) {
+                return new byte[0];
+            }
+            byte[] out = new byte[payload.length - 5];
+            System.arraycopy(payload, 5, out, 0, out.length);
+            return out;
+        }
+
+        /** 명령이 거절됐다는 1바이트 {03} 응답인지(최신 펌웨어의 기기 인증 요구). */
+        public boolean isRefusal() {
+            return payload != null && payload.length == 1 && (payload[0] & 0xFF) == 0x03;
+        }
+    }
+
+    /** little endian 2바이트 읽기. */
+    public static int u16(byte[] data, int offset) {
+        if (data == null || offset + 1 >= data.length) {
+            return -1;
+        }
+        return (data[offset] & 0xFF) | ((data[offset + 1] & 0xFF) << 8);
+    }
+
+    /**
+     * BLE 알림은 MTU 크기로 잘려서 오기 때문에, 조각을 이어 붙여 완전한 프레임만 꺼내 준다.
+     */
+    public static final class FrameReader {
+        private byte[] buffer = new byte[0];
+
+        /** 새로 받은 알림 조각을 넣고, 완성된 프레임들을 돌려준다. */
+        public List<Frame> feed(byte[] chunk) {
+            List<Frame> frames = new ArrayList<>();
+            if (chunk == null || chunk.length == 0) {
+                return frames;
+            }
+            buffer = concat(buffer, chunk);
+            while (true) {
+                if (buffer.length == 0) {
+                    return frames;
+                }
+                if ((buffer[0] & 0xFF) != BC_HEADER) {
+                    int start = indexOfHeader(buffer);
+                    if (start < 0) {
+                        buffer = new byte[0];
+                        return frames;
+                    }
+                    buffer = slice(buffer, start, buffer.length);
+                }
+                if (buffer.length < HEADER_LEN) {
+                    return frames;
+                }
+                int declared = (buffer[2] & 0xFF) | ((buffer[3] & 0xFF) << 8);
+                if (declared < 0 || declared > 8192) {
+                    // 길이가 말이 안 되면 한 바이트 버리고 다시 맞춘다.
+                    buffer = slice(buffer, 1, buffer.length);
+                    continue;
+                }
+                int total = HEADER_LEN + declared;
+                if (buffer.length < total) {
+                    return frames;
+                }
+                int opcode = buffer[1] & 0xFF;
+                byte[] payload = slice(buffer, HEADER_LEN, total);
+                frames.add(new Frame(opcode, payload));
+                buffer = slice(buffer, total, buffer.length);
+            }
+        }
+
+        public void reset() {
+            buffer = new byte[0];
+        }
+
+        private static int indexOfHeader(byte[] data) {
+            for (int i = 0; i < data.length; i++) {
+                if ((data[i] & 0xFF) == BC_HEADER) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = new byte[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    private static byte[] slice(byte[] data, int from, int to) {
+        if (from < 0) {
+            from = 0;
+        }
+        if (to > data.length) {
+            to = data.length;
+        }
+        if (to <= from) {
+            return new byte[0];
+        }
+        byte[] out = new byte[to - from];
+        System.arraycopy(data, from, out, 0, out.length);
+        return out;
+    }
+
+    /** 사진 조각들을 번호 순서대로 이어 붙인다. */
+    public static final class PictureAssembler {
+        private static final int MAX_COUNT = 30000;
+
+        private byte[][] chunks = new byte[256][];
+        private boolean[] received = new boolean[256];
+        private int count = -1;
+        private int got = 0;
+        private int bytes = 0;
+
+        public PictureAssembler() {
+        }
+
+        public PictureAssembler(int expectedCount) {
+            ensureCapacity(expectedCount);
+        }
+
+        private void ensureCapacity(int needed) {
+            if (needed <= chunks.length) {
+                return;
+            }
+            int size = chunks.length;
+            while (size < needed) {
+                size *= 2;
+            }
+            byte[][] bigger = new byte[size][];
+            boolean[] flags = new boolean[size];
+            System.arraycopy(chunks, 0, bigger, 0, chunks.length);
+            System.arraycopy(received, 0, flags, 0, received.length);
+            chunks = bigger;
+            received = flags;
+        }
+
+        public boolean hasCount() {
+            return count > 0;
+        }
+
+        public int count() {
+            return count;
+        }
+
+        public int receivedCount() {
+            return got;
+        }
+
+        public int byteCount() {
+            return bytes;
+        }
+
+        /** 새 조각을 받는다. 처음 받은 조각이 전체 개수를 정한다. */
+        public boolean accept(Frame frame) {
+            if (frame == null || !frame.isPicturePacket()) {
+                return false;
+            }
+            int total = frame.pictureCount();
+            int index = frame.pictureIndex();
+            if (total <= 0 || total > MAX_COUNT || index < 0 || index >= total) {
+                return false;
+            }
+            if (count == -1) {
+                count = total;
+                ensureCapacity(total);
+            }
+            if (total != count) {
+                return false;
+            }
+            ensureCapacity(total);
+            if (received[index]) {
+                return false;
+            }
+            byte[] data = frame.pictureData();
+            chunks[index] = data;
+            received[index] = true;
+            got++;
+            bytes += data.length;
+            return true;
+        }
+
+        public boolean isComplete() {
+            return count > 0 && got == count;
+        }
+
+        /** 가장 작은 아직 못 받은 번호. 다 받았으면 -1. */
+        public int firstMissing() {
+            if (count <= 0) {
+                return -1;
+            }
+            for (int i = 0; i < count; i++) {
+                if (!received[i]) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        public byte[] assemble() {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(bytes, 1024));
+            for (int i = 0; i < count; i++) {
+                byte[] chunk = chunks[i];
+                if (chunk != null) {
+                    out.write(chunk, 0, chunk.length);
+                }
+            }
+            return out.toByteArray();
+        }
+    }
+
+    /** 사진 한 장으로 볼 수 있는지(SOI/EOI). */
+    public static boolean looksLikeJpeg(byte[] data) {
+        return data != null && data.length > 4
+                && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8
+                && (data[data.length - 2] & 0xFF) == 0xFF && (data[data.length - 1] & 0xFF) == 0xD9;
+    }
+}

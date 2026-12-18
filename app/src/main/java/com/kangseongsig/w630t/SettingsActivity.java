@@ -45,7 +45,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         voiceCommandsSwitch = findViewById(R.id.voiceCommandsSwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
 
-        glassesBle = new GlassesBle(this);
+        glassesBle = GlassesBle.get(this);
 
         modelOptions = getResources().getStringArray(R.array.models);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,

@@ -34,6 +34,22 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp" />
 
+    <Button
+        android:id="@+id/photoButton"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="8dp"
+        android:text="@string/main_photo"
+        android:textSize="17sp" />
+
+    <TextView
+        android:id="@+id/photoStageText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/main_photo_hint"
+        android:textSize="13sp" />
+
     <ScrollView
         android:id="@+id/transcriptScroll"
         android:layout_width="match_parent"

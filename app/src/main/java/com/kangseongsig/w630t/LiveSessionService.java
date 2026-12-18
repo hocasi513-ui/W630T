@@ -48,11 +48,18 @@ public class LiveSessionService extends Service {
         void onOutputText(String text);
 
         void onError(String message);
+
+        /** 사진 촬영 진행 상황(1~4단계). */
+        void onPhotoStage(int step, String text, int percent);
+
+        /** 사진 질문의 답(대화 중이 아니어서 REST 로 받은 답). */
+        void onPhotoAnswer(String text);
     }
 
     private static volatile Listener listener;
     private static volatile boolean running = false;
     private static volatile String lastStatus = "대기 중";
+    private static volatile LiveSessionService instance;
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -63,6 +70,11 @@ public class LiveSessionService extends Service {
 
     public static void setListener(Listener value) {
         listener = value;
+    }
+
+    /** 지금 살아 있는 서비스(대화 중이면 사진 질문을 여기로 넘긴다). */
+    public static LiveSessionService current() {
+        return instance;
     }
 
     public static boolean isRunning() {
@@ -82,6 +94,7 @@ public class LiveSessionService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         createChannel();
     }
 
@@ -237,6 +250,9 @@ public class LiveSessionService extends Service {
                         } else {
                             playMusic(query);
                         }
+                    } else if ("look_and_answer".equals(name)) {
+                        String question = args.optString("question", "").trim();
+                        result = askPhoto(question) ? "ok" : "busy";
                     } else {
                         result = "unsupported";
                     }
@@ -250,6 +266,107 @@ public class LiveSessionService extends Service {
                 }
             }
         });
+    }
+
+    /**
+     * "지금 보는 거 찍어서 알려줘" 같은 요청으로 안경 사진을 찍어 Gemini 에게 묻는다.
+     * 대화(Live)가 켜져 있으면 사진을 그 세션에 넣어 음성으로 답하게 하고,
+     * 아니면 REST 로 답을 받아 TTS 로 읽어 준다.
+     */
+    public boolean askPhoto(String question) {
+        if (GlassesCamera.isBusy()) {
+            status("사진을 찍고 있습니다…", running);
+            return false;
+        }
+        lastPhotoQuestion = (question == null || question.trim().isEmpty())
+                ? PhotoAsk.DEFAULT_QUESTION : question.trim();
+        status("안경 사진 준비 중…", running);
+        return PhotoAsk.ask(this, question, liveSink, photoUi);
+    }
+
+    private volatile String lastPhotoQuestion = PhotoAsk.DEFAULT_QUESTION;
+
+    private final PhotoAsk.LiveSink liveSink = new PhotoAsk.LiveSink() {
+        @Override
+        public boolean isReady() {
+            GeminiLiveClient active = client;
+            return active != null && active.isReady();
+        }
+
+        @Override
+        public boolean sendImage(byte[] jpeg, String question) {
+            GeminiLiveClient active = client;
+            return active != null && active.sendImage(jpeg, question);
+        }
+    };
+
+    private final PhotoAsk.Ui photoUi = new PhotoAsk.Ui() {
+        @Override
+        public void onStage(int step, String text, int percent) {
+            status(text, running);
+            updateNotificationText(text);
+            final String value = text;
+            final int number = step;
+            final int progress = percent;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    Listener current = listener;
+                    if (current != null) {
+                        current.onPhotoStage(number, value, progress);
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onAnswer(final String text) {
+            sessionText.append("나: ").append(lastPhotoQuestion).append('\n');
+            sessionText.append("AI: ").append(text).append('\n');
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    Listener current = listener;
+                    if (current != null) {
+                        current.onPhotoAnswer(text);
+                    }
+                }
+            });
+            updateNotificationText("사진 답변 도착");
+        }
+
+        @Override
+        public void onError(String message) {
+            notifyError(message);
+        }
+    };
+
+    private void updateNotificationText(final String text) {
+        try {
+            Intent openIntent = new Intent(this, MainActivity.class);
+            PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Intent stopIntent = new Intent(this, LiveSessionService.class);
+            stopIntent.setAction(ACTION_STOP);
+            PendingIntent stopPending = PendingIntent.getService(this, 1, stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle(getString(R.string.notif_title))
+                    .setContentText(text)
+                    .setSmallIcon(R.drawable.ic_stat_live)
+                    .setOngoing(true)
+                    .setContentIntent(openPending)
+                    .addAction(0, getString(R.string.notif_stop), stopPending)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .build();
+            NotificationManager manager =
+                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null && running) {
+                manager.notify(NOTIFICATION_ID, notification);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "updateNotificationText failed", e);
+        }
     }
 
     private void openNavigation(String destination) {
@@ -430,6 +547,9 @@ public class LiveSessionService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (instance == this) {
+            instance = null;
+        }
         GeminiLiveClient activeClient = client;
         client = null;
         if (activeClient != null) {

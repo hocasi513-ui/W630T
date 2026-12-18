@@ -91,7 +91,6 @@ public final class Prefs {
     public static boolean routeGlasses(Context context) {
         return get(context).getBoolean("route_glasses", true);
     }
-
     public static void setRouteGlasses(Context context, boolean value) {
         get(context).edit().putBoolean("route_glasses", value).apply();
     }
@@ -109,5 +108,27 @@ public final class Prefs {
                 .putString("glasses_name", name == null ? "" : name)
                 .putString("glasses_address", address == null ? "" : address)
                 .apply();
+    }
+
+    /**
+     * 안경 사진 화질 0~5. CyanBridge 도 질문용으로 4(선명)를 기본으로 쓴다.
+     * 숫자가 클수록 선명하고 전송이 오래 걸린다.
+     */
+    public static int photoQuality(Context context) {
+        return Math.max(0, Math.min(5, get(context).getInt("photo_quality", 4)));
+    }
+
+    public static void setPhotoQuality(Context context, int value) {
+        get(context).edit().putInt("photo_quality", Math.max(0, Math.min(5, value))).apply();
+    }
+
+    /** 사진 질문에 쓸 Gemini REST 모델. 비어 있으면 기본 목록을 차례로 시도한다. */
+    public static String photoModel(Context context) {
+        String value = get(context).getString("photo_model", "");
+        return value == null ? "" : value.trim();
+    }
+
+    public static void setPhotoModel(Context context, String value) {
+        get(context).edit().putString("photo_model", value == null ? "" : value.trim()).apply();
     }
 }
