@@ -3,6 +3,7 @@ package com.kangseongsig.w630t;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -11,6 +12,8 @@ import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -65,6 +68,15 @@ import java.util.concurrent.atomic.AtomicLong;
  *    안드로이드가 기본 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보냈다.
  *  - 이제 안경·블루투스 이어폰이 모두 없으면 폰 아래쪽 스피커(TYPE_BUILTIN_SPEAKER)로 고정한다.
  *    (0.7.5 처럼 setPreferredDevice(findBuiltinSpeaker()) — 수화기가 아니다)
+ *
+ * 0.7.8 — 대화 도중 블루투스 연결/해제 시 실시간 자동 전환.
+ *  - 예전에는 start() 때 한 번만 블루투스 출력 장치를 찾아 고정해서, 대화 중에 버즈나 안경을
+ *    새로 연결하거나 끊어도 출력이 따라가지 않았다.
+ *  - 이제 start() 에서 AudioManager.registerAudioDeviceCallback 을 등록하고 stop() 에서 해제한다.
+ *    onAudioDevicesAdded/Removed 가 오면 지금 연결 상태를 다시 계산해 commTrack 의 preferred device
+ *    를 즉시 다시 적용한다(refreshCommTrackTarget): 강제 폰 스피커 → 폰 아래 스피커,
+ *    안경 경로 → 기본 라우팅(안경 SCO), 블루투스 이어폰 연결 → 그 이어폰, 아무것도 없음 → 폰 아래 스피커.
+ *  - 바뀐 상태를 RouteChangeListener 로 알려 LiveSessionService 가 업링크 에코 잠금을 바로 다시 계산한다.
  */
 public class AudioEngine {
 
@@ -105,6 +117,14 @@ public class AudioEngine {
         void onMic(byte[] data, int length);
     }
 
+    /**
+     * 0.7.8 — 대화 도중 블루투스 이어폰·안경이 붙거나 끊겨 출력 대상이 바뀌었을 때 알린다.
+     * (에코 잠금·상태 문구 갱신용. 이 앱의 메인 스레드에서 불린다)
+     */
+    public interface RouteChangeListener {
+        void onAudioRouteChanged(boolean bluetoothOutputActive);
+    }
+
     private final Context context;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile int outputRoute = OUTPUT_COMM;
@@ -116,6 +136,12 @@ public class AudioEngine {
     private volatile boolean forceSpeaker = false;
     /** 0.7.6 — 폰 경로에서 소리를 보낼 연결된 블루투스 이어폰 출력 장치. 없으면 null(폰 스피커). */
     private volatile AudioDeviceInfo bluetoothOutput = null;
+    /** 0.7.8 — 지금 잡아 둔 블루투스 출력 장치의 지문(연결/해제를 비교하기 위한 값). */
+    private volatile String bluetoothOutputKey = "";
+    /** 0.7.8 — 연결된 오디오 장치 변화를 받는 콜백(AudioManager.registerAudioDeviceCallback). */
+    private AudioDeviceCallback deviceCallback;
+    /** 0.7.8 — 장치 변화로 출력 대상이 바뀌면 LiveSessionService 에 알리는 리스너. */
+    private volatile RouteChangeListener routeChangeListener;
 
     private final Object inputLock = new Object();
     private volatile AudioRecord record;
@@ -161,6 +187,7 @@ public class AudioEngine {
         forceSpeaker = forceSpeakerOn;
         // 0.7.6 — 안경 경로가 아니면 연결된 블루투스 이어폰(A2DP/BLE)을 찾아 둔다.
         bluetoothOutput = glassesRoute ? null : AudioRouter.findBluetoothOutputDevice(context);
+        bluetoothOutputKey = bluetoothKey(bluetoothOutput);
         lastVoiceAtMs = 0L;
         inputPeak = 0;
         running.set(true);
@@ -170,7 +197,134 @@ public class AudioEngine {
             running.set(false);
             return false;
         }
+        // 0.7.8 — 대화가 진행되는 동안 블루투스 이어폰·안경이 붙거나 끊기는 것을 실시간으로 감지한다.
+        registerDeviceCallback();
         return inputOk;
+    }
+
+    /** 0.7.8 — 대화 도중 장치 변화를 알려 줄 리스너를 등록한다(LiveSessionService). */
+    public void setRouteChangeListener(RouteChangeListener listener) {
+        this.routeChangeListener = listener;
+    }
+
+    /** 0.7.8 — 오디오 장치 콜백 등록. 등록 즉시 현재 장치 목록으로 한 번 불린다. */
+    private void registerDeviceCallback() {
+        unregisterDeviceCallback();
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            deviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                    refreshCommTrackTarget();
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                    refreshCommTrackTarget();
+                }
+            };
+            manager.registerAudioDeviceCallback(deviceCallback, new Handler(Looper.getMainLooper()));
+            Log.i(TAG, "AudioDeviceCallback registered");
+        } catch (Exception e) {
+            Log.w(TAG, "registerAudioDeviceCallback failed", e);
+            deviceCallback = null;
+        }
+    }
+
+    /** 0.7.8 — 대화가 끝나면 장치 콜백을 해제한다(배터리·누수 방지). */
+    private void unregisterDeviceCallback() {
+        AudioDeviceCallback callback = deviceCallback;
+        deviceCallback = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager != null) {
+                manager.unregisterAudioDeviceCallback(callback);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "unregisterAudioDeviceCallback failed", e);
+        }
+    }
+
+    /** 연결된 블루투스 출력 장치의 종류·ID·이름을 한 문자열로(연결/해제 비교용). */
+    private static String bluetoothKey(AudioDeviceInfo info) {
+        if (info == null) {
+            return "";
+        }
+        String product = "";
+        try {
+            CharSequence name = info.getProductName();
+            if (name != null) {
+                product = name.toString();
+            }
+        } catch (Exception ignored) {
+        }
+        return info.getType() + ":" + info.getId() + ":" + product;
+    }
+
+    /**
+     * 0.7.8 — 지금 연결된 오디오 장치를 다시 조회해 commTrack(과 통역 상대방 트랙)의
+     * preferred device 를 즉시 다시 적용한다. 대화 도중 블루투스 이어폰·안경을 연결하거나
+     * 끊으면 AudioDeviceCallback 이 불러 준다.
+     * <ul>
+     *   <li>forceSpeaker → 폰 아래쪽 스피커(findBuiltinSpeaker)</li>
+     *   <li>glassesRoute(안경 경로) → 기본 라우팅(안경 SCO)</li>
+     *   <li>블루투스 이어폰 연결됨 → 그 블루투스 출력 장치(findBluetoothOutputDevice)</li>
+     *   <li>아무것도 없음 → 폰 아래쪽 스피커(findBuiltinSpeaker)</li>
+     * </ul>
+     */
+    public void refreshCommTrackTarget() {
+        refreshOutputDevices(false);
+    }
+
+    private void refreshOutputDevices(boolean forceNotify) {
+        if (!running.get()) {
+            return;
+        }
+        String previousKey = bluetoothOutputKey;
+        // 0.7.8 — 안경 경로에서는 안경 SCO(기본 라우팅)가 우선이라 블루투스 이어폰을 고르지 않는다.
+        AudioDeviceInfo found = communicationRoute
+                ? null : AudioRouter.findBluetoothOutputDevice(context);
+        bluetoothOutput = found;
+        bluetoothOutputKey = bluetoothKey(found);
+        // 대화 중에 바뀐 기기를 두 트랙 모두에 즉시 반영한다(통역 상대방 트랙은 늘 폰 스피커).
+        applyPreferredDevice(commTrack, true);
+        applyPreferredDevice(mediaTrack, false);
+        boolean changed = forceNotify || !bluetoothOutputKey.equals(previousKey);
+        if (changed) {
+            Log.i(TAG, "output device changed -> comm target=" + targetLabel(commTrackTarget())
+                    + ", bluetooth=" + (found != null));
+            notifyRouteChanged();
+        }
+    }
+
+    private static String targetLabel(int target) {
+        if (target == PREFER_BLUETOOTH) {
+            return "bluetooth";
+        }
+        if (target == PREFER_SPEAKER) {
+            return "builtin-speaker";
+        }
+        return "default";
+    }
+
+    private void notifyRouteChanged() {
+        RouteChangeListener listener = routeChangeListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onAudioRouteChanged(bluetoothOutput != null);
+        } catch (Exception e) {
+            Log.w(TAG, "routeChangeListener failed", e);
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -612,6 +766,23 @@ public class AudioEngine {
         applyPreferredDevice(commTrack, true);
     }
 
+    /**
+     * 0.7.8 — 대화 도중 AudioRouter 가 안경 경로를 켜거나(안경 연결)/끌 때(안경 해제)
+     * 출력 정책을 즉시 다시 맞춘다. 마이크 소스는 처음 연 그대로 둔다.
+     */
+    public void setGlassesRoute(boolean glassesRoute) {
+        if (communicationRoute == glassesRoute) {
+            return;
+        }
+        communicationRoute = glassesRoute;
+        refreshOutputDevices(true);
+    }
+
+    /** 0.7.8 — 지금 안경 경로(안경 통화 SCO)인지. */
+    public boolean isGlassesRoute() {
+        return communicationRoute;
+    }
+
     public boolean isForceSpeaker() {
         return forceSpeaker;
     }
@@ -862,12 +1033,15 @@ public class AudioEngine {
     }
 
     public void stop() {
+        // 0.7.8 — 장치 콜백부터 해제해 stop 뒤에는 어떤 장치 변화에도 반응하지 않게 한다.
+        unregisterDeviceCallback();
         running.set(false);
         uplinkMuted = false;
         inputPeak = 0;
         lastVoiceAtMs = 0L;
         forceSpeaker = false;
         bluetoothOutput = null;
+        bluetoothOutputKey = "";
 
         if (recordThread != null) {
             recordThread.interrupt();

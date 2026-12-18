@@ -6,9 +6,12 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.util.List;
@@ -28,6 +31,12 @@ import java.util.Set;
  * 0.7.6 — 폰 경로에서도 블루투스 **이어폰**이 연결돼 있으면 일반 대화 소리는 그 이어폰으로
  * 들린다(안경 → 이어폰 → 폰 스피커 순). 안경으로 잡지 않고 SCO 도 잡지 않으므로 마이크는
  * 그대로 폰 내장 마이크를 쓰고, 소리만 연결된 A2DP/BLE 이어폰 출력으로 간다.
+ *
+ * 0.7.8 — 대화 도중 블루투스 장치가 붙거나 끊기면 상태 문구를 바로 다시 알린다.
+ * AudioDeviceCallback 을 start() 에서 등록하고 stop() 에서 해제한다. 안경 경로인데 안경 통화
+ * 연결(SCO)이 사라지면 폰 경로로 자동 전환하고, “안경으로 대화하기” 설정이 켜져 있는데
+ * 대화 중 안경이 새로 붙으면 안경 경로로 바꾼다. 그 밖에는 “지금: 블루투스 이어폰으로…” /
+ * “폰 스피커…” 문구를 지금 연결에 맞게 다시 보낸다.
  */
 public class AudioRouter {
 
@@ -37,11 +46,32 @@ public class AudioRouter {
         void onRouted(String description);
     }
 
+    /**
+     * 0.7.8 — 대화 도중 블루투스 연결/해제로 안경 경로가 켜지거나 꺼졌을 때.
+     * LiveSessionService 가 AudioEngine 의 출력 정책을 바로 맞추는 데 쓴다.
+     */
+    public interface RouteModeListener {
+        void onRouteModeChanged(boolean routedToGlasses);
+    }
+
     private final Context context;
     private final AudioManager audioManager;
     private Callback callback;
+    private RouteModeListener routeModeListener;
     private boolean routedToGlasses = false;
     private boolean forceSpeaker = false;
+    /** 0.7.8 — “안경으로 대화하기”로 시작했는지(대화 중 안경이 새로 붙으면 안경으로). */
+    private boolean preferGlassesRequested = false;
+    /** 0.7.8 — 저장된 안경 주소. */
+    private String preferredAddress = "";
+    /** 0.7.8 — 이 라우터가 대화에 붙어 있는지(start 후 stop 전). */
+    private boolean active = false;
+    /** 0.7.8 — 마지막으로 폰 경로에 넘긴 안내 문구(장치 변화 때 다시 계산). */
+    private String lastPhoneDescription = "폰 스피커/마이크로 대화합니다";
+    /** 0.7.8 — 마지막으로 화면에 알린 상태 문구(같은 문구 반복 방지). */
+    private String lastNotified = "";
+    /** 0.7.8 — 오디오 장치 연결/해제를 받는 콜백. */
+    private AudioDeviceCallback deviceCallback;
 
     /**
      * 0.7.1 — 이 앱이 오디오 모드(MODE_IN_COMMUNICATION 등)/SCO 를 잡아 두었는지.
@@ -142,10 +172,21 @@ public class AudioRouter {
         this.callback = callback;
         this.forceSpeaker = false;
         this.routedToGlasses = false;
+        this.preferGlassesRequested = preferGlasses;
+        this.preferredAddress = preferredAddress == null ? "" : preferredAddress.trim();
+        this.active = true;
+        this.lastNotified = "";
         if (!preferGlasses) {
             routeToPhone("폰 스피커/마이크로 대화합니다");
-            return;
+        } else {
+            routeByPreference();
         }
+        // 0.7.8 — 대화 중에 블루투스 이어폰·안경이 붙거나 끊기는 것을 실시간으로 감지한다.
+        registerDeviceCallback();
+    }
+
+    /** 0.7.8 — 설정대로 안경(HFP)이 연결돼 있으면 안경으로, 아니면 폰 경로로. */
+    private void routeByPreference() {
         BluetoothManager manager =
                 (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = manager != null ? manager.getAdapter() : null;
@@ -160,6 +201,130 @@ public class AudioRouter {
             return;
         }
         routeToGlasses(device);
+    }
+
+    /** 0.7.8 — 대화 중 장치 변화로 안경 경로가 켜지거나 꺼졌음을 알려 줄 리스너. */
+    public void setRouteModeListener(RouteModeListener listener) {
+        this.routeModeListener = listener;
+    }
+
+    /** 0.7.8 — 오디오 장치 콜백 등록. 등록 직후 현재 장치 목록으로 한 번 불린다. */
+    private void registerDeviceCallback() {
+        unregisterDeviceCallback();
+        try {
+            deviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                    onAudioDevicesChanged();
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                    onAudioDevicesChanged();
+                }
+            };
+            audioManager.registerAudioDeviceCallback(deviceCallback,
+                    new Handler(Looper.getMainLooper()));
+        } catch (Exception e) {
+            Log.w(TAG, "registerAudioDeviceCallback failed", e);
+            deviceCallback = null;
+        }
+    }
+
+    private void unregisterDeviceCallback() {
+        AudioDeviceCallback callback = deviceCallback;
+        deviceCallback = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            audioManager.unregisterAudioDeviceCallback(callback);
+        } catch (Exception e) {
+            Log.w(TAG, "unregisterAudioDeviceCallback failed", e);
+        }
+    }
+
+    /**
+     * 0.7.8 — 대화 도중 오디오 장치(블루투스 이어폰·안경)가 붙거나 끊겼을 때.
+     * <ul>
+     *   <li>안경 경로인데 안경 통화 연결(SCO)이 사라졌으면 → 폰 경로로 자동 전환</li>
+     *   <li>폰 경로인데 “안경으로 대화하기”가 켜져 있고 안경이 새로 붙었으면 → 안경으로 전환</li>
+     *   <li>그 밖에는 상태 문구를 지금 연결에 맞게 다시 알린다(“지금: 블루투스 이어폰…” / “폰 스피커…”)</li>
+     * </ul>
+     */
+    void onAudioDevicesChanged() {
+        if (!active) {
+            return;
+        }
+        if (routedToGlasses) {
+            if (!forceSpeaker && !hasGlassesSco()) {
+                routeToPhone("안경 연결이 끊어져 폰 스피커/마이크로 대화합니다");
+                notifyRouteModeChanged();
+            }
+            return;
+        }
+        if (preferGlassesRequested && !forceSpeaker) {
+            BluetoothManager manager =
+                    (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = manager != null ? manager.getAdapter() : null;
+            if (adapter != null && adapter.isEnabled()) {
+                BluetoothDevice device = pickGlassesDevice(manager, preferredAddress);
+                if (device != null && canRouteToGlassesNow()) {
+                    routeToGlasses(device);
+                    if (routedToGlasses) {
+                        notifyRouteModeChanged();
+                        return;
+                    }
+                }
+            }
+        }
+        notifyIfChanged(phoneRouteMessage(lastPhoneDescription));
+    }
+
+    /** 안드로이드 12+ 는 통화용(SCO) 기기 목록으로, 그 아래는 SCO 상태로 안경 연결을 확인한다. */
+    private boolean hasGlassesSco() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return findScoDevice() != null;
+        }
+        try {
+            return audioManager.isBluetoothScoOn();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean canRouteToGlassesNow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return findScoDevice() != null;
+        }
+        return true;
+    }
+
+    private void notifyRouteModeChanged() {
+        RouteModeListener listener = routeModeListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onRouteModeChanged(routedToGlasses);
+        } catch (Exception e) {
+            Log.w(TAG, "routeModeListener failed", e);
+        }
+    }
+
+    /** 0.7.8 — 지금 연결 상태를 화면에 알릴 문구. */
+    public String currentRouteDescription() {
+        if (routedToGlasses) {
+            return lastNotified;
+        }
+        return phoneRouteMessage(lastPhoneDescription);
+    }
+
+    private void notifyIfChanged(String description) {
+        if (description == null || description.equals(lastNotified)) {
+            return;
+        }
+        notify(description);
     }
 
     /**
@@ -285,6 +450,7 @@ public class AudioRouter {
      */
     private void routeToPhone(String description) {
         routedToGlasses = false;
+        lastPhoneDescription = description;
         try {
             int mode = audioManager.getMode();
             if (mode != AudioManager.MODE_IN_CALL && mode != AudioManager.MODE_RINGTONE) {
@@ -504,6 +670,10 @@ public class AudioRouter {
     }
 
     public void stop() {
+        // 0.7.8 — 장치 콜백부터 해제해 대화가 끝난 뒤에는 상태 문구를 다시 보내지 않는다.
+        active = false;
+        unregisterDeviceCallback();
+        lastNotified = "";
         forceSpeaker = false;
         try {
             audioManager.setSpeakerphoneOn(false);
@@ -539,6 +709,7 @@ public class AudioRouter {
     }
 
     private void notify(String description) {
+        lastNotified = description == null ? "" : description;
         Log.i(TAG, description);
         if (callback != null) {
             callback.onRouted(description);

@@ -10,6 +10,9 @@ import android.content.Context;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -24,6 +27,8 @@ import org.robolectric.shadows.ShadowAudioManager;
  * 0.7.6 — 일반 대화 버즈·안경 출력 / 통역 상대방만 폰 스피커 검증.
  * 0.7.7 — 안경도 블루투스 이어폰도 없을 때 수화기(earpiece)가 아니라 폰 아래쪽 스피커로
  *          고정되는지({@link AudioEngine#preferredTarget}) 검증을 더한다.
+ * 0.7.8 — 대화 중 블루투스 연결/해제 시 실시간 자동 전환(AudioDeviceCallback → refreshCommTrackTarget,
+ *          AudioRouter 상태 문구 갱신) 검증을 더한다.
  *
  * <ul>
  *   <li>일반 대화(자유·운전) 폰 경로에서 블루투스 이어폰이 연결돼 있으면 폰 스피커로 고정하지 않고
@@ -274,6 +279,7 @@ public class RoutingFixTest {
 
     @Test
     public void engineOnGlassesRouteUsesDefaultCommRouting() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
         addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
         AudioEngine engine = new AudioEngine(app);
         boolean started = engine.start(null, true, false);
@@ -282,8 +288,153 @@ public class RoutingFixTest {
             assertFalse("안경 경로에서는 이어폰 출력 상태가 아니다", engine.isBluetoothOutputActive());
             assertEquals(AudioEngine.PREFER_DEFAULT, engine.commTrackTarget());
             assertEquals(AudioEngine.PREFER_SPEAKER, engine.counterpartTrackTarget());
+
+            // 0.7.8 — 안경 경로에서는 대화 중 이어폰이 붙거나 끊겨도 안경 SCO(기본 라우팅) 그대로.
+            shadowAudio.removeOutputDevice(
+                    AudioRouter.findBluetoothOutputDevice(app), true);
+            assertEquals("안경 경로는 이어폰이 빠져도 기본 라우팅 유지",
+                    AudioEngine.PREFER_DEFAULT, engine.commTrackTarget());
         } finally {
             engine.stop();
         }
+    }
+
+    // ---- 6. 0.7.8 실시간 자동 전환(대화 중 블루투스 연결/해제) ----
+
+    @Test
+    public void engineSwitchesCommTrackImmediatelyWhenBluetoothConnectsAndDisconnects() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
+        final AudioEngine engine = new AudioEngine(app);
+        final List<Boolean> changes = new ArrayList<>();
+        engine.setRouteChangeListener(new AudioEngine.RouteChangeListener() {
+            @Override
+            public void onAudioRouteChanged(boolean bluetoothOutputActive) {
+                changes.add(bluetoothOutputActive);
+            }
+        });
+        assertTrue("Robolectric 에서도 대화가 열려야 한다", engine.start(null, false, false));
+        AudioDeviceInfo buds = AudioDeviceInfoBuilder.newBuilder()
+                .setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build();
+        try {
+            // 대화 시작 시점: 아무 블루투스도 없다 → 폰 아래쪽 스피커.
+            assertEquals(AudioEngine.PREFER_SPEAKER, engine.commTrackTarget());
+            assertFalse(engine.isBluetoothOutputActive());
+            assertEquals("시작 직후에는 변화 알림이 없어야 한다", 0, changes.size());
+
+            // 대화 도중 버즈(블루투스 A2DP) 연결 → 즉시 PREFER_BLUETOOTH.
+            shadowAudio.addOutputDevice(buds, true);
+            assertEquals("대화 중 블루투스 이어폰이 붙으면 commTrack 이 즉시 이어폰으로",
+                    AudioEngine.PREFER_BLUETOOTH, engine.commTrackTarget());
+            assertTrue(engine.isBluetoothOutputActive());
+            assertEquals(1, changes.size());
+            assertTrue("리스너에 이어폰 출력 상태를 알린다", changes.get(0));
+            assertEquals("통역 상대방 트랙은 그대로 폰 스피커",
+                    AudioEngine.PREFER_SPEAKER, engine.counterpartTrackTarget());
+            // 에코 잠금: 이어폰으로 나가면 폰 스피커 에코가 아니므로 풀듀플렉스.
+            boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
+                    false, false, false, engine.isBluetoothOutputActive());
+            assertFalse("이어폰으로 전환되면 모델 발화 중에도 업링크를 열어 둔다",
+                    MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+
+            // 대화 도중 버즈 연결 해제 → 즉시 PREFER_SPEAKER(폰 아래쪽 스피커).
+            shadowAudio.removeOutputDevice(buds, true);
+            assertEquals("블루투스 연결이 끊어지면 commTrack 이 즉시 폰 스피커로",
+                    AudioEngine.PREFER_SPEAKER, engine.commTrackTarget());
+            assertFalse(engine.isBluetoothOutputActive());
+            assertEquals(2, changes.size());
+            assertFalse("리스너에 폰 스피커 상태를 알린다", changes.get(1));
+            phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
+                    false, false, false, engine.isBluetoothOutputActive());
+            assertTrue("폰 스피커로 돌아오면 에코 잠금이 다시 켜진다",
+                    MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+
+            // 다시 연결하면 또 바로 이어폰으로.
+            shadowAudio.addOutputDevice(buds, true);
+            assertEquals("다시 붙으면 또 PREFER_BLUETOOTH",
+                    AudioEngine.PREFER_BLUETOOTH, engine.commTrackTarget());
+            assertEquals(3, changes.size());
+        } finally {
+            engine.stop();
+        }
+        // stop() 후에는 장치 콜백이 해제되어 더 이상 알림이 없다.
+        int before = changes.size();
+        shadowAudio.removeOutputDevice(buds, true);
+        assertEquals("대화를 끝낸 뒤에는 반응하지 않는다", before, changes.size());
+    }
+
+    @Test
+    public void forceSpeakerWinsOverBluetoothConnectedDuringConversation() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        final AudioEngine engine = new AudioEngine(app);
+        assertTrue(engine.start(null, false, false));
+        try {
+            engine.setForceSpeaker(true);
+            addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+            assertEquals("폰 스피커 강제 중에 이어폰이 붙어도 폰 스피커 유지",
+                    AudioEngine.PREFER_SPEAKER, engine.commTrackTarget());
+            assertFalse(engine.isBluetoothOutputActive());
+            engine.setForceSpeaker(false);
+            assertEquals("강제를 끄면 연결된 이어폰으로",
+                    AudioEngine.PREFER_BLUETOOTH, engine.commTrackTarget());
+        } finally {
+            engine.stop();
+        }
+    }
+
+    @Test
+    public void engineSwitchesFromGlassesRouteToSpeakerWhenGlassesDisconnect() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        final AudioEngine engine = new AudioEngine(app);
+        assertTrue(engine.start(null, true, false));
+        try {
+            assertEquals(AudioEngine.PREFER_DEFAULT, engine.commTrackTarget());
+            // AudioRouter 가 안경 연결 끊김을 알려 주면(AudioEngine.setGlassesRoute) 폰 스피커로.
+            engine.setGlassesRoute(false);
+            assertEquals("안경이 끊기면 폰 아래쪽 스피커로",
+                    AudioEngine.PREFER_SPEAKER, engine.commTrackTarget());
+            assertFalse(engine.isGlassesRoute());
+            // 다시 안경이 붙으면 기본 라우팅(안경 SCO)으로.
+            engine.setGlassesRoute(true);
+            assertEquals(AudioEngine.PREFER_DEFAULT, engine.commTrackTarget());
+        } finally {
+            engine.stop();
+        }
+    }
+
+    @Test
+    public void routerRefreshesStatusWhenBluetoothConnectsAndDisconnectsDuringConversation() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        final AudioRouter router = new AudioRouter(app);
+        final List<String> routed = new ArrayList<>();
+        router.start(false, "", new AudioRouter.Callback() {
+            @Override
+            public void onRouted(String description) {
+                routed.add(description);
+            }
+        });
+        try {
+            assertFalse(routed.isEmpty());
+            assertTrue("처음에는 폰 스피커 안내: " + routed.get(routed.size() - 1),
+                    routed.get(routed.size() - 1).contains("폰 스피커"));
+
+            AudioDeviceInfo buds = addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+            String afterConnect = routed.get(routed.size() - 1);
+            assertTrue("대화 중 이어폰이 붙으면 상태 문구가 바로 바뀐다: " + afterConnect,
+                    afterConnect.contains("블루투스 이어폰"));
+            assertFalse("이때는 폰 스피커라고 하지 않는다", afterConnect.contains("폰 스피커"));
+
+            shadowAudio.removeOutputDevice(buds, true);
+            String afterRemoval = routed.get(routed.size() - 1);
+            assertTrue("이어폰이 끊기면 다시 폰 스피커 안내: " + afterRemoval,
+                    afterRemoval.contains("폰 스피커"));
+            assertEquals("지금 상태 문구도 같이 바뀐다", afterRemoval,
+                    router.currentRouteDescription());
+        } finally {
+            router.stop();
+        }
+        int before = routed.size();
+        addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+        assertEquals("라우터를 정지한 뒤에는 콜백이 오지 않는다", before, routed.size());
     }
 }

@@ -697,6 +697,16 @@ public class LiveSessionService extends Service {
         // 이제 안경이 없거나(또는 이어폰·시계뿐이면) 폰 경로(MODE_NORMAL + MIC)로 열린다.
         final AudioRouter activeRouter = new AudioRouter(this);
         router = activeRouter;
+        // 0.7.8 — 대화 중 안경이 붙거나 끊기면(라우터가 감지) AudioEngine 의 출력 정책도 바로 맞춘다.
+        activeRouter.setRouteModeListener(new AudioRouter.RouteModeListener() {
+            @Override
+            public void onRouteModeChanged(boolean routedToGlasses) {
+                AudioEngine activeEngine = audio;
+                if (activeEngine != null) {
+                    activeEngine.setGlassesRoute(routedToGlasses);
+                }
+            }
+        });
         activeRouter.start(routeGlasses, Prefs.glassesAddress(this), new AudioRouter.Callback() {
             @Override
             public void onRouted(String description) {
@@ -714,6 +724,20 @@ public class LiveSessionService extends Service {
         // 호출어 엔진 정지(마이크 해제까지 기다림) → 대화 마이크 열기 → 실패하면 잠깐 뒤 재시도.
         final AudioEngine engine = new AudioEngine(this);
         audio = engine;
+        // 0.7.8 — 대화 도중 블루투스 이어폰·안경이 붙거나 끊겨 출력이 바뀌면
+        // 에코 잠금(폰 스피커면 잠금, 이어폰이면 풀듀플렉스)과 통역 경로 문구를 즉시 다시 맞춘다.
+        engine.setRouteChangeListener(new AudioEngine.RouteChangeListener() {
+            @Override
+            public void onAudioRouteChanged(boolean bluetoothOutputActive) {
+                if (!running || audio != engine) {
+                    return;
+                }
+                refreshUplinkMute();
+                if (interpreterMode) {
+                    applyOutputRoute();
+                }
+            }
+        });
         SessionMicHandoff.Result mic = SessionMicHandoff.run(
                 new SessionMicHandoff.WakeStopper() {
                     @Override
