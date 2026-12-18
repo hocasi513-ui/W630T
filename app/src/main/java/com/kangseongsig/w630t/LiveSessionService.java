@@ -125,8 +125,8 @@ public class LiveSessionService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private GeminiLiveClient client;
-    private AudioEngine audio;
-    private AudioRouter router;
+    private volatile AudioEngine audio;
+    private volatile AudioRouter router;
     private WakeWordEngine wakeEngine;
     /** 0.7.1 — 다른 앱 마이크·통화에 양보하는 감시자. */
     private AudioYieldGuard yieldGuard;
@@ -153,7 +153,10 @@ public class LiveSessionService extends Service {
     /** 지금 나가는 소리가 상대용(외국어, 폰 스피커)인지. false 면 내 귀(한국어, 안경). */
     private volatile boolean routeForCounterpart = false;
     private boolean turnOpen = false;
-    private boolean modelSpeaking = false;
+    /** 0.7.5 — 모든 모드에서 모델 목소리가 나오는 동안 참(자유 대화·통역·운전 공통). */
+    private volatile boolean modelSpeaking = false;
+    /** 0.7.5 — 말이 끝난 뒤 스피커 잔향이 사라질 때까지 약 350ms 동안 업링크를 더 잠근다. */
+    private volatile boolean echoTail = false;
     private boolean outputRouteLocked = false;
     private final StringBuilder heardText = new StringBuilder();
     private final StringBuilder translatedText = new StringBuilder();
@@ -193,14 +196,18 @@ public class LiveSessionService extends Service {
         }
     };
 
-    /** 폰 스피커로 나가던 소리가 다 끝난 뒤에 마이크를 다시 연다. */
+    /**
+     * 0.7.5 — 말이 끝나고 잔향 꼬리 시간이 지나면 업링크 잠금을 다시 판단한다.
+     * 그 사이 새 모델 오디오가 시작됐으면(modelSpeaking=true) 이 꼬리 타이머는 아무 일도 하지 않는다.
+     */
     private final Runnable releaseUplink = new Runnable() {
         @Override
         public void run() {
             if (modelSpeaking) {
                 return;
             }
-            // 0.7.2 — 통역 재생이 끝났어도 다른 앱 통화/녹음 중이면 그대로 잠가 둔다.
+            echoTail = false;
+            // 0.7.2 — 폰 스피커 재생이 끝났어도 다른 앱 통화/녹음 중이면 그대로 잠가 둔다.
             refreshUplinkMute();
         }
     };
@@ -1057,6 +1064,8 @@ public class LiveSessionService extends Service {
     private void resetInterpreterState() {
         turnOpen = false;
         modelSpeaking = false;
+        echoTail = false;
+        main.removeCallbacks(releaseUplink);
         outputRouteLocked = false;
         routeForCounterpart = false;
         heardText.setLength(0);
@@ -1125,25 +1134,48 @@ public class LiveSessionService extends Service {
     }
 
     /**
-     * 0.7.2 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
+     * 0.7.5 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
      * <ol>
-     *   <li>통역에서 폰 스피커로 번역을 내보내는 중(에코 방지)</li>
+     *   <li>소리가 <b>폰 스피커</b>로 나가고(폰 경로 · 폰 스피커 강제 · 통역 상대용 미디어 출력) 있고
+     *       모델이 말하는 중이거나 잔향 꼬리(약 350ms)가 남았을 때 — 모든 모드 공통</li>
      *   <li>{@link AudioYieldGuard#isBusyNow()} 가 참일 때 — 실제 전화(벨·통화) 중이거나
      *       **다른 앱이 지금 마이크를 녹음**하고 있을 때만</li>
      * </ol>
+     * 안경으로 대화 중(라우팅됨 + 폰 스피커 강제 아님 + 상대용 미디어 출력 아님)에는
+     * 하드웨어 에코 제거가 동작하므로 업링크를 잠그지 않고 풀듀플렉스를 유지한다.
      * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
-     * 1초마다 진단 타이머가 이 함수를 다시 불러, 상대가 끝났으면 자동으로 풀어 준다.
+     * 폰 스피커 경로에서는 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고,
+     * 1초 진단 타이머도 다시 불러 상태를 맞춘다.
      */
     private void refreshUplinkMute() {
         AudioEngine engine = audio;
         if (engine == null) {
             return;
         }
-        boolean speakerOut = forceSpeaker || routeForCounterpart;
-        boolean interpreterPlayback = interpreterMode && modelSpeaking && speakerOut;
+        AudioRouter activeRouter = router;
+        boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
+        boolean phoneSpeakerOut = MicDiagnostics.isPhoneSpeakerOutput(
+                routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart);
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
-        engine.setUplinkMuted(MicDiagnostics.uplinkMuted(interpreterPlayback, guardBusy));
+        engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
+                modelSpeaking, echoTail, phoneSpeakerOut, guardBusy));
+    }
+
+    /**
+     * 0.7.5 — 모델 목소리가 끝났을 때를 기록한다. modelSpeaking 은 바로 false 로 돌리고,
+     * 폰 스피커 잔향이 남지 않도록 echoTail 을 약 350ms 유지한 뒤 releaseUplink 가 풀어 준다.
+     */
+    private void endModelSpeech() {
+        boolean hadSpeech = modelSpeaking || echoTail;
+        modelSpeaking = false;
+        if (!hadSpeech) {
+            return;
+        }
+        echoTail = true;
+        main.removeCallbacks(releaseUplink);
+        main.postDelayed(releaseUplink, MicDiagnostics.PHONE_ECHO_TAIL_MS);
+        refreshUplinkMute();
     }
 
     private void emitMicDiag() {
@@ -1826,11 +1858,19 @@ public class LiveSessionService extends Service {
             if (active == null) {
                 return;
             }
-            if (interpreterMode && !modelSpeaking) {
-                // 번역이 나오기 시작하면 그동안은 마이크를 올리지 않는다.
-                // 폰 스피커로 나가는 소리를 마이크가 다시 먹는 것을 막는다.
+            if (!modelSpeaking) {
+                // 0.7.5 — 자유 대화·통역·운전 모든 모드에서 모델 목소리가 시작되면 표시한다.
+                // 폰 스피커 경로면 첫 조각을 재생하기 전에 마이크 업링크부터 잠가,
+                // 제니 목소리가 마이크로 되돌아가 사용자 말 끊기(interrupted)를 만들지 않게 한다.
                 modelSpeaking = true;
-                applyOutputRoute();
+                echoTail = false;
+                main.removeCallbacks(releaseUplink);
+                if (interpreterMode) {
+                    // 번역은 출력 방향을 먼저 확정한 뒤 재생한다(상대용이면 폰 스피커).
+                    applyOutputRoute();
+                } else {
+                    refreshUplinkMute();
+                }
             }
             active.play(pcm24k);
         }
@@ -1859,12 +1899,11 @@ public class LiveSessionService extends Service {
             if (active != null) {
                 active.interruptPlayback();
             }
+            // 0.7.5 — 모든 모드에서 모델 발화를 끝처리하고 잔향 꼬리 뒤에 업링크를 연다.
+            endModelSpeech();
             if (interpreterMode) {
                 // 말이 끊긴 경우에도 다음 말은 새 차례로 잡는다.
                 turnOpen = false;
-                modelSpeaking = false;
-                main.removeCallbacks(releaseUplink);
-                main.postDelayed(releaseUplink, 400L);
                 dispatchInterpreter(false);
             }
         }
@@ -1883,13 +1922,12 @@ public class LiveSessionService extends Service {
                 });
                 return;
             }
+            // 0.7.5 — 자유 대화·운전에서도 턴이 끝나면 잔향 꼬리 뒤에 업링크를 연다.
+            endModelSpeech();
             if (!interpreterMode) {
                 return;
             }
             turnOpen = false;
-            modelSpeaking = false;
-            main.removeCallbacks(releaseUplink);
-            main.postDelayed(releaseUplink, 700L);
             dispatchInterpreter(true);
             String text = translatedText.toString().trim();
             if (!text.isEmpty()) {

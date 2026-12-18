@@ -9,6 +9,7 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
@@ -45,6 +46,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *  - 재생 루프에 지터 프리버퍼를 넣었다. 큐가 비어 있던 뒤 새 조각이 오면 곧바로 1조각만 쓰지 않고
  *    최대 120ms · 9,600바이트(약 200ms 분량)까지 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각은
  *    쉬지 않고 이어서 소비한다. interrupted 신호로 재생을 비운 경우에는 모으던 조각을 버린다.
+ *
+ * 0.7.5 — 폰 스피커 경로(MODE_NORMAL + MIC)에서는 플랫폼이 자동으로 에코 제거를 걸어 주지 않는다.
+ *  - AudioRecord 를 만든 뒤 AcousticEchoCanceler 가 기기에서 쓸 수 있으면 보조로 붙인다(예외 안전).
+ *  - 업링크 잠금은 LiveSessionService 가 모델 발화 중(잔향 꼬리 포함) 폰 스피커 경로에서 건다.
  */
 public class AudioEngine {
 
@@ -88,6 +93,7 @@ public class AudioEngine {
 
     private final Object inputLock = new Object();
     private volatile AudioRecord record;
+    private volatile AcousticEchoCanceler echoCanceler;
     private volatile int inputSource = MediaRecorder.AudioSource.MIC;
     private volatile int inputPeak = 0;
     private volatile long lastVoiceAtMs = 0L;
@@ -162,6 +168,7 @@ public class AudioEngine {
         if (!communicationRoute) {
             preferBuiltinMic(candidate);
         }
+        attachEchoCanceler(candidate);
         try {
             candidate.startRecording();
         } catch (Exception e) {
@@ -317,6 +324,7 @@ public class AudioEngine {
             if (!communicationRoute) {
                 preferBuiltinMic(fresh);
             }
+            attachEchoCanceler(fresh);
             try {
                 fresh.startRecording();
             } catch (Exception e) {
@@ -331,7 +339,54 @@ public class AudioEngine {
         }
     }
 
+    /**
+     * 0.7.5 — 기기에서 AcousticEchoCanceler 를 지원하면 지금 AudioRecord 세션에 보조로 붙인다.
+     * 일부 기기는 MIC 소스에 효과를 걸지 못하거나 생성 중 예외를 던지므로 절대 앱을 멈추지 않고 넘어간다.
+     */
+    private void attachEchoCanceler(AudioRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        releaseEchoCanceler();
+        try {
+            if (!AcousticEchoCanceler.isAvailable()) {
+                Log.i(TAG, "AcousticEchoCanceler not available on this device");
+                return;
+            }
+            AcousticEchoCanceler canceler =
+                    AcousticEchoCanceler.create(rec.getAudioSessionId());
+            if (canceler == null) {
+                Log.i(TAG, "AcousticEchoCanceler.create returned null");
+                return;
+            }
+            canceler.setEnabled(true);
+            echoCanceler = canceler;
+            Log.i(TAG, "AcousticEchoCanceler attached, enabled=" + canceler.getEnabled()
+                    + " session=" + rec.getAudioSessionId());
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "AcousticEchoCanceler attach failed", e);
+            releaseEchoCanceler();
+        }
+    }
+
+    private void releaseEchoCanceler() {
+        AcousticEchoCanceler canceler = echoCanceler;
+        echoCanceler = null;
+        if (canceler == null) {
+            return;
+        }
+        try {
+            canceler.setEnabled(false);
+        } catch (Exception | LinkageError ignored) {
+        }
+        try {
+            canceler.release();
+        } catch (Exception | LinkageError ignored) {
+        }
+    }
+
     private void closeQuietly(AudioRecord rec) {
+        releaseEchoCanceler();
         if (rec == null) {
             return;
         }
@@ -683,6 +738,7 @@ public class AudioEngine {
             record = null;
         }
         closeQuietly(rec);
+        releaseEchoCanceler();
 
         if (commThread != null) {
             commThread.interrupt();
