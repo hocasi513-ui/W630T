@@ -23,16 +23,16 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 0.6.0 — 조용한 오프라인 호출어 엔진("헤이 제니").
+ * 0.6.0 — 조용한 오프라인 호출어 엔진. 0.7.0 에서 기기별 호출어(프리셋 5종·직접 입력)로 넓혔다.
  *
  * <p>Vosk(카디) 소형 영어 모델(vosk-model-small-en-us-0.15)을 앱 assets 에 넣어 두고,
  * 기기 안에서만 16kHz 마이크를 듣는다. 클라우드로 아무것도 보내지 않고, 안드로이드
  * 기본 음성인식처럼 "띠링" 비프음도 내지 않는다.
  *
- * <p>문법(grammar)을 {@code ["hey jenny", "hey jennie", "he jenny", "hey genie", "[unk]"]}
- * 로 제한해 두면, 인식기는 이 문구 아니면 [unk] 만 낸다. 그래서 "(김)제니", "이제 니" 같은
- * 한국어 잡음이 "hey jenny" 로 둔갑하는 일이 거의 없다(0.6.0 테스트 기록 참고).
- * 중국어·한국어 발음으로 "헤이 제니"라고 말해도 영어 모델이 "hey jenny" 로 받아쓴다.
+ * <p>문법(grammar)을 {@link Prefs#wakeWordGrammar(Context)} 의 문구들로 제한해 두면,
+ * 인식기는 이 문구 아니면 [unk] 만 낸다. 그래서 일반 한국어 잡음이 호출어로 둔갑하는 일이
+ * 거의 없다. 판정은 발화가 끝나며 나오는 최종 결과(final result)에서만 한다 — 부분 결과
+ * (partial)까지 보면 다른 이름이나 잡음이 잠깐 호출어처럼 보이는 오검출이 있었다.
  *
  * <p>모델 파일은 첫 사용 때 assets 에서 앱 전용 폴더로 한 번만 풀어 놓는다(약 68MB).
  */
@@ -45,19 +45,11 @@ public class WakeWordEngine {
     /** 앱 전용 저장소에 풀어 놓을 폴더 이름. */
     static final String TARGET_DIR = "vosk-model";
 
-    /** 인식 문법. 이 안의 문구 아니면 [unk]. */
-    static final String GRAMMAR =
-            "[\"hey jenny\", \"hey jennie\", \"he jenny\", \"hey genie\", \"[unk]\"]";
-
-    /** 사용자에게 보여 줄 호출어. */
-    public static final String PHRASE = "헤이 제니";
+    /** 기본 호출어(저장된 설정이 없을 때). */
+    public static final String DEFAULT_PHRASE = "헤이 제니";
 
     private static final int SAMPLE_RATE = 16000;
     private static final int CHUNK_BYTES = 3200; // 100ms — 이 크기에서 부분 인식이 가장 잘 나온다
-
-    private static final String[] HEY_WORDS = {"hey", "he", "hay"};
-    private static final String[] NAME_WORDS =
-            {"jenny", "jennie", "genie", "jinni", "jenny's", "jeny", "jenni"};
 
     public interface Listener {
         /** 모델을 푸는 중이거나 첫 준비 중. */
@@ -84,43 +76,53 @@ public class WakeWordEngine {
     private static String sharedModelPath;
 
     /**
-     * 알아들은 글자가 호출어인지. "hey jenny" 처럼 붙어 나오거나
-     * "[unk] hey jenny" 처럼 군더더기가 붙어도 잡고, "jenny" 만 나온 경우는 잡지 않는다.
-     * (단독 "제니"로 대화가 저절로 시작되는 것을 막는다)
+     * 알아들은 글자가 기본 호출어("헤이 제니")인지.
+     * "hey jenny" 처럼 붙어 나오거나 "[unk] hey jenny" 처럼 군더더기가 붙어도 잡고,
+     * "jenny" 만 나온 경우는 잡지 않는다. (단독 "제니"로 대화가 저절로 시작되는 것을 막는다)
      */
     public static boolean matches(String text) {
-        if (text == null) {
+        return matches(text, WakeWordPresets.defaultGrammar());
+    }
+
+    /**
+     * 알아들은 글자가 주어진 문법의 호출어 문구를 포함하는지. 문법의 문구 중 [unk] 는 뺀다.
+     * 문구의 단어들이 알아들은 단어들 사이에 붙어서(연속으로) 나타나야 한다.
+     */
+    public static boolean matches(String text, String grammar) {
+        String[] words = cleanWords(text);
+        if (words.length == 0) {
             return false;
+        }
+        for (String phrase : WakeWordPresets.matchPhrasesOf(grammar)) {
+            String[] wanted = cleanWords(phrase);
+            if (wanted.length == 0 || wanted.length > words.length) {
+                continue;
+            }
+            for (int start = 0; start + wanted.length <= words.length; start++) {
+                boolean same = true;
+                for (int i = 0; i < wanted.length; i++) {
+                    if (!wanted[i].equals(words[start + i])) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String[] cleanWords(String text) {
+        if (text == null) {
+            return new String[0];
         }
         String cleaned = text.toLowerCase(Locale.ROOT).replaceAll("[^a-z'\\s]", " ").trim();
         if (cleaned.isEmpty()) {
-            return false;
+            return new String[0];
         }
-        String[] words = cleaned.split("\\s+");
-        for (int i = 1; i < words.length; i++) {
-            if (isHey(words[i - 1]) && isName(words[i])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isHey(String word) {
-        for (String value : HEY_WORDS) {
-            if (value.equals(word)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isName(String word) {
-        for (String value : NAME_WORDS) {
-            if (value.equals(word)) {
-                return true;
-            }
-        }
-        return false;
+        return cleaned.split("\\s+");
     }
 
     /** 모델 파일이 이미 풀려 있는지. */
@@ -197,7 +199,22 @@ public class WakeWordEngine {
             if (!running.get()) {
                 return;
             }
-            Recognizer rec = new Recognizer(model, (float) SAMPLE_RATE, GRAMMAR);
+            // 0.7.0 — 지금 고른 호출어의 문법을 읽는다. 비어 있거나 깨졌으면 기본 호출어로 돌아간다.
+            String grammar = Prefs.wakeWordGrammar(context);
+            String label = Prefs.wakeWordLabel(context);
+            if (WakeWordPresets.phrasesOf(grammar).isEmpty()) {
+                grammar = WakeWordPresets.defaultGrammar();
+                label = WakeWordPresets.defaultPreset().label;
+            }
+            Recognizer rec;
+            try {
+                rec = new Recognizer(model, (float) SAMPLE_RATE, grammar);
+            } catch (Throwable grammarError) {
+                // 문법을 만들지 못하면(사전에 없는 단어 등) 조용히 이상하게 듣지 않고 멈춰서 알린다.
+                Log.e(TAG, "wake grammar failed", grammarError);
+                notifyError(context.getString(R.string.wake_grammar_error));
+                return;
+            }
             recognizer = rec;
 
             mic = openMic();
@@ -219,19 +236,18 @@ public class WakeWordEngine {
                     }
                     continue;
                 }
-                String text;
+                // 부분 결과는 다른 이름·잡음이 잠깐 호출어처럼 보이는 오검출이 있어 보지 않는다.
+                // 발화가 끝나며 나오는 최종 결과에서만 호출어를 확인한다.
                 if (rec.acceptWaveForm(chunk, read)) {
-                    text = field(rec.getResult(), "text");
-                } else {
-                    text = field(rec.getPartialResult(), "partial");
-                }
-                if (matches(text)) {
-                    running.set(false);
-                    Listener current = listener;
-                    if (current != null) {
-                        current.onDetected(PHRASE);
+                    String text = field(rec.getResult(), "text");
+                    if (matches(text, grammar)) {
+                        running.set(false);
+                        Listener current = listener;
+                        if (current != null) {
+                            current.onDetected(label);
+                        }
+                        return;
                     }
-                    return;
                 }
             }
         } catch (UnsatisfiedLinkError e) {

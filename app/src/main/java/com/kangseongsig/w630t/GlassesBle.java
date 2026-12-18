@@ -12,7 +12,6 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.BroadcastReceiver;
@@ -22,22 +21,21 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelUuid;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * W630T(HeyCyan 계열) 안경의 BLE 연결을 혼자 맡는 클래스.
+ * W630T / HeyCyan 계열 안경의 BLE 연결을 혼자 맡는 클래스.
+ *
+ * <p>0.7.0 — W630T 뿐 아니라 W610·W610T·M88·M88Pro·M01·M02S·W640T·W650T 등
+ * HeyCyan 계열 안경 전체를 이름 접두사 목록({@link HeyCyanNames})으로 찾는다.
  *
  * HeyCyan 계열 안경은 BLE 서비스 de5bf728-d711-4e47-af26-65e3012a5dc7 을 광고한다.
  *   - 쓰기 de5bf72a (WRITE NO RESPONSE) : 명령 프레임을 보낸다
@@ -57,6 +55,10 @@ public class GlassesBle {
         void onStatus(String summary);
 
         void onNote(String text);
+
+        /** 0.7.0 — 스캔 중 HeyCyan 계열 이름이 보이면 알려 준다(목록에서 골라 등록할 수 있게). */
+        default void onCandidate(String name, String address) {
+        }
     }
 
     /** 연결이 준비됐는지(또는 실패했는지) 한 번 알려 주는 콜백. */
@@ -123,6 +125,8 @@ public class GlassesBle {
 
     private boolean receiverRegistered = false;
     private LinkListener pendingLink;
+    /** 0.7.0 — 스캔 중 첫 안경을 자동 등록했는지(나머지는 목록에서 고른다). */
+    private boolean scanAutoSelected = false;
 
     private final Runnable stopScanRunnable = new Runnable() {
         @Override
@@ -142,13 +146,12 @@ public class GlassesBle {
         this.context = context;
     }
 
+    /**
+     * 블루투스 이름이 HeyCyan 계열 안경일 가능성이 있는지.
+     * 0.7.0 — W630T 외에 W610·M88·M01·M02S·W640T·W650T 등 판매 목록 전체를 본다.
+     */
     public static boolean looksLikeGlasses(String name) {
-        if (name == null) {
-            return false;
-        }
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.contains("w630") || lower.contains("heycyan") || lower.contains("prism")
-                || lower.contains("aqc");
+        return HeyCyanNames.matches(name);
     }
 
     private BluetoothAdapter adapter() {
@@ -198,17 +201,16 @@ public class GlassesBle {
             return;
         }
 
-        List<ScanFilter> filters = new ArrayList<>();
-        filters.add(new ScanFilter.Builder()
-                .setServiceUuid(new ParcelUuid(SERVICE_HEYCYAN))
-                .build());
-        filters.add(new ScanFilter.Builder().setDeviceName("W630T").build());
+        // 0.7.0 — 이름 접두사가 수백 가지라 이름으로는 거를 수 없다.
+        // 12초 동안 BLE 광고를 모두 받아 callback 에서 HeyCyanNames 로 거른다.
+        // (예전처럼 특정 UUID·"W630T" 이름만 요구하면 W610·M88 등을 놓친다)
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build();
+        scanAutoSelected = false;
 
         try {
-            scanner.startScan(filters, settings, scanCallback);
+            scanner.startScan(null, settings, scanCallback);
         } catch (SecurityException e) {
             note("블루투스 검색 권한이 없습니다.");
             return;
@@ -239,15 +241,40 @@ public class GlassesBle {
             }
             BluetoothDevice device = result.getDevice();
             String name = safeName(device);
+            if (name == null || name.trim().isEmpty()) {
+                try {
+                    if (result.getScanRecord() != null) {
+                        name = result.getScanRecord().getDeviceName();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
             boolean glasses = looksLikeGlasses(name);
             Log.i(TAG, "scan result: " + name + " " + safeAddress(device) + " glasses=" + glasses);
             if (!glasses) {
                 return;
             }
-            Prefs.setGlasses(context, name, safeAddress(device));
-            stopScan();
-            note("안경을 찾았습니다: " + name + " (" + safeAddress(device) + ")");
-            connect(device);
+            final String foundName = name;
+            final String foundAddress = safeAddress(device);
+            // 보인 안경은 모두 목록에 올려 사용자가 고를 수 있게 한다.
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    for (Listener listener : listeners) {
+                        try {
+                            listener.onCandidate(foundName, foundAddress);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            });
+            if (!scanAutoSelected) {
+                // 처음 보인 안경은 예전처럼 자동 등록한다. 여러 대면 목록에서 바꿀 수 있다.
+                scanAutoSelected = true;
+                Prefs.setGlasses(context, foundName, foundAddress);
+                note("안경을 찾았습니다: " + foundName + " (" + foundAddress + ")");
+                connect(device);
+            }
         }
 
         @Override
@@ -257,6 +284,28 @@ public class GlassesBle {
             scan(false);
         }
     };
+
+    /** 스캔 목록에서 고른 안경을 저장하고 그 안경으로 연결한다(0.7.0). */
+    @SuppressLint("MissingPermission")
+    public void selectGlasses(String name, String address) {
+        if (name == null || name.trim().isEmpty() || address == null || address.trim().isEmpty()) {
+            return;
+        }
+        Prefs.setGlasses(context, name, address);
+        BluetoothAdapter bt = adapter();
+        if (bt == null) {
+            note("블루투스가 꺼져 있습니다.");
+            return;
+        }
+        try {
+            connect(bt.getRemoteDevice(address));
+        } catch (Exception e) {
+            Log.w(TAG, "selectGlasses failed", e);
+            note("안경 연결을 시작하지 못했습니다: " + e.getMessage());
+            return;
+        }
+        note("안경으로 등록했습니다: " + name + " (" + address + ")");
+    }
 
     /**
      * 저장된 안경으로 연결하고, 명령 준비까지 끝나면 [LinkListener] 를 한 번 부른다.

@@ -11,37 +11,18 @@
     android:paddingEnd="20dp"
     android:paddingBottom="16dp">
 
-    <!-- ===== 헤더: 타이틀 + 우측 아이콘 버튼(기록·도움말·설정) ===== -->
+    <!-- ===== 헤더: 우측 아이콘 버튼(기록·도움말·설정) ===== -->
+    <!-- 0.7.0 — 왼쪽 상단 "W630T LIVE"·"W630T 라이브" 제목 문구 제거(깔끔한 헤더) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <LinearLayout
+        <View
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium"
-                android:letterSpacing="0.18"
-                android:text="@string/main_kicker"
-                android:textColor="@color/accent"
-                android:textSize="11sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/main_title"
-                android:textColor="@color/text_primary"
-                android:textSize="24sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
         <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/logButton"
@@ -310,9 +291,10 @@
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/wakeTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/main_wake_word"
+                android:text="@string/main_wake_word_default"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -323,7 +305,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:lineSpacingExtra="2dp"
-                android:text="@string/wake_off_hint"
+                android:text="@string/wake_off_hint_default"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>

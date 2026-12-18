@@ -175,4 +175,52 @@ public final class Prefs {
     public static void setWakeWord(Context context, boolean value) {
         get(context).edit().putBoolean("wake_word", value).apply();
     }
+
+    /**
+     * 기기별 호출어 id (0.7.0). 프리셋: jenny · lucy · jarvis · max · coco, 직접 입력: custom.
+     * 저장된 값이 없거나 알 수 없는 값이면 기본 "헤이 제니"(jenny)를 쓴다.
+     */
+    public static String wakeWordId(Context context) {
+        String value = get(context).getString("wake_word_id", WakeWordPresets.DEFAULT_ID);
+        if (value == null) {
+            return WakeWordPresets.DEFAULT_ID;
+        }
+        value = value.trim();
+        if (WakeWordPresets.CUSTOM_ID.equals(value)) {
+            String custom = wakeWordCustom(context);
+            return custom.isEmpty() ? WakeWordPresets.DEFAULT_ID : value;
+        }
+        return WakeWordPresets.find(value) != null ? value : WakeWordPresets.DEFAULT_ID;
+    }
+
+    /** 직접 입력한 영문 호출어(정리된 소문자). 프리셋이면 빈 문자열. */
+    public static String wakeWordCustom(Context context) {
+        String value = get(context).getString("wake_word_custom", "");
+        return value == null ? "" : WakeWordPresets.normalizeCustom(value);
+    }
+
+    /** 호출어 선택을 저장한다. id 가 custom 이 아니면 직접 입력 문구는 비운다. */
+    public static void setWakeWordSelection(Context context, String id, String custom) {
+        String normalizedCustom = WakeWordPresets.CUSTOM_ID.equals(id)
+                ? WakeWordPresets.normalizeCustom(custom) : "";
+        String safeId = WakeWordPresets.find(id) != null || WakeWordPresets.CUSTOM_ID.equals(id)
+                ? id : WakeWordPresets.DEFAULT_ID;
+        if (WakeWordPresets.CUSTOM_ID.equals(safeId) && normalizedCustom.isEmpty()) {
+            safeId = WakeWordPresets.DEFAULT_ID;
+        }
+        get(context).edit()
+                .putString("wake_word_id", safeId)
+                .putString("wake_word_custom", normalizedCustom)
+                .apply();
+    }
+
+    /** 화면·알림에 보여 줄 호출어 이름 (예: "헤이 루시", 직접 입력이면 입력한 영문). */
+    public static String wakeWordLabel(Context context) {
+        return WakeWordPresets.labelForSelection(wakeWordId(context), wakeWordCustom(context));
+    }
+
+    /** 현재 고른 호출어로 Vosk 에 넣을 문법 JSON. */
+    public static String wakeWordGrammar(Context context) {
+        return WakeWordPresets.grammarForSelection(wakeWordId(context), wakeWordCustom(context));
+    }
 }

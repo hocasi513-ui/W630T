@@ -48,6 +48,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private ImageView cameraPreview;
     private TextView cameraStatusText;
     private Button wakeButton;
+    private TextView wakeTitleText;
     private TextView wakeStatusText;
 
     private final StringBuilder transcript = new StringBuilder();
@@ -76,6 +77,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         cameraPreview = findViewById(R.id.cameraPreview);
         cameraStatusText = findViewById(R.id.cameraStatusText);
         wakeButton = findViewById(R.id.wakeButton);
+        wakeTitleText = findViewById(R.id.wakeTitleText);
         wakeStatusText = findViewById(R.id.wakeStatusText);
 
         if (wakeButton != null) {
@@ -607,21 +609,26 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         if (wakeButton == null || wakeStatusText == null) {
             return;
         }
+        // 0.7.0 — 기기별로 고른 호출어를 카드 제목과 안내에 보여 준다.
+        String label = Prefs.wakeWordLabel(this);
+        if (wakeTitleText != null) {
+            wakeTitleText.setText(getString(R.string.main_wake_word, label));
+        }
         boolean wanted = Prefs.wakeWord(this);
         wakeButton.setText(wanted ? R.string.wake_turn_off : R.string.wake_turn_on);
         if (!wanted) {
-            wakeStatusText.setText(R.string.wake_off_hint);
+            wakeStatusText.setText(getString(R.string.wake_off_hint, label));
             return;
         }
         if (LiveSessionService.isRunning()) {
-            wakeStatusText.setText(R.string.wake_busy_hint);
+            wakeStatusText.setText(getString(R.string.wake_busy_hint, label));
             return;
         }
         String status = LiveSessionService.wakeStatus();
         if (status != null && !status.isEmpty()) {
             wakeStatusText.setText(status);
         } else {
-            wakeStatusText.setText(R.string.wake_preparing_hint);
+            wakeStatusText.setText(getString(R.string.wake_preparing_hint));
         }
     }
 

@@ -47,16 +47,18 @@ public class LiveSessionService extends Service {
     private static final String ACTION_CHANNEL_ID = "voice_actions";
     private static final int NOTIFICATION_ID = 1001;
 
-    // 0.6.0 — "헤이 제니" 호출 대기(대화가 없을 때 조용히 호출어만 듣는 상태)
+    // 0.6.0 — 호출어 대기(대화가 없을 때 조용히 호출어만 듣는 상태). 0.7.0 — 고른 호출어로 동적 동작
     private static final String WAKE_CHANNEL_ID = "wake_word";
     private static final int WAKE_NOTIFICATION_ID = 1002;
 
     public static final String ACTION_START = "com.kangseongsig.w630t.action.START";
     public static final String ACTION_STOP = "com.kangseongsig.w630t.action.STOP";
-    /** "헤이 제니" 대기 켜기(설정에 저장된 상태와 맞춘다). */
+    /** 호출어 대기 켜기(설정에 저장된 상태와 맞춘다). */
     public static final String ACTION_WAKE_ON = "com.kangseongsig.w630t.action.WAKE_ON";
-    /** "헤이 제니" 대기 끄기(마이크까지 놓는다). */
+    /** 호출어 대기 끄기(마이크까지 놓는다). */
     public static final String ACTION_WAKE_OFF = "com.kangseongsig.w630t.action.WAKE_OFF";
+    /** 설정에서 호출어를 바꿔 저장했을 때: 대기 중이면 새 호출어로 즉시 다시 듣는다(0.7.0). */
+    public static final String ACTION_WAKE_REFRESH = "com.kangseongsig.w630t.action.WAKE_REFRESH";
     public static final String EXTRA_ROUTE_GLASSES = "route_glasses";
 
     public interface Listener {
@@ -222,6 +224,19 @@ public class LiveSessionService extends Service {
             }
             return START_NOT_STICKY;
         }
+        if (ACTION_WAKE_REFRESH.equals(action)) {
+            // 0.7.0 — 설정에서 호출어를 바꿨다. 대화 중이 아니면 새 호출어로 즉시 다시 듣는다.
+            if (!running && Prefs.wakeWord(this)) {
+                stopWakeListening(false);
+                startWakeListening();
+            }
+            if (!running && !wakeListening) {
+                // 마이크 권한이 없어 바로 멈춘 경우 서비스를 남기지 않는다.
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
 
         startInForeground();
 
@@ -264,7 +279,7 @@ public class LiveSessionService extends Service {
         }
     }
 
-    // ---- 0.6.0: "헤이 제니" 호출 대기 ----
+    // ---- 0.6.0/0.7.0: 호출어 대기 ----
 
     /** 대화가 없을 때 마이크를 조용히 열고 호출어만 듣는다. */
     private void startWakeListening() {
@@ -288,11 +303,16 @@ public class LiveSessionService extends Service {
 
     /** 듣기를 멈추고 마이크를 놓는다(대화 시작 직전에 반드시 부른다). */
     private void stopWakeListening() {
+        stopWakeListening(true);
+    }
+
+    /** releaseModel=false 면 호출어 모델을 메모리에 남겨 새 호출어로 빨리 다시 시작한다. */
+    private void stopWakeListening(boolean releaseModel) {
         WakeWordEngine engine = wakeEngine;
         wakeEngine = null;
         if (engine != null) {
             // 메모리를 아끼려고 모델까지 내린다(다시 켜면 1~2초 뒤 준비된다).
-            engine.stop(true);
+            engine.stop(releaseModel);
         }
         boolean wasListening = wakeListening;
         wakeListening = false;
@@ -303,7 +323,7 @@ public class LiveSessionService extends Service {
         }
     }
 
-    /** 호출 대기용 포그라운드 알림(대화 알림과 같은 자리를 쓴다). */
+    /** 호출어 대기용 포그라운드 알림(대화 알림과 같은 자리를 쓴다). */
     private void startWakeForeground() {
         Intent openIntent = new Intent(this, MainActivity.class);
         PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
@@ -312,9 +332,10 @@ public class LiveSessionService extends Service {
         offIntent.setAction(ACTION_WAKE_OFF);
         PendingIntent offPending = PendingIntent.getService(this, 2, offIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String label = Prefs.wakeWordLabel(this);
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(getString(R.string.wake_notif_title))
-                .setContentText(getString(R.string.wake_notif_text))
+                .setContentTitle(getString(R.string.wake_notif_title, label))
+                .setContentText(getString(R.string.wake_notif_text, label))
                 .setSmallIcon(R.drawable.ic_stat_live)
                 .setOngoing(true)
                 .setContentIntent(openPending)
@@ -393,7 +414,7 @@ public class LiveSessionService extends Service {
             stopWakeListening();
             playStartTone();
             startInForeground();
-            status(getString(R.string.wake_detected), false);
+            status(getString(R.string.wake_detected, Prefs.wakeWordLabel(this)), false);
             // 마이크가 완전히 풀린 뒤에 대화를 시작한다.
             main.postDelayed(new Runnable() {
                 @Override
@@ -462,7 +483,7 @@ public class LiveSessionService extends Service {
             main.post(new Runnable() {
                 @Override
                 public void run() {
-                    wakeStatus = getString(R.string.wake_listening);
+                    wakeStatus = getString(R.string.wake_listening, Prefs.wakeWordLabel(LiveSessionService.this));
                     dispatchWake(true, wakeStatus);
                 }
             });
@@ -1330,7 +1351,7 @@ public class LiveSessionService extends Service {
         resetInterpreterState();
         status("대기 중", false);
         saveNote();
-        // 0.6.0 — 호출 대기가 켜져 있으면 서비스를 살려 두고 조용히 "헤이 제니"를 다시 듣는다.
+        // 0.6.0 — 호출 대기가 켜져 있으면 서비스를 살려 두고 조용히 새 호출어를 다시 듣는다.
         if (!skipWakeRearm && Prefs.wakeWord(this)) {
             skipWakeRearm = false;
             startWakeListening();

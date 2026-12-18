@@ -150,6 +150,59 @@
                 android:textSize="14sp" />
         </LinearLayout>
 
+        <!-- ===== 호출어 (0.7.0) ===== -->
+        <LinearLayout
+            style="@style/W630T.Card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp">
+
+            <TextView
+                style="@style/W630T.SectionLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_wake_label" />
+
+            <Spinner
+                android:id="@+id/wakeSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:backgroundTint="@null"
+                android:padding="0dp"
+                android:popupBackground="@drawable/bg_popup"
+                android:spinnerMode="dropdown" />
+
+            <EditText
+                android:id="@+id/customWakeInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:backgroundTint="@null"
+                android:hint="@string/settings_wake_custom_hint"
+                android:inputType="text"
+                android:paddingStart="16dp"
+                android:paddingTop="14dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="14dp"
+                android:singleLine="true"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_tertiary"
+                android:textSize="15sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_wake_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <!-- ===== 안경 연결 ===== -->
         <LinearLayout
             style="@style/W630T.Card"
@@ -203,6 +256,15 @@
             </LinearLayout>
 
             <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_glasses_scan_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
                 android:id="@+id/glassesInfo"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -211,6 +273,14 @@
                 android:text="@string/settings_glasses_none"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/glassesCandidates"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- ===== 편의 기능 ===== -->

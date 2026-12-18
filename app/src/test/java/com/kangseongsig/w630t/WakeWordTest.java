@@ -3,13 +3,17 @@ package com.kangseongsig.w630t;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Spinner;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -28,6 +32,7 @@ import org.robolectric.annotation.Config;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 0.6.0 — "헤이 제니" 호출어 대기와 말로 앱 열기·검색 검증.
@@ -48,6 +53,16 @@ public class WakeWordTest {
         app = RuntimeEnvironment.getApplication();
         Prefs.setWakeWord(app, false);
         Prefs.setApiKey(app, "test-key");
+        Prefs.setWakeWordSelection(app, "jenny", "");
+        Prefs.setGlasses(app, "", "");
+        // GlassesBle 는 프로세스에 하나만 두는 싱글턴이라, 테스트마다 새 Application 이 생기면
+        // 예전 Application 의 저장소를 들고 있을 수 있다. 테스트에서는 비운다.
+        try {
+            java.lang.reflect.Field shared = GlassesBle.class.getDeclaredField("shared");
+            shared.setAccessible(true);
+            shared.set(null, null);
+        } catch (Exception ignored) {
+        }
         // 다른 테스트가 켜 둔 "화면 보임" 상태를 되돌린다(앱이 뒤에 있을 때의 경로를 본다).
         AppState.setVisible(false);
     }
@@ -77,7 +92,91 @@ public class WakeWordTest {
 
     @Test
     public void phraseLabelIsKorean() {
-        assertEquals("헤이 제니", WakeWordEngine.PHRASE);
+        assertEquals("헤이 제니", WakeWordEngine.DEFAULT_PHRASE);
+        assertEquals("헤이 제니", WakeWordPresets.defaultPreset().label);
+    }
+
+    // ---- 1b. 0.7.0 기기별 호출어 프리셋 ----
+
+    @Test
+    public void presetsAreFiveAndAllWordsInModelVocabulary() {
+        String[] labels = {"헤이 제니", "헤이 루시", "헤이 자비스", "헤이 맥스", "헤이 코코"};
+        String[] ids = {"jenny", "lucy", "jarvis", "max", "coco"};
+        assertEquals(5, WakeWordPresets.PRESETS.length);
+        Set<String> vocab = WakeWordPresets.vocabulary(app);
+        assertNotNull(vocab);
+        assertTrue(vocab.size() > 100000);
+        for (int i = 0; i < WakeWordPresets.PRESETS.length; i++) {
+            WakeWordPresets.Preset preset = WakeWordPresets.PRESETS[i];
+            assertEquals(ids[i], preset.id);
+            assertEquals(labels[i], preset.label);
+            for (String phrase : preset.phrases) {
+                for (String word : phrase.split(" ")) {
+                    assertTrue("missing in vocab: " + word, vocab.contains(word));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void eachPresetGrammarMatchesOnlyItsOwnWord() {
+        assertTrue(WakeWordEngine.matches("hey lucy", WakeWordPresets.grammarFor("lucy")));
+        assertTrue(WakeWordEngine.matches("hey luci", WakeWordPresets.grammarFor("lucy")));
+        assertTrue(WakeWordEngine.matches("hey jarvis", WakeWordPresets.grammarFor("jarvis")));
+        assertTrue(WakeWordEngine.matches("hey tavis", WakeWordPresets.grammarFor("jarvis")));
+        assertTrue(WakeWordEngine.matches("hey max", WakeWordPresets.grammarFor("max")));
+        assertTrue(WakeWordEngine.matches("hey mac", WakeWordPresets.grammarFor("max")));
+        assertTrue(WakeWordEngine.matches("hey koko", WakeWordPresets.grammarFor("coco")));
+        assertTrue(WakeWordEngine.matches("hey cocoa", WakeWordPresets.grammarFor("coco")));
+
+        assertFalse(WakeWordEngine.matches("hey jenny", WakeWordPresets.grammarFor("lucy")));
+        assertFalse(WakeWordEngine.matches("hey lucy", WakeWordPresets.grammarFor("jenny")));
+        assertFalse(WakeWordEngine.matches("hey max", WakeWordPresets.grammarFor("coco")));
+        assertFalse(WakeWordEngine.matches("lucy", WakeWordPresets.grammarFor("lucy")));
+        assertFalse(WakeWordEngine.matches("max", WakeWordPresets.grammarFor("max")));
+        assertFalse(WakeWordEngine.matches("[unk]", WakeWordPresets.grammarFor("coco")));
+    }
+
+    @Test
+    public void wakeWordSelectionChangesLabelAndGrammar() {
+        assertEquals("jenny", Prefs.wakeWordId(app));
+        assertEquals("헤이 제니", Prefs.wakeWordLabel(app));
+        assertTrue(Prefs.wakeWordGrammar(app).contains("hey jenny"));
+
+        Prefs.setWakeWordSelection(app, "lucy", "");
+        assertEquals("lucy", Prefs.wakeWordId(app));
+        assertEquals("헤이 루시", Prefs.wakeWordLabel(app));
+        assertTrue(Prefs.wakeWordGrammar(app).contains("hey lucy"));
+        assertFalse(Prefs.wakeWordGrammar(app).contains("hey jenny"));
+
+        // 알 수 없는 id 는 기본 호출어로 안전하게 돌아간다.
+        Prefs.get(app).edit().putString("wake_word_id", "no-such-word").apply();
+        assertEquals("jenny", Prefs.wakeWordId(app));
+        assertEquals("헤이 제니", Prefs.wakeWordLabel(app));
+    }
+
+    @Test
+    public void customWakeWordGrammarValidatesAgainstVocabulary() {
+        Prefs.setWakeWordSelection(app, "custom", "Hey Tony");
+        assertEquals("custom", Prefs.wakeWordId(app));
+        assertEquals("hey tony", Prefs.wakeWordCustom(app));
+        assertEquals("hey tony", Prefs.wakeWordLabel(app));
+        String grammar = Prefs.wakeWordGrammar(app);
+        assertTrue(grammar.contains("hey tony"));
+        assertTrue(WakeWordEngine.matches("hey tony", grammar));
+        // 지나가는 소리(decoy)로 넣은 다른 프리셋 이름은 이 기기의 호출어가 아니다.
+        assertFalse(WakeWordEngine.matches("hey jenny", grammar));
+        assertFalse(WakeWordEngine.matches("hey lucy", grammar));
+
+        assertTrue(WakeWordPresets.unknownWords(app, "hey tony").isEmpty());
+        List<String> unknown = WakeWordPresets.unknownWords(app, "hey zzzzzz");
+        assertTrue(unknown.toString(), unknown.contains("zzzzzz"));
+        // 한글만 적으면 영문으로 다듬을 것이 없다.
+        assertEquals("", WakeWordPresets.normalizeCustom("헤이 토니"));
+        // 비어 있는 직접 입력은 저장되지 않고 기본값으로 돌아간다.
+        Prefs.setWakeWordSelection(app, "custom", "   ");
+        assertEquals("jenny", Prefs.wakeWordId(app));
+        assertEquals("헤이 제니", Prefs.wakeWordLabel(app));
     }
 
     // ---- 2. 설정 ----
@@ -101,12 +200,49 @@ public class WakeWordTest {
         decor.layout(0, 0, decor.getMeasuredWidth(), decor.getMeasuredHeight());
 
         Button button = controller.get().findViewById(R.id.wakeButton);
+        TextView title = controller.get().findViewById(R.id.wakeTitleText);
         TextView status = controller.get().findViewById(R.id.wakeStatusText);
         assertNotNull(button);
+        assertNotNull(title);
         assertNotNull(status);
         assertEquals(controller.get().getString(R.string.wake_turn_on), button.getText().toString());
-        assertEquals(controller.get().getString(R.string.wake_off_hint), status.getText().toString());
-        assertTrue(controller.get().getString(R.string.main_wake_word).contains("헤이 제니"));
+        assertEquals(controller.get().getString(R.string.wake_off_hint_default), status.getText().toString());
+        assertEquals("🎙️ \"헤이 제니\" 호출 대기", title.getText().toString());
+    }
+
+    @Test
+    public void mainWakeCardTitleFollowsSelectedWakeWord() {
+        Prefs.setWakeWordSelection(app, "max", "");
+        MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        TextView title = activity.findViewById(R.id.wakeTitleText);
+        TextView status = activity.findViewById(R.id.wakeStatusText);
+        assertNotNull(title);
+        assertEquals("🎙️ \"헤이 맥스\" 호출 대기", title.getText().toString());
+        assertTrue(status.getText().toString().contains("헤이 맥스"));
+    }
+
+    @Test
+    public void mainHeaderTitleTextIsRemoved() {
+        MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        View decor = activity.getWindow().getDecorView();
+        assertNull(findTextViewWithText(decor, "W630T 라이브"));
+        assertNull(findTextViewWithText(decor, "W630T LIVE"));
+    }
+
+    private static TextView findTextViewWithText(View view, String text) {
+        if (view instanceof TextView && text.equals(String.valueOf(((TextView) view).getText()))) {
+            return (TextView) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TextView found = findTextViewWithText(group.getChildAt(i), text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     @Test
@@ -143,6 +279,108 @@ public class WakeWordTest {
         assertFalse(Prefs.wakeWord(app));
         assertFalse(LiveSessionService.isListening());
         controller.destroy();
+    }
+
+    @Test
+    public void wakeRefreshWithoutMicPermissionStopsSafely() {
+        Prefs.setWakeWordSelection(app, "lucy", "");
+        Prefs.setWakeWord(app, true);
+        Intent intent = new Intent(app, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_WAKE_REFRESH);
+        ServiceController<LiveSessionService> controller =
+                Robolectric.buildService(LiveSessionService.class, intent);
+        controller.create().startCommand(0, 0);
+        assertFalse(LiveSessionService.isListening());
+        assertFalse(Prefs.wakeWord(app));
+        controller.destroy();
+    }
+
+    // ---- 4b. 설정 화면: 호출어 저장·즉시 재시작 요청 ----
+
+    @Test
+    public void settingsSavesSelectedWakeWordAndAsksServiceToRefresh() {
+        Prefs.setWakeWord(app, true);
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner wakeSpinner = activity.findViewById(R.id.wakeSpinner);
+        assertNotNull(wakeSpinner);
+        wakeSpinner.setSelection(1); // 헤이 루시
+        activity.findViewById(R.id.saveButton).performClick();
+
+        assertEquals("lucy", Prefs.wakeWordId(app));
+        assertEquals("헤이 루시", Prefs.wakeWordLabel(app));
+        Intent started = Shadows.shadowOf(activity).getNextStartedService();
+        assertNotNull(started);
+        assertEquals(LiveSessionService.ACTION_WAKE_REFRESH, started.getAction());
+    }
+
+    @Test
+    public void settingsRejectsUnknownCustomWakeWord() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner wakeSpinner = activity.findViewById(R.id.wakeSpinner);
+        EditText custom = activity.findViewById(R.id.customWakeInput);
+        assertNotNull(wakeSpinner);
+        assertNotNull(custom);
+        wakeSpinner.setSelection(5); // 직접 입력 (영문)
+        custom.setText("hey zzzzzz");
+        activity.findViewById(R.id.saveButton).performClick();
+
+        assertFalse(activity.isFinishing());
+        assertEquals("jenny", Prefs.wakeWordId(app));
+    }
+
+    @Test
+    public void settingsAcceptsValidCustomWakeWord() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner wakeSpinner = activity.findViewById(R.id.wakeSpinner);
+        EditText custom = activity.findViewById(R.id.customWakeInput);
+        wakeSpinner.setSelection(5);
+        custom.setText("Hey Tony");
+        activity.findViewById(R.id.saveButton).performClick();
+
+        assertEquals("custom", Prefs.wakeWordId(app));
+        assertEquals("hey tony", Prefs.wakeWordLabel(app));
+        assertTrue(Prefs.wakeWordGrammar(app).contains("hey tony"));
+    }
+
+    // ---- 4c. HeyCyan 계열 안경 이름 확장 (0.7.0) ----
+
+    @Test
+    public void heyCyanFamilyNamesAreRecognized() {
+        assertTrue(GlassesBle.looksLikeGlasses("W630T"));
+        assertTrue(GlassesBle.looksLikeGlasses("W610"));
+        assertTrue(GlassesBle.looksLikeGlasses("W610T"));
+        assertTrue(GlassesBle.looksLikeGlasses("M88"));
+        assertTrue(GlassesBle.looksLikeGlasses("M88Pro"));
+        assertTrue(GlassesBle.looksLikeGlasses("M01"));
+        assertTrue(GlassesBle.looksLikeGlasses("M02S"));
+        assertTrue(GlassesBle.looksLikeGlasses("W640T"));
+        assertTrue(GlassesBle.looksLikeGlasses("W650T"));
+        assertTrue(GlassesBle.looksLikeGlasses("HeyCyan W610"));
+        assertTrue(GlassesBle.looksLikeGlasses("AQCO1W630_V1"));
+
+        assertFalse(GlassesBle.looksLikeGlasses("Galaxy Buds2"));
+        assertFalse(GlassesBle.looksLikeGlasses("iPhone"));
+        assertFalse(GlassesBle.looksLikeGlasses("Mi Smart Band 7"));
+        assertFalse(GlassesBle.looksLikeGlasses("JBL Flip 6"));
+        assertFalse(GlassesBle.looksLikeGlasses("WH-1000XM5"));
+        assertFalse(GlassesBle.looksLikeGlasses(""));
+        assertFalse(GlassesBle.looksLikeGlasses(null));
+    }
+
+    @Test
+    public void settingsListsFoundGlassesAndSelectsOne() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        activity.addGlassesCandidate("W630T", "AA:BB:CC:DD:EE:01");
+        activity.addGlassesCandidate("M88Pro", "AA:BB:CC:DD:EE:02");
+        ViewGroup candidates = activity.findViewById(R.id.glassesCandidates);
+        assertNotNull(candidates);
+        assertEquals(View.VISIBLE, candidates.getVisibility());
+        assertEquals(3, candidates.getChildCount()); // 안내 글 + 버튼 2개
+        Button second = (Button) candidates.getChildAt(2);
+        assertTrue(second.getText().toString().contains("M88Pro"));
+        second.performClick();
+        assertEquals("M88Pro", Prefs.glassesName(app));
+        assertEquals("AA:BB:CC:DD:EE:02", Prefs.glassesAddress(app));
     }
 
     // ---- 5. 새 도구 선언 ----
