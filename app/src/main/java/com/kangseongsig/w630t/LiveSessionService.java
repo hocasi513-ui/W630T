@@ -23,9 +23,17 @@ import androidx.core.app.ServiceCompat;
 
 import org.json.JSONObject;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 /**
  * 화면이 꺼져 있어도(폰을 주머니에 넣어도) 마이크와 대화가 계속되도록 하는 포그라운드 서비스.
  * Gemini Live 연결, 오디오 입출력, 블루투스 라우팅을 모두 여기서 소유한다.
+ *
+ * 통역 모드(preset 1)에서는 대면 양방향 통역으로 동작한다.
+ *  - 내가 한국어로 말하면 → 외국어 번역이 폰 스피커(미디어 경로)로 크게 나가고 큰 자막으로 뜬다.
+ *  - 상대가 외국어로 말하면 → 한국어 번역이 안경 스피커(통화 경로)로 내 귀에 들어온다.
+ * 어느 쪽인지는 입력/출력 자막의 언어를 보고 정한다(LangDetect).
  */
 public class LiveSessionService extends Service {
 
@@ -54,9 +62,19 @@ public class LiveSessionService extends Service {
 
         /** 사진 질문의 답(대화 중이 아니어서 REST 로 받은 답). */
         void onPhotoAnswer(String text);
+
+        /**
+         * 대면 통역: 이번 차례에 들은 말(heard)과 지금까지 나온 번역문(translated).
+         * turnComplete 가 true 면 그 차례가 끝난 것.
+         */
+        void onInterpreterUpdate(String heard, String translated, boolean translatedIsKorean,
+                                 boolean turnComplete);
+
+        /** 대면 통역: 지금 소리가 어디로 나가는지. forCounterpart 가 true 면 폰 스피커(상대에게). */
+        void onInterpreterRoute(boolean forCounterpart, String description);
     }
 
-    private static volatile Listener listener;
+    private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private static volatile boolean running = false;
     private static volatile String lastStatus = "대기 중";
     private static volatile LiveSessionService instance;
@@ -68,8 +86,42 @@ public class LiveSessionService extends Service {
     private AudioRouter router;
     private final StringBuilder sessionText = new StringBuilder();
 
-    public static void setListener(Listener value) {
-        listener = value;
+    // ---- 대면 통역 상태 ----
+    private volatile boolean interpreterMode = false;
+    private volatile boolean forceSpeaker = false;
+    /** 지금 나가는 소리가 상대용(외국어, 폰 스피커)인지. false 면 내 귀(한국어, 안경). */
+    private volatile boolean routeForCounterpart = false;
+    private boolean turnOpen = false;
+    private boolean modelSpeaking = false;
+    private boolean outputRouteLocked = false;
+    private final StringBuilder heardText = new StringBuilder();
+    private final StringBuilder translatedText = new StringBuilder();
+    private volatile String lastTranslation = "";
+    private volatile boolean lastTranslationKorean = false;
+    private SpeakerTts speakerTts;
+
+    /** 폰 스피커로 나가던 소리가 다 끝난 뒤에 마이크를 다시 연다. */
+    private final Runnable releaseUplink = new Runnable() {
+        @Override
+        public void run() {
+            if (modelSpeaking) {
+                return;
+            }
+            AudioEngine engine = audio;
+            if (engine != null) {
+                engine.setUplinkMuted(false);
+            }
+        }
+    };
+
+    public static void addListener(Listener value) {
+        if (value != null && !listeners.contains(value)) {
+            listeners.add(value);
+        }
+    }
+
+    public static void removeListener(Listener value) {
+        listeners.remove(value);
     }
 
     /** 지금 살아 있는 서비스(대화 중이면 사진 질문을 여기로 넘긴다). */
@@ -158,9 +210,12 @@ public class LiveSessionService extends Service {
 
         running = true;
         sessionText.setLength(0);
+        resetInterpreterState();
+        interpreterMode = Prefs.preset(this) == 1;
+        forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
         status("연결 준비 중…", true);
 
-        audio = new AudioEngine();
+        audio = new AudioEngine(this);
         router = new AudioRouter(this);
 
         String prompt = (Prefs.preset(this) == 0)
@@ -177,18 +232,13 @@ public class LiveSessionService extends Service {
 
         router.start(routeGlasses, Prefs.glassesAddress(this), new AudioRouter.Callback() {
             @Override
-            public void onRouted(final String description) {
-                main.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        Listener current = listener;
-                        if (current != null) {
-                            current.onRoute(description);
-                        }
-                    }
-                });
+            public void onRouted(String description) {
+                dispatchRoute(description);
             }
         });
+        if (interpreterMode && forceSpeaker) {
+            router.setForceSpeaker(true);
+        }
 
         boolean started = audio.start(new AudioEngine.MicListener() {
             @Override
@@ -206,6 +256,7 @@ public class LiveSessionService extends Service {
             return;
         }
 
+        applyOutputRoute();
         client.connect();
     }
 
@@ -224,6 +275,245 @@ public class LiveSessionService extends Service {
         String[] presets = getResources().getStringArray(R.array.presets);
         int index = Prefs.preset(this);
         return (index >= 0 && index < presets.length) ? presets[index] : presets[0];
+    }
+
+    // ---- 대면 통역 ----
+
+    public boolean isInterpreterMode() {
+        return interpreterMode;
+    }
+
+    public boolean isForceSpeaker() {
+        return forceSpeaker;
+    }
+
+    public String lastTranslation() {
+        return lastTranslation;
+    }
+
+    public boolean lastTranslationIsKorean() {
+        return lastTranslationKorean;
+    }
+
+    /**
+     * 통역에서 "폰 스피커로 강제"를 켜고 끈다.
+     * 켜면 통화 출력 기기를 폰 스피커로 바꿔 모든 번역이 폰 스피커로 나간다.
+     * 폰 스피커(미디어 경로) 소리가 작게 들리는 기기에서 쓰는 수동 스위치.
+     */
+    public void setForceSpeaker(boolean on) {
+        forceSpeaker = on;
+        Prefs.setInterpForceSpeaker(this, on);
+        AudioRouter activeRouter = router;
+        if (activeRouter != null) {
+            activeRouter.setForceSpeaker(on);
+        }
+        applyOutputRoute();
+    }
+
+    /** 마지막 번역문을 폰 스피커로 다시 크게 읽어 준다. */
+    public void replayLast() {
+        String text = lastTranslation;
+        if (text.isEmpty()) {
+            return;
+        }
+        if (speakerTts == null) {
+            speakerTts = new SpeakerTts(this);
+        }
+        speakerTts.speak(text, lastTranslationKorean);
+    }
+
+    private void resetInterpreterState() {
+        turnOpen = false;
+        modelSpeaking = false;
+        outputRouteLocked = false;
+        routeForCounterpart = false;
+        heardText.setLength(0);
+        translatedText.setLength(0);
+        lastTranslation = "";
+        lastTranslationKorean = false;
+    }
+
+    /** 입력 자막 언어로 이번 차례의 출력 방향을 미리 잡는다. */
+    private void handleInterpreterInput(String text) {
+        if (!turnOpen) {
+            turnOpen = true;
+            modelSpeaking = false;
+            outputRouteLocked = false;
+            heardText.setLength(0);
+            translatedText.setLength(0);
+        }
+        heardText.append(text);
+        Boolean korean = LangDetect.isKoreanOrNull(heardText.toString());
+        if (korean != null && !modelSpeaking) {
+            // 내가 한국어로 말했으면 번역은 외국어 → 상대에게(폰 스피커)
+            setRouteForCounterpart(korean);
+        }
+        dispatchInterpreter(false);
+    }
+
+    /** 출력 자막 언어로 실제 번역문의 방향을 확인하고, 다르면 바로 바꾼다. */
+    private void handleInterpreterOutput(String text) {
+        translatedText.append(text);
+        if (!outputRouteLocked) {
+            Boolean korean = LangDetect.confidentKoreanOrNull(translatedText.toString());
+            if (korean != null) {
+                outputRouteLocked = true;
+                setRouteForCounterpart(!korean);
+            }
+        }
+        lastTranslation = translatedText.toString().trim();
+        lastTranslationKorean = LangDetect.isKorean(lastTranslation);
+        dispatchInterpreter(false);
+    }
+
+    private void setRouteForCounterpart(boolean forCounterpart) {
+        if (routeForCounterpart == forCounterpart) {
+            return;
+        }
+        routeForCounterpart = forCounterpart;
+        applyOutputRoute();
+    }
+
+    private void applyOutputRoute() {
+        AudioEngine engine = audio;
+        if (engine == null) {
+            return;
+        }
+        if (forceSpeaker) {
+            // 통화 기기 자체가 폰 스피커로 바뀐 상태라 통화 경로로 보낸다.
+            engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
+        } else {
+            engine.setOutputRoute(routeForCounterpart
+                    ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM);
+        }
+        boolean speakerOut = forceSpeaker || routeForCounterpart;
+        engine.setUplinkMuted(speakerOut && modelSpeaking);
+        dispatchInterpreterRoute(speakerOut, routeDescription());
+    }
+
+    private String routeDescription() {
+        if (forceSpeaker) {
+            return getString(R.string.interp_route_forced);
+        }
+        return getString(routeForCounterpart
+                ? R.string.interp_route_phone : R.string.interp_route_glasses);
+    }
+
+    // ---- Gemini 콜백에서 쓰는 알림 ----
+
+    private void dispatchSession(final String text, final boolean isRunning) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onSession(text, isRunning);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchRoute(final String description) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onRoute(description);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchInputText(final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onInputText(text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchOutputText(final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onOutputText(text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchInterpreter(final boolean complete) {
+        final String heard = heardText.toString();
+        final String translated = translatedText.toString();
+        final boolean korean = LangDetect.isKorean(translated);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onInterpreterUpdate(heard, translated, korean, complete);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchInterpreterRoute(final boolean forCounterpart, final String description) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onInterpreterRoute(forCounterpart, description);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchPhotoStage(final int step, final String text, final int percent) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onPhotoStage(step, text, percent);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchPhotoAnswer(final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onPhotoAnswer(text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
     }
 
     /**
@@ -306,33 +596,14 @@ public class LiveSessionService extends Service {
         public void onStage(int step, String text, int percent) {
             status(text, running);
             updateNotificationText(text);
-            final String value = text;
-            final int number = step;
-            final int progress = percent;
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    Listener current = listener;
-                    if (current != null) {
-                        current.onPhotoStage(number, value, progress);
-                    }
-                }
-            });
+            dispatchPhotoStage(step, text, percent);
         }
 
         @Override
-        public void onAnswer(final String text) {
+        public void onAnswer(String text) {
             sessionText.append("나: ").append(lastPhotoQuestion).append('\n');
             sessionText.append("AI: ").append(text).append('\n');
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    Listener current = listener;
-                    if (current != null) {
-                        current.onPhotoAnswer(text);
-                    }
-                }
-            });
+            dispatchPhotoAnswer(text);
             updateNotificationText("사진 답변 도착");
         }
 
@@ -359,6 +630,7 @@ public class LiveSessionService extends Service {
                     .setContentIntent(openPending)
                     .addAction(0, getString(R.string.notif_stop), stopPending)
                     .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
                     .build();
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -431,6 +703,12 @@ public class LiveSessionService extends Service {
         if (activeRouter != null) {
             activeRouter.stop();
         }
+        if (speakerTts != null) {
+            speakerTts.stop();
+        }
+        main.removeCallbacks(releaseUplink);
+        interpreterMode = false;
+        resetInterpreterState();
         status("대기 중", false);
         saveNote();
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
@@ -449,17 +727,7 @@ public class LiveSessionService extends Service {
 
     private void status(String text, boolean isRunning) {
         lastStatus = text;
-        final String value = text;
-        final boolean state = isRunning;
-        main.post(new Runnable() {
-            @Override
-            public void run() {
-                Listener current = listener;
-                if (current != null) {
-                    current.onSession(value, state);
-                }
-            }
-        });
+        dispatchSession(text, isRunning);
     }
 
     private void notifyError(final String message) {
@@ -467,9 +735,11 @@ public class LiveSessionService extends Service {
         main.post(new Runnable() {
             @Override
             public void run() {
-                Listener current = listener;
-                if (current != null) {
-                    current.onError(message);
+                for (Listener value : listeners) {
+                    try {
+                        value.onError(message);
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         });
@@ -477,7 +747,7 @@ public class LiveSessionService extends Service {
 
     private final GeminiLiveClient.Listener liveListener = new GeminiLiveClient.Listener() {
         @Override
-        public void onLiveState(final String text) {
+        public void onLiveState(String text) {
             status(text, running);
         }
 
@@ -489,37 +759,34 @@ public class LiveSessionService extends Service {
         @Override
         public void onModelAudio(byte[] pcm24k) {
             AudioEngine active = audio;
-            if (active != null) {
-                active.play(pcm24k);
+            if (active == null) {
+                return;
+            }
+            if (interpreterMode && !modelSpeaking) {
+                // 번역이 나오기 시작하면 그동안은 마이크를 올리지 않는다.
+                // 폰 스피커로 나가는 소리를 마이크가 다시 먹는 것을 막는다.
+                modelSpeaking = true;
+                applyOutputRoute();
+            }
+            active.play(pcm24k);
+        }
+
+        @Override
+        public void onInputTranscript(String text) {
+            sessionText.append("나: ").append(text).append('\n');
+            dispatchInputText(text);
+            if (interpreterMode) {
+                handleInterpreterInput(text);
             }
         }
 
         @Override
-        public void onInputTranscript(final String text) {
-            sessionText.append("나: ").append(text).append('\n');
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    Listener current = listener;
-                    if (current != null) {
-                        current.onInputText(text);
-                    }
-                }
-            });
-        }
-
-        @Override
-        public void onOutputTranscript(final String text) {
+        public void onOutputTranscript(String text) {
             sessionText.append("AI: ").append(text).append('\n');
-            main.post(new Runnable() {
-                @Override
-                public void run() {
-                    Listener current = listener;
-                    if (current != null) {
-                        current.onOutputText(text);
-                    }
-                }
-            });
+            dispatchOutputText(text);
+            if (interpreterMode) {
+                handleInterpreterOutput(text);
+            }
         }
 
         @Override
@@ -528,10 +795,30 @@ public class LiveSessionService extends Service {
             if (active != null) {
                 active.interruptPlayback();
             }
+            if (interpreterMode) {
+                // 말이 끊긴 경우에도 다음 말은 새 차례로 잡는다.
+                turnOpen = false;
+                modelSpeaking = false;
+                main.removeCallbacks(releaseUplink);
+                main.postDelayed(releaseUplink, 400L);
+                dispatchInterpreter(false);
+            }
         }
 
         @Override
         public void onTurnComplete() {
+            if (!interpreterMode) {
+                return;
+            }
+            turnOpen = false;
+            modelSpeaking = false;
+            main.removeCallbacks(releaseUplink);
+            main.postDelayed(releaseUplink, 700L);
+            dispatchInterpreter(true);
+            String text = translatedText.toString().trim();
+            if (!text.isEmpty()) {
+                updateNotificationText(text);
+            }
         }
 
         @Override
@@ -540,7 +827,7 @@ public class LiveSessionService extends Service {
         }
 
         @Override
-        public void onError(final String message) {
+        public void onError(String message) {
             notifyError(message);
         }
     };
@@ -565,6 +852,10 @@ public class LiveSessionService extends Service {
         router = null;
         if (activeRouter != null) {
             activeRouter.stop();
+        }
+        if (speakerTts != null) {
+            speakerTts.shutdown();
+            speakerTts = null;
         }
         super.onDestroy();
     }

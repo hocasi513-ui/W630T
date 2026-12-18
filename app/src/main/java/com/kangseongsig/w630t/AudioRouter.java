@@ -36,6 +36,7 @@ public class AudioRouter {
     private BluetoothHeadset headset;
     private Callback callback;
     private boolean routedToGlasses = false;
+    private boolean forceSpeaker = false;
 
     public AudioRouter(Context context) {
         this.context = context.getApplicationContext();
@@ -120,6 +121,13 @@ public class AudioRouter {
     private void routeToGlasses(BluetoothDevice device) {
         String name = safeName(device);
         try {
+            routedToGlasses = true;
+            if (forceSpeaker) {
+                // 통역 화면에서 폰 스피커를 강제한 상태다. 연결은 그대로 두고 소리만 폰으로 낸다.
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                routeCommunicationToSpeaker();
+                return;
+            }
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             audioManager.setSpeakerphoneOn(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -183,7 +191,96 @@ public class AudioRouter {
         return routedToGlasses;
     }
 
+    public boolean hasGlasses() {
+        return routedToGlasses;
+    }
+
+    /**
+     * 통역에서 "폰 스피커로 강제"를 켜면 통화 출력 기기를 폰의 스피커로 바꾼다.
+     * 안경(HFP) 연결 자체는 그대로 두고 통화 출력 기기만 바꾸므로, 끄면 다시 안경으로 돌아온다.
+     * 기기에 따라 SCO 를 끊었다 잇는 동안 마이크가 0.5초쯤 끊길 수 있어서
+     * 기본 통역 경로로는 쓰지 않고, 폰 스피커 소리가 작게 들릴 때 쓰는 수동 스위치다.
+     */
+    public void setForceSpeaker(boolean on) {
+        if (forceSpeaker == on) {
+            return;
+        }
+        forceSpeaker = on;
+        if (on) {
+            routeCommunicationToSpeaker();
+        } else {
+            restoreCommunicationDevice();
+        }
+    }
+
+    public boolean isForceSpeaker() {
+        return forceSpeaker;
+    }
+
+    private void routeCommunicationToSpeaker() {
+        try {
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo speaker = findDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+                if (speaker != null) {
+                    audioManager.setCommunicationDevice(speaker);
+                    notify("폰 스피커로 소리를 냅니다");
+                    return;
+                }
+            }
+            audioManager.setSpeakerphoneOn(true);
+            notify("폰 스피커로 소리를 냅니다");
+        } catch (Exception e) {
+            Log.w(TAG, "force speaker failed", e);
+            notify("폰 스피커 전환에 실패했습니다");
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void restoreCommunicationDevice() {
+        try {
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo sco = findScoDevice();
+                if (sco != null) {
+                    audioManager.setCommunicationDevice(sco);
+                    routedToGlasses = true;
+                    notify("안경으로 소리를 냅니다");
+                    return;
+                }
+                audioManager.clearCommunicationDevice();
+                audioManager.setSpeakerphoneOn(true);
+                routedToGlasses = false;
+                notify("폰 스피커로 소리를 냅니다");
+            } else {
+                audioManager.setSpeakerphoneOn(false);
+                audioManager.startBluetoothSco();
+                audioManager.setBluetoothScoOn(true);
+                notify("안경으로 소리를 냅니다");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "restore device failed", e);
+        }
+    }
+
+    private AudioDeviceInfo findDevice(int type) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return null;
+        }
+        try {
+            for (AudioDeviceInfo info : audioManager.getAvailableCommunicationDevices()) {
+                if (info.getType() == type) {
+                    return info;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "findDevice failed", e);
+        }
+        return null;
+    }
+
     public void stop() {
+        forceSpeaker = false;
         try {
             audioManager.setSpeakerphoneOn(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

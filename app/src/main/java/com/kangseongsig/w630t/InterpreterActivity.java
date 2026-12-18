@@ -1,0 +1,352 @@
+package com.kangseongsig.w630t;
+
+import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 대면 양방향 통역 화면.
+ * 상대에게 그대로 보여 줄 수 있게 번역문을 화면 가득 큰 글씨로 띄운다.
+ *  - 내가 한국어로 말하면: 외국어 번역이 이 화면에 크게 뜨고 폰 스피커로 나간다.
+ *  - 상대가 외국어로 말하면: 한국어 번역이 이 화면에 크게 뜨고 안경 스피커로 내 귀에 들어온다.
+ * [다시 듣기]는 마지막 번역을 폰 스피커로 한 번 더 크게 읽어 준다.
+ */
+public class InterpreterActivity extends AppCompatActivity implements LiveSessionService.Listener {
+
+    private static final int REQUEST_PERMISSIONS = 202;
+
+    private TextView statusText;
+    private TextView routeText;
+    private TextView langText;
+    private TextView sourceText;
+    private TextView bigText;
+    private Button startButton;
+    private Button speakerButton;
+
+    private boolean flipped = false;
+    private String lastTranslated = "";
+    private boolean lastTranslatedKorean = false;
+    private SpeakerTts localTts;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_interpreter);
+
+        statusText = findViewById(R.id.statusText);
+        routeText = findViewById(R.id.routeText);
+        langText = findViewById(R.id.langText);
+        sourceText = findViewById(R.id.sourceText);
+        bigText = findViewById(R.id.bigText);
+        startButton = findViewById(R.id.startButton);
+        speakerButton = findViewById(R.id.speakerButton);
+
+        flipped = Prefs.interpFlip(this);
+        applyFlip();
+
+        startButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (LiveSessionService.isRunning()) {
+                    stopSession();
+                } else {
+                    startSession();
+                }
+            }
+        });
+
+        findViewById(R.id.replayButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                replay();
+            }
+        });
+
+        speakerButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean on = !Prefs.interpForceSpeaker(InterpreterActivity.this);
+                Prefs.setInterpForceSpeaker(InterpreterActivity.this, on);
+                LiveSessionService service = LiveSessionService.current();
+                if (service != null && LiveSessionService.isRunning()) {
+                    service.setForceSpeaker(on);
+                }
+                renderSpeakerButton(on);
+                Toast.makeText(InterpreterActivity.this,
+                        on ? "모든 번역을 폰 스피커로 냅니다."
+                                : "자동으로 되돌립니다. (내 번역은 안경으로)",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        findViewById(R.id.flipButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                flipped = !flipped;
+                Prefs.setInterpFlip(InterpreterActivity.this, flipped);
+                applyFlip();
+            }
+        });
+
+        findViewById(R.id.mainButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(InterpreterActivity.this, MainActivity.class));
+                finish();
+            }
+        });
+
+        // 화면을 눌러도 뒤집히게 (상대에게 보여 줄 때 손이 닿는 곳 아무 데나)
+        findViewById(R.id.bigPanel).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                flipped = !flipped;
+                Prefs.setInterpFlip(InterpreterActivity.this, flipped);
+                applyFlip();
+            }
+        });
+
+        renderSpeakerButton(Prefs.interpForceSpeaker(this));
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        LiveSessionService.addListener(this);
+        renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
+        LiveSessionService service = LiveSessionService.current();
+        if (service != null && LiveSessionService.isRunning()) {
+            renderSpeakerButton(service.isForceSpeaker());
+            String translated = service.lastTranslation();
+            if (!translated.isEmpty()) {
+                lastTranslated = translated;
+                lastTranslatedKorean = service.lastTranslationIsKorean();
+                showTranslation(translated, lastTranslatedKorean);
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        LiveSessionService.removeListener(this);
+        super.onStop();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppState.setVisible(true);
+        warnIfMuted();
+    }
+
+    @Override
+    protected void onPause() {
+        AppState.setVisible(false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (localTts != null) {
+            localTts.shutdown();
+            localTts = null;
+        }
+        super.onDestroy();
+    }
+
+    private void warnIfMuted() {
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager != null
+                    && manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                Toast.makeText(this, R.string.interp_volume_zero, Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void applyFlip() {
+        float rotation = flipped ? 180f : 0f;
+        bigText.setRotation(rotation);
+        langText.setRotation(rotation);
+        sourceText.setRotation(rotation);
+    }
+
+    private void renderSpeakerButton(boolean forced) {
+        speakerButton.setText(forced ? R.string.interp_speaker_forced : R.string.interp_speaker_auto);
+    }
+
+    private void showTranslation(String text, boolean korean) {
+        bigText.setText(text);
+        String label = korean ? "한국어" : LangDetect.label(text);
+        langText.setText(label);
+    }
+
+    private void replay() {
+        String text = lastTranslated;
+        LiveSessionService service = LiveSessionService.current();
+        if (service != null && LiveSessionService.isRunning()) {
+            service.replayLast();
+            return;
+        }
+        if (text.isEmpty()) {
+            Toast.makeText(this, "아직 번역이 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (localTts == null) {
+            localTts = new SpeakerTts(this);
+        }
+        localTts.speak(text, lastTranslatedKorean);
+    }
+
+    private void startSession() {
+        if (Prefs.apiKey(this).isEmpty()) {
+            Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return;
+        }
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+            return;
+        }
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_START);
+        intent.putExtra(LiveSessionService.EXTRA_ROUTE_GLASSES, Prefs.routeGlasses(this));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
+        renderRunning(true, "연결 중…");
+    }
+
+    private void stopSession() {
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_STOP);
+        startService(intent);
+        renderRunning(false, "대기 중");
+    }
+
+    private String[] missingPermissions() {
+        List<String> permissions = new ArrayList<>();
+        permissions.add(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            permissions.add(Manifest.permission.BLUETOOTH_SCAN);
+            permissions.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        List<String> missing = new ArrayList<>();
+        for (String permission : permissions) {
+            if (ContextCompat.checkSelfPermission(this, permission)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(permission);
+            }
+        }
+        return missing.toArray(new String[0]);
+    }
+
+    private void renderRunning(boolean running, String status) {
+        startButton.setText(running ? R.string.interp_stop : R.string.interp_start);
+        if (running) {
+            statusText.setText(status == null ? "" : status);
+        } else {
+            statusText.setText(R.string.interp_idle);
+        }
+    }
+
+    // ---- LiveSessionService.Listener ----
+
+    @Override
+    public void onSession(final String status, final boolean isRunning) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                renderRunning(isRunning, status);
+            }
+        });
+    }
+
+    @Override
+    public void onRoute(String description) {
+    }
+
+    @Override
+    public void onInputText(String text) {
+    }
+
+    @Override
+    public void onOutputText(String text) {
+    }
+
+    @Override
+    public void onError(final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                statusText.setText(message);
+            }
+        });
+    }
+
+    @Override
+    public void onPhotoStage(int step, String text, int percent) {
+    }
+
+    @Override
+    public void onPhotoAnswer(String text) {
+    }
+
+    @Override
+    public void onInterpreterUpdate(final String heard, final String translated,
+                                    final boolean translatedIsKorean, boolean turnComplete) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (translated != null && !translated.isEmpty()) {
+                    showTranslation(translated, translatedIsKorean);
+                    lastTranslated = translated.trim();
+                    lastTranslatedKorean = translatedIsKorean;
+                } else if (heard != null && !heard.isEmpty()) {
+                    bigText.setText(R.string.interp_listening);
+                    langText.setText(heardIsKoreanLabel(heard));
+                }
+                sourceText.setText(heard == null ? "" : heard);
+            }
+        });
+    }
+
+    private String heardIsKoreanLabel(String heard) {
+        Boolean korean = LangDetect.isKoreanOrNull(heard);
+        if (korean == null) {
+            return "";
+        }
+        return korean ? "듣는 중 (한국어)" : "듣는 중 (" + LangDetect.label(heard) + ")";
+    }
+
+    @Override
+    public void onInterpreterRoute(final boolean forCounterpart, final String description) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                routeText.setText(description);
+            }
+        });
+    }
+}

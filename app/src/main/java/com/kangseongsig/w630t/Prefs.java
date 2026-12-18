@@ -131,4 +131,22 @@ public final class Prefs {
     public static void setPhotoModel(Context context, String value) {
         get(context).edit().putString("photo_model", value == null ? "" : value.trim()).apply();
     }
+
+    /** 통역 화면에서 "폰 스피커로 강제"를 켜 두었는지. */
+    public static boolean interpForceSpeaker(Context context) {
+        return get(context).getBoolean("interp_force_speaker", false);
+    }
+
+    public static void setInterpForceSpeaker(Context context, boolean value) {
+        get(context).edit().putBoolean("interp_force_speaker", value).apply();
+    }
+
+    /** 통역 화면에서 글자를 상대에게 보여 주려고 180도 뒤집어 두었는지. */
+    public static boolean interpFlip(Context context) {
+        return get(context).getBoolean("interp_flip", false);
+    }
+
+    public static void setInterpFlip(Context context, boolean value) {
+        get(context).edit().putBoolean("interp_flip", value).apply();
+    }
 }

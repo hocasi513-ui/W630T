@@ -34,6 +34,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private ScrollView transcriptScroll;
     private Button startButton;
     private Spinner presetSpinner;
+    private Button interpreterButton;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -51,6 +52,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
         presetSpinner = findViewById(R.id.presetSpinner);
+        interpreterButton = findViewById(R.id.interpreterButton);
 
         setupPresetSpinner();
 
@@ -82,6 +84,13 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        interpreterButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, InterpreterActivity.class));
+            }
+        });
+
         findViewById(R.id.logButton).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -104,19 +113,32 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         PhotoAsk.warmUp(this);
         setupMediaSession();
         refreshGlassesLine();
+        updateInterpreterButton();
         ensurePermissions();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        LiveSessionService.addListener(this);
+    }
+
+    @Override
+    protected void onStop() {
+        LiveSessionService.removeListener(this);
+        super.onStop();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         AppState.setVisible(true);
-        LiveSessionService.setListener(this);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
         refreshGlassesLine();
         if (presetSpinner.getSelectedItemPosition() != Prefs.preset(this)) {
             presetSpinner.setSelection(Prefs.preset(this));
         }
+        updateInterpreterButton();
     }
 
     @Override
@@ -127,7 +149,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     @Override
     protected void onDestroy() {
-        LiveSessionService.setListener(null);
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -159,6 +180,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 }
                 boolean changed = position != Prefs.preset(MainActivity.this);
                 Prefs.setPreset(MainActivity.this, position);
+                updateInterpreterButton();
                 if (changed && LiveSessionService.isRunning()) {
                     Toast.makeText(MainActivity.this,
                             "모드는 다음 대화 시작부터 적용됩니다.", Toast.LENGTH_SHORT).show();
@@ -169,6 +191,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             public void onNothingSelected(AdapterView<?> parent) {
             }
         });
+    }
+
+    /** 통역 화면 크게 버튼은 통역 모드에서만 보이게 한다. */
+    private void updateInterpreterButton() {
+        if (interpreterButton == null) {
+            return;
+        }
+        boolean interpreter = Prefs.preset(this) == 1;
+        interpreterButton.setVisibility(interpreter ? View.VISIBLE : View.GONE);
     }
 
     /** 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끈다(펌웨어에 따라 동작). */
@@ -277,6 +308,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             startService(intent);
         }
         renderRunning(true, "연결 중…");
+        // 통역 모드면 상대에게 바로 보여 줄 수 있는 큰 자막 화면을 함께 띄운다.
+        if (Prefs.preset(this) == 1) {
+            startActivity(new Intent(this, InterpreterActivity.class));
+        }
     }
 
     private void stopLive() {
@@ -487,6 +522,24 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             public void run() {
                 appendTranscript("AI", text);
                 photoStageText.setText("4/4 답변 도착 — 위 대화창을 보세요");
+            }
+        });
+    }
+
+    @Override
+    public void onInterpreterUpdate(String heard, String translated, boolean translatedIsKorean,
+                                    boolean turnComplete) {
+        // 통역 모드의 큰 자막은 InterpreterActivity 가 맡는다.
+    }
+
+    @Override
+    public void onInterpreterRoute(final boolean forCounterpart, final String description) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (description != null && !description.isEmpty()) {
+                    glassesText.setText(description);
+                }
             }
         });
     }

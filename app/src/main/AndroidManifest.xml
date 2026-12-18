@@ -60,6 +60,12 @@
             android:label="@string/settings_title" />
 
         <activity
+            android:name=".InterpreterActivity"
+            android:exported="false"
+            android:label="@string/interp_title"
+            android:theme="@style/Theme.W630T" />
+
+        <activity
             android:name=".LogActivity"
             android:exported="false"
             android:label="@string/log_title" />

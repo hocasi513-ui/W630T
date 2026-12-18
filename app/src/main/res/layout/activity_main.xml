@@ -35,6 +35,15 @@
         android:layout_marginTop="6dp" />
 
     <Button
+        android:id="@+id/interpreterButton"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_marginTop="6dp"
+        android:text="@string/main_interpreter"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <Button
         android:id="@+id/photoButton"
         android:layout_width="match_parent"
         android:layout_height="56dp"
