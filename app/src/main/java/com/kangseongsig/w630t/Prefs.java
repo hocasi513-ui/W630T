@@ -149,4 +149,13 @@ public final class Prefs {
     public static void setInterpFlip(Context context, boolean value) {
         get(context).edit().putBoolean("interp_flip", value).apply();
     }
+
+    /** 폰 카메라 실시간 보기(1.8초에 한 장씩 라이브 세션으로 전송). 기본은 꺼짐. */
+    public static boolean phoneCamera(Context context) {
+        return get(context).getBoolean("phone_camera", false);
+    }
+
+    public static void setPhoneCamera(Context context, boolean value) {
+        get(context).edit().putBoolean("phone_camera", value).apply();
+    }
 }

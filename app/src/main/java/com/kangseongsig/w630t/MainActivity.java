@@ -3,6 +3,8 @@ package com.kangseongsig.w630t;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.Bundle;
@@ -11,6 +13,7 @@ import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -30,6 +33,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private static final String TAG = "MainActivity";
     private static final int REQUEST_PERMISSIONS = 101;
+    private static final int REQUEST_CAMERA = 103;
 
     private TextView statusText;
     private View statusDot;
@@ -40,10 +44,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button startButton;
     private Spinner presetSpinner;
     private Button interpreterButton;
+    private Button cameraButton;
+    private ImageView cameraPreview;
+    private TextView cameraStatusText;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
     private GlassesBle glassesBle;
+    /** 폰 카메라 실시간 보기(켜져 있을 때만 객체가 있다). */
+    private PhoneCamera phoneCamera;
+    /** 카메라 권한을 물어보는 중에 사용자가 켜기를 눌렀는지. */
+    private boolean pendingCameraOn = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,8 +70,18 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         startButton = findViewById(R.id.startButton);
         presetSpinner = findViewById(R.id.presetSpinner);
         interpreterButton = findViewById(R.id.interpreterButton);
+        cameraButton = findViewById(R.id.cameraButton);
+        cameraPreview = findViewById(R.id.cameraPreview);
+        cameraStatusText = findViewById(R.id.cameraStatusText);
 
         setupPresetSpinner();
+
+        cameraButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                togglePhoneCamera();
+            }
+        });
 
         startButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -98,6 +119,12 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     Prefs.setPreset(MainActivity.this, 1);
                     presetSpinner.setSelection(1);
                     updateInterpreterButton();
+                    LiveSessionService service = LiveSessionService.current();
+                    if (LiveSessionService.isRunning() && service != null) {
+                        // 대화 중이면 통역 프롬프트로 다시 연결하면서 통역 화면을 연다.
+                        service.switchPreset(1);
+                        return;
+                    }
                 }
                 startActivity(new Intent(MainActivity.this, InterpreterActivity.class));
             }
@@ -126,6 +153,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         setupMediaSession();
         refreshGlassesLine();
         updateInterpreterButton();
+        updateCameraUi();
         ensurePermissions();
         showLastCrashIfAny();
     }
@@ -146,17 +174,30 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     protected void onResume() {
         super.onResume();
         AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_MAIN);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
         refreshGlassesLine();
         if (presetSpinner.getSelectedItemPosition() != Prefs.preset(this)) {
             presetSpinner.setSelection(Prefs.preset(this));
         }
         updateInterpreterButton();
+        // 대화가 이미 끝났는데 켜짐으로 남아 있으면 정리하고, 대화 중이면 다시 켠다.
+        if (Prefs.phoneCamera(this) && !LiveSessionService.isRunning()) {
+            Prefs.setPhoneCamera(this, false);
+        }
+        if (Prefs.phoneCamera(this) && LiveSessionService.isRunning()) {
+            startCameraFeed();
+        }
+        updateCameraUi();
     }
 
     @Override
     protected void onPause() {
         AppState.setVisible(false);
+        AppState.clearScreen(AppState.SCREEN_MAIN);
+        // 안드로이드는 앱이 뒤에 있으면 카메라를 쓸 수 없다. 상태(켜짐)는 두고 카메라만 닫는다.
+        stopCameraFeed();
+        updateCameraUi();
         super.onPause();
     }
 
@@ -217,9 +258,12 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 boolean changed = position != Prefs.preset(MainActivity.this);
                 Prefs.setPreset(MainActivity.this, position);
                 updateInterpreterButton();
-                if (changed && LiveSessionService.isRunning()) {
-                    Toast.makeText(MainActivity.this,
-                            "모드는 다음 대화 시작부터 적용됩니다.", Toast.LENGTH_SHORT).show();
+                if (changed) {
+                    LiveSessionService service = LiveSessionService.current();
+                    if (LiveSessionService.isRunning() && service != null) {
+                        // 대화 중에 손으로 바꿔도 말로 바꾼 것과 같이 바로 적용된다.
+                        service.switchPreset(position);
+                    }
                 }
             }
 
@@ -319,9 +363,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     }
 
     private void ensurePermissions() {
-        String[] missing = missingPermissions();
-        if (missing.length > 0) {
-            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+        List<String> missing = new ArrayList<>();
+        for (String permission : missingPermissions()) {
+            missing.add(permission);
+        }
+        // 카메라 권한은 대화 시작에 꼭 필요하진 않으므로 선택으로 함께 물어본다.
+        if (!hasCameraPermission()) {
+            missing.add(Manifest.permission.CAMERA);
+        }
+        if (!missing.isEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toArray(new String[0]),
+                    REQUEST_PERMISSIONS);
         }
     }
 
@@ -329,12 +381,158 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                            @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CAMERA) {
+            if (hasCameraPermission() && pendingCameraOn) {
+                pendingCameraOn = false;
+                turnCameraOn();
+            } else if (!hasCameraPermission()) {
+                pendingCameraOn = false;
+                Toast.makeText(this, R.string.camera_permission, Toast.LENGTH_LONG).show();
+                updateCameraUi();
+            }
+            return;
+        }
         if (requestCode != REQUEST_PERMISSIONS) {
             return;
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, R.string.main_mic_permission, Toast.LENGTH_LONG).show();
+        }
+        // 처음 설치 때 함께 물어본 카메라 권한이 허용됐고 사용자가 켜기를 기다렸다면 이어서 켠다.
+        if (pendingCameraOn && hasCameraPermission()) {
+            pendingCameraOn = false;
+            turnCameraOn();
+        }
+    }
+
+    // ---- 폰 카메라 실시간 보기 ----
+
+    private boolean hasCameraPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void togglePhoneCamera() {
+        if (Prefs.phoneCamera(this)) {
+            turnCameraOff();
+            return;
+        }
+        if (!hasCameraPermission()) {
+            pendingCameraOn = true;
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.CAMERA}, REQUEST_CAMERA);
+            return;
+        }
+        turnCameraOn();
+    }
+
+    private void turnCameraOn() {
+        Prefs.setPhoneCamera(this, true);
+        if (!LiveSessionService.isRunning()) {
+            updateCameraUi();
+            Toast.makeText(this, R.string.camera_wait_session, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startCameraFeed();
+        updateCameraUi();
+    }
+
+    private void turnCameraOff() {
+        Prefs.setPhoneCamera(this, false);
+        stopCameraFeed();
+        updateCameraUi();
+    }
+
+    private void startCameraFeed() {
+        if (!hasCameraPermission()) {
+            return;
+        }
+        if (phoneCamera != null && phoneCamera.isRunning()) {
+            return;
+        }
+        stopCameraFeed();
+        phoneCamera = new PhoneCamera(this, cameraSink);
+        if (!phoneCamera.start()) {
+            // 실패 원인은 cameraSink.onError 에서 표시하고 상태를 되돌린다.
+            phoneCamera = null;
+        }
+        updateCameraUi();
+    }
+
+    private void stopCameraFeed() {
+        PhoneCamera active = phoneCamera;
+        phoneCamera = null;
+        if (active != null) {
+            active.stop();
+        }
+    }
+
+    /** 카메라가 찍은 한 장: 라이브 세션으로 보내고, 화면 미리보기에도 그린다. */
+    private final PhoneCamera.Sink cameraSink = new PhoneCamera.Sink() {
+        @Override
+        public void onFrame(byte[] jpeg) {
+            LiveSessionService service = LiveSessionService.current();
+            if (service != null) {
+                service.sendCameraFrame(jpeg);
+            }
+            final Bitmap bitmap = decodeJpeg(jpeg);
+            if (bitmap == null) {
+                return;
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (cameraPreview != null) {
+                        cameraPreview.setImageBitmap(bitmap);
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onError(final String message) {
+            Log.w(TAG, "phone camera: " + message);
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Prefs.setPhoneCamera(MainActivity.this, false);
+                    stopCameraFeed();
+                    updateCameraUi();
+                    if (cameraStatusText != null) {
+                        cameraStatusText.setText(getString(R.string.camera_error, message));
+                    }
+                }
+            });
+        }
+    };
+
+    private Bitmap decodeJpeg(byte[] jpeg) {
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = 2;
+            return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    private void updateCameraUi() {
+        if (cameraButton == null || cameraPreview == null || cameraStatusText == null) {
+            return;
+        }
+        boolean wanted = Prefs.phoneCamera(this);
+        boolean live = wanted && phoneCamera != null && phoneCamera.isRunning();
+        cameraButton.setText(wanted ? R.string.camera_turn_off : R.string.camera_turn_on);
+        cameraPreview.setVisibility(live ? View.VISIBLE : View.GONE);
+        if (live) {
+            cameraStatusText.setText(R.string.camera_on_hint);
+        } else if (wanted) {
+            cameraStatusText.setText(LiveSessionService.isRunning()
+                    ? R.string.camera_starting_hint : R.string.camera_wait_session);
+        } else {
+            cameraStatusText.setText(R.string.camera_off_hint);
+            cameraPreview.setImageDrawable(null);
         }
     }
 
@@ -528,6 +726,13 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 renderRunning(isRunning, status);
+                if (!isRunning) {
+                    // 대화가 끝나면 폰 카메라도 자동으로 꺼진다.
+                    stopCameraFeed();
+                } else if (Prefs.phoneCamera(MainActivity.this)) {
+                    startCameraFeed();
+                }
+                updateCameraUi();
             }
         });
     }
@@ -608,6 +813,42 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 if (description != null && !description.isEmpty()) {
                     glassesText.setText(description);
                 }
+            }
+        });
+    }
+
+    @Override
+    public void onModeChanged(final int preset) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (presetSpinner.getSelectedItemPosition() != preset) {
+                    presetSpinner.setSelection(preset);
+                }
+                updateInterpreterButton();
+                String[] presets = getResources().getStringArray(R.array.presets);
+                String name = (preset >= 0 && preset < presets.length) ? presets[preset] : "";
+                if (!name.isEmpty()) {
+                    Toast.makeText(MainActivity.this,
+                            getString(R.string.mode_switched_status, name), Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onPhoneCameraChanged(final boolean on) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (on) {
+                    if (LiveSessionService.isRunning() && hasCameraPermission()) {
+                        startCameraFeed();
+                    }
+                } else {
+                    stopCameraFeed();
+                }
+                updateCameraUi();
             }
         });
     }

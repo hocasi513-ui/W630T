@@ -24,6 +24,7 @@ import androidx.core.app.ServiceCompat;
 import org.json.JSONObject;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -72,6 +73,15 @@ public class LiveSessionService extends Service {
 
         /** 대면 통역: 지금 소리가 어디로 나가는지. forCounterpart 가 true 면 폰 스피커(상대에게). */
         void onInterpreterRoute(boolean forCounterpart, String description);
+
+        /**
+         * 음성 명령(또는 화면 조작)으로 대화 모드가 바뀌었을 때. 0: 자유 대화, 1: 통역, 2: 운전·이동.
+         * 화면은 이 값을 보고 스피너·통역 화면을 맞춘다.
+         */
+        void onModeChanged(int preset);
+
+        /** 음성 명령으로 폰 카메라 실시간 보기가 켜지거나 꺼졌을 때. */
+        void onPhoneCameraChanged(boolean on);
     }
 
     private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -99,6 +109,11 @@ public class LiveSessionService extends Service {
     private volatile String lastTranslation = "";
     private volatile boolean lastTranslationKorean = false;
     private SpeakerTts speakerTts;
+
+    /** "이제 그만" 으로 대화를 끝내는 중인지. 마지막 인사가 끝나면 세션을 종료한다. */
+    private volatile boolean pendingEnd = false;
+    /** 모드를 바꿔 새 세션을 열었을 때, 연결되면 한 번 보낼 안내 문장. */
+    private volatile String pendingModeNotice = null;
 
     /** 폰 스피커로 나가던 소리가 다 끝난 뒤에 마이크를 다시 연다. */
     private final Runnable releaseUplink = new Runnable() {
@@ -218,9 +233,7 @@ public class LiveSessionService extends Service {
         audio = new AudioEngine(this);
         router = new AudioRouter(this);
 
-        String prompt = (Prefs.preset(this) == 0)
-                ? Prefs.systemPrompt(this)
-                : promptForPreset(Prefs.preset(this));
+        String prompt = buildPrompt(Prefs.preset(this));
 
         client = new GeminiLiveClient(
                 apiKey,
@@ -271,10 +284,236 @@ public class LiveSessionService extends Service {
         }
     }
 
+    /**
+     * 이번 세션에 보낼 시스템 프롬프트. 모드별 성격 프롬프트 뒤에
+     * 음성 명령(모드 바꾸기·화면 열기·끝내기) 안내를 붙인다.
+     * 음성 명령을 끈 사용자에게는 도구도 보내지 않으므로 안내도 붙이지 않는다.
+     */
+    private String buildPrompt(int preset) {
+        String base = (preset == 0) ? Prefs.systemPrompt(this) : promptForPreset(preset);
+        if (Prefs.voiceCommands(this)) {
+            base = base + "\n\n" + getString(R.string.prompt_voice_commands);
+        }
+        return base;
+    }
+
     private String presetName() {
         String[] presets = getResources().getStringArray(R.array.presets);
         int index = Prefs.preset(this);
         return (index >= 0 && index < presets.length) ? presets[index] : presets[0];
+    }
+
+    // ---- 음성 명령: 모드·화면 전환, 대화 끝내기 ----
+
+    /** 화면(스피너)에서 모드를 바꿀 때도 바로 적용한다. */
+    public void switchPreset(int preset) {
+        applyPreset(preset, false);
+    }
+
+    /** 모드 이름을 preset 번호로. 0 자유, 1 통역, 2 운전. 모르는 값은 -1. */
+    static int presetForMode(String mode) {
+        String key = mode == null ? "" : mode.trim().toLowerCase(Locale.ROOT);
+        if (key.isEmpty()) {
+            return -1;
+        }
+        if (key.equals("free") || key.equals("0") || key.contains("자유")) {
+            return 0;
+        }
+        if (key.equals("interpreter") || key.equals("interp") || key.equals("translation")
+                || key.equals("1") || key.contains("통역")) {
+            return 1;
+        }
+        if (key.equals("drive") || key.equals("driving") || key.equals("2")
+                || key.contains("운전")) {
+            return 2;
+        }
+        return -1;
+    }
+
+    /**
+     * 대화 모드를 바꾸고, 대화 중이면 새 모드 프롬프트로 세션을 다시 연결한다.
+     * 통역 모드로 바꾸면 통역 화면을 열고, 통역 화면에 있었다면 화면이 스스로 메인으로 돌아간다.
+     */
+    private void applyPreset(int preset, boolean fromVoice) {
+        final int clamped = Math.max(0, Math.min(2, preset));
+        Prefs.setPreset(this, clamped);
+        dispatchModeChanged(clamped);
+
+        if (running) {
+            restartForPreset(clamped);
+            updateNotificationText(getString(R.string.mode_switched_status, presetName()));
+        }
+        if (clamped == 1) {
+            openInterpreterScreen();
+        }
+        Log.i(TAG, "mode -> " + clamped + (fromVoice ? " (voice)" : " (screen)"));
+    }
+
+    /** 새 모드 시스템 프롬프트로 라이브 세션만 다시 연결한다(마이크·오디오 경로는 그대로). */
+    private void restartForPreset(int preset) {
+        GeminiLiveClient oldClient = client;
+        client = null;
+        if (oldClient != null) {
+            oldClient.close();
+        }
+
+        interpreterMode = preset == 1;
+        forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
+        resetInterpreterState();
+        AudioRouter activeRouter = router;
+        if (activeRouter != null) {
+            activeRouter.setForceSpeaker(forceSpeaker);
+        }
+
+        pendingModeNotice = noticeForPreset(preset);
+        GeminiLiveClient fresh = new GeminiLiveClient(
+                Prefs.apiKey(this),
+                Prefs.model(this),
+                buildPrompt(preset),
+                Prefs.voice(this),
+                Prefs.voiceCommands(this),
+                liveListener);
+        client = fresh;
+        applyOutputRoute();
+        status(getString(R.string.mode_switched_status, presetName()), true);
+        fresh.connect();
+    }
+
+    /** 새 세션이 연결되면 한 번 말해 줄 안내. 통역 모드에서는 이 문장을 통역하지 않게 한다. */
+    private String noticeForPreset(int preset) {
+        switch (preset) {
+            case 1:
+                return "시스템 알림: 지금 대화 모드가 한국어↔외국어 대면 통역으로 바뀌었습니다. "
+                        + "이 문장을 통역하지 말고 성식 님에게만 한국어로 '통역 모드로 바뀌었습니다'라고 짧게 말하세요.";
+            case 2:
+                return "시스템 알림: 지금 대화 모드가 운전·이동 모드로 바뀌었습니다. "
+                        + "한국어로 '운전 모드로 바뀌었습니다'라고만 짧게 말하세요.";
+            default:
+                return "시스템 알림: 지금 대화 모드가 자유 대화로 바뀌었습니다. "
+                        + "한국어로 '자유 대화 모드로 바뀌었습니다'라고만 짧게 말하세요.";
+        }
+    }
+
+    private void openInterpreterScreen() {
+        if ("interpreter".equals(AppState.screen())) {
+            return;
+        }
+        launchOrNotify(new Intent(this, InterpreterActivity.class),
+                getString(R.string.voice_open_interpreter));
+    }
+
+    /** 말로 화면 열기. 아는 화면이면 true. */
+    private boolean openScreen(String screen) {
+        String key = screen == null ? "" : screen.trim().toLowerCase(Locale.ROOT);
+        if (key.isEmpty() || "main".equals(key) || "home".equals(key) || key.contains("메인")) {
+            launchOrNotify(new Intent(this, MainActivity.class), getString(R.string.voice_open_main));
+            return true;
+        }
+        if ("logs".equals(key) || "log".equals(key) || "history".equals(key) || "notes".equals(key)
+                || key.contains("기록")) {
+            launchOrNotify(new Intent(this, LogActivity.class), getString(R.string.voice_open_logs));
+            return true;
+        }
+        if ("settings".equals(key) || "setting".equals(key) || "preferences".equals(key)
+                || key.contains("설정")) {
+            launchOrNotify(new Intent(this, SettingsActivity.class), getString(R.string.voice_open_settings));
+            return true;
+        }
+        if ("guide".equals(key) || "help".equals(key) || key.contains("도움말")) {
+            launchOrNotify(new Intent(this, GuideActivity.class), getString(R.string.voice_open_guide));
+            return true;
+        }
+        return false;
+    }
+
+    /** "이제 그만" — 마지막 인사를 기다렸다가 세션을 끝낸다. 인사가 없으면 8초 뒤 종료. */
+    private void finishByVoice() {
+        if (!running) {
+            stopSession();
+            return;
+        }
+        pendingEnd = true;
+        main.removeCallbacks(forceEnd);
+        main.postDelayed(forceEnd, 8000L);
+        status(getString(R.string.voice_end_status), true);
+    }
+
+    private final Runnable forceEnd = new Runnable() {
+        @Override
+        public void run() {
+            if (pendingEnd) {
+                pendingEnd = false;
+                stopSession();
+            }
+        }
+    };
+
+    // ---- 폰 카메라 실시간 보기 ----
+
+    /** 폰 카메라가 잡은 한 장을 라이브 세션에 보낸다(켜져 있을 때만). */
+    public void sendCameraFrame(byte[] jpeg) {
+        if (!running || !Prefs.phoneCamera(this)) {
+            return;
+        }
+        GeminiLiveClient active = client;
+        if (active != null) {
+            active.sendVideoFrame(jpeg);
+        }
+    }
+
+    /**
+     * 폰 카메라 실시간 보기를 켜고 끈다. 켜는 것은 화면(MainActivity)이 실제 카메라를 다룬다.
+     * 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한으로 카메라를 열 수 없으므로
+     * 알림으로 메인 화면을 띄워 준다.
+     */
+    public void setPhoneCamera(boolean on) {
+        Prefs.setPhoneCamera(this, on);
+        dispatchPhoneCameraChanged(on);
+        if (!on) {
+            return;
+        }
+        if (!AppState.isVisible() || !AppState.SCREEN_MAIN.equals(AppState.screen())) {
+            // 카메라 미리보기는 메인 화면에만 있으니, 그 화면을 띄워 준다.
+            launchOrNotify(new Intent(this, MainActivity.class),
+                    getString(R.string.camera_open_app));
+            if (!AppState.isVisible()) {
+                return;
+            }
+        }
+        GeminiLiveClient active = client;
+        if (active != null && running && !interpreterMode) {
+            // 모델이 지금부터 사진이 들어오는 것을 알게 한다(통역 모드에서는 말을 더하지 않는다).
+            active.sendText("시스템 알림: 폰 카메라 실시간 보기가 켜졌습니다. 지금부터 1.8초마다 폰 후면 카메라 사진이 들어옵니다. "
+                    + "사진에 보이는 것을 근거로 답하세요.");
+        }
+    }
+
+    private void dispatchPhoneCameraChanged(final boolean on) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onPhoneCameraChanged(on);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private void dispatchModeChanged(final int preset) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onModeChanged(preset);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
     }
 
     // ---- 대면 통역 ----
@@ -519,12 +758,14 @@ public class LiveSessionService extends Service {
     /**
      * Gemini가 돌려준 함수 호출(음성 명령)을 실행하고 결과를 돌려준다.
      * 화면이 커져 있으면 해당 앱을 바로 열고, 화면이 꺼져 있으면 알림으로 대신 띄운다.
+     * 모드 바꾸기·대화 끝내기는 도구 응답을 먼저 보낸 뒤에 처리해, 응답이 끊긴 연결로 가지 않게 한다.
      */
     private void handleToolCall(final String id, final String name, final String argsJson) {
         main.post(new Runnable() {
             @Override
             public void run() {
                 String result = "ok";
+                Runnable afterResponse = null;
                 try {
                     JSONObject args = new JSONObject(argsJson == null ? "{}" : argsJson);
                     if ("open_navigation".equals(name)) {
@@ -544,6 +785,45 @@ public class LiveSessionService extends Service {
                     } else if ("look_and_answer".equals(name)) {
                         String question = args.optString("question", "").trim();
                         result = askPhoto(question) ? "ok" : "busy";
+                    } else if ("switch_mode".equals(name)) {
+                        final int preset = presetForMode(args.optString("mode", ""));
+                        if (preset < 0) {
+                            result = "unknown_mode";
+                        } else {
+                            afterResponse = new Runnable() {
+                                @Override
+                                public void run() {
+                                    applyPreset(preset, true);
+                                }
+                            };
+                        }
+                    } else if ("end_session".equals(name)) {
+                        afterResponse = new Runnable() {
+                            @Override
+                            public void run() {
+                                finishByVoice();
+                            }
+                        };
+                    } else if ("open_screen".equals(name)) {
+                        String screen = args.optString("screen", "").trim();
+                        final int preset = presetForMode(screen);
+                        if (preset == 1) {
+                            // 통역 화면은 모드 전환과 같다(세션 프롬프트도 함께 바뀌여야 한다).
+                            afterResponse = new Runnable() {
+                                @Override
+                                public void run() {
+                                    applyPreset(1, true);
+                                }
+                            };
+                        } else {
+                            result = openScreen(screen) ? "ok" : "unknown_screen";
+                        }
+                    } else if ("toggle_phone_camera".equals(name)) {
+                        final boolean on = !args.has("on") || args.optBoolean("on", true);
+                        setPhoneCamera(on);
+                        if (on && !running) {
+                            result = "session_not_running";
+                        }
                     } else {
                         result = "unsupported";
                     }
@@ -554,6 +834,10 @@ public class LiveSessionService extends Service {
                 GeminiLiveClient active = client;
                 if (active != null) {
                     active.sendToolResponse(id, name, result);
+                }
+                if (afterResponse != null) {
+                    // 모델이 도구 응답을 읽고 짧게 인사할 틈을 준 뒤 세션을 바꾼다.
+                    main.postDelayed(afterResponse, 300L);
                 }
             }
         });
@@ -707,6 +991,14 @@ public class LiveSessionService extends Service {
             speakerTts.stop();
         }
         main.removeCallbacks(releaseUplink);
+        main.removeCallbacks(forceEnd);
+        pendingEnd = false;
+        pendingModeNotice = null;
+        if (Prefs.phoneCamera(this)) {
+            // 대화가 끝나면 폰 카메라는 자동으로 끈다(배터리·API 한도).
+            Prefs.setPhoneCamera(this, false);
+            dispatchPhoneCameraChanged(false);
+        }
         interpreterMode = false;
         resetInterpreterState();
         status("대기 중", false);
@@ -754,6 +1046,19 @@ public class LiveSessionService extends Service {
         @Override
         public void onReady() {
             status("대화 중", true);
+            final String notice = pendingModeNotice;
+            if (notice != null) {
+                pendingModeNotice = null;
+                main.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        GeminiLiveClient active = client;
+                        if (active != null) {
+                            active.sendText(notice);
+                        }
+                    }
+                }, 400L);
+            }
         }
 
         @Override
@@ -807,6 +1112,18 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+            if (pendingEnd) {
+                // "이제 그만" — 마지막 인사가 끝났으니 대화를 닫는다.
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        main.removeCallbacks(forceEnd);
+                        pendingEnd = false;
+                        stopSession();
+                    }
+                });
+                return;
+            }
             if (!interpreterMode) {
                 return;
             }
@@ -835,6 +1152,7 @@ public class LiveSessionService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        main.removeCallbacks(forceEnd);
         if (instance == this) {
             instance = null;
         }

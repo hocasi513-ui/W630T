@@ -114,7 +114,8 @@ public class GeminiLiveClient {
     }
 
     public void sendText(String text) {
-        if (text == null || text.trim().isEmpty()) {
+        WebSocket ws = socket;
+        if (!ready || ws == null || text == null || text.trim().isEmpty()) {
             return;
         }
         try {
@@ -154,6 +155,35 @@ public class GeminiLiveClient {
      */
     public boolean sendImage(byte[] jpeg, String question) {
         WebSocket ws = socket;
+        if (!ready || ws == null || !sendRealtimeVideo(jpeg)) {
+            return false;
+        }
+        try {
+            JSONObject textInput = new JSONObject();
+            textInput.put("text", (question == null || question.trim().isEmpty()
+                    ? "방금 안경 카메라로 찍은 사진을 보고 짧게 답해 줘."
+                    : "방금 안경 카메라로 찍은 사진입니다. " + question.trim()));
+            JSONObject textRoot = new JSONObject();
+            textRoot.put("realtimeInput", textInput);
+            ws.send(textRoot.toString());
+            Log.i(TAG, "sent image to live session: " + jpeg.length + " bytes");
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "sendImage failed", e);
+            return false;
+        }
+    }
+
+    /**
+     * 폰 카메라가 주기적으로 잡은 한 장을 질문 없이 보낸다(실시간으로 보며 대화).
+     * 모델은 계속 들어오는 사진을 문맥으로 보고, 사용자가 말을 걸면 그때 답한다.
+     */
+    public boolean sendVideoFrame(byte[] jpeg) {
+        return sendRealtimeVideo(jpeg);
+    }
+
+    private boolean sendRealtimeVideo(byte[] jpeg) {
+        WebSocket ws = socket;
         if (!ready || ws == null || jpeg == null || jpeg.length == 0) {
             return false;
         }
@@ -167,18 +197,9 @@ public class GeminiLiveClient {
             root.put("realtimeInput", realtime);
             ws.send(root.toString());
             lastSendMs = System.currentTimeMillis();
-
-            JSONObject textInput = new JSONObject();
-            textInput.put("text", (question == null || question.trim().isEmpty()
-                    ? "방금 안경 카메라로 찍은 사진을 보고 짧게 답해 줘."
-                    : "방금 안경 카메라로 찍은 사진입니다. " + question.trim()));
-            JSONObject textRoot = new JSONObject();
-            textRoot.put("realtimeInput", textInput);
-            ws.send(textRoot.toString());
-            Log.i(TAG, "sent image to live session: " + jpeg.length + " bytes");
             return true;
         } catch (Exception e) {
-            Log.w(TAG, "sendImage failed", e);
+            Log.w(TAG, "sendRealtimeVideo failed", e);
             return false;
         }
     }
@@ -365,6 +386,66 @@ public class GeminiLiveClient {
                         + "(예: \"이거 뭐야\", \"앞에 글자 읽어 줘\", \"찍어서 알려 줘\") "
                         + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다.")
                 .put("parameters", lookParams));
+
+        JSONArray modes = new JSONArray().put("free").put("interpreter").put("drive");
+        JSONObject modeParams = new JSONObject();
+        modeParams.put("type", "OBJECT");
+        JSONObject modeProps = new JSONObject();
+        modeProps.put("mode", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "바꿀 모드. free=자유 대화, interpreter=대면 양방향 통역, drive=운전·이동 중 짧게")
+                .put("enum", modes));
+        modeParams.put("properties", modeProps);
+        modeParams.put("required", new JSONArray().put("mode"));
+
+        declarations.put(new JSONObject()
+                .put("name", "switch_mode")
+                .put("description", "사용자가 대화 모드를 바꿔 달라고 할 때 앱의 모드를 바로 바꾼다 "
+                        + "(예: \"통역으로 바꿔줘\", \"자유 대화로 돌아가\", \"운전 모드 켜줘\", \"모드 바꿔\"). "
+                        + "앱이 새 모드로 세션을 다시 연결하므로, 부른 뒤에는 확인 문장을 짧게 말한다.")
+                .put("parameters", modeParams));
+
+        declarations.put(new JSONObject()
+                .put("name", "end_session")
+                .put("description", "사용자가 대화를 끝내 달라고 할 때(예: \"이제 그만\", \"그만할래\", \"대화 끝내줘\", "
+                        + "\"종료해줘\", \"끊어줘\") 지금 라이브 대화를 끝낸다. 부르기 전에 짧게 인사해도 된다 "
+                        + "(한 문장). 대화 내용은 앱이 자동으로 노트로 저장한다."));
+
+        JSONArray screens = new JSONArray().put("logs").put("settings").put("main")
+                .put("guide").put("interpreter");
+        JSONObject screenParams = new JSONObject();
+        screenParams.put("type", "OBJECT");
+        JSONObject screenProps = new JSONObject();
+        screenProps.put("screen", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "열 화면. logs=대화 기록, settings=설정, main=메인 화면, "
+                        + "guide=도움말, interpreter=대면 통역 화면")
+                .put("enum", screens));
+        screenParams.put("properties", screenProps);
+        screenParams.put("required", new JSONArray().put("screen"));
+
+        declarations.put(new JSONObject()
+                .put("name", "open_screen")
+                .put("description", "사용자가 앱의 특정 화면을 열어 달라고 할 때 연다 "
+                        + "(예: \"기록 보여줘\", \"대화 기록 열어\", \"설정 열어줘\", \"도움말 보여줘\"). "
+                        + "화면이 꺼져 있거나 앱이 뒤에 있으면 알림으로 대신 띄운다.")
+                .put("parameters", screenParams));
+
+        JSONObject cameraParams = new JSONObject();
+        cameraParams.put("type", "OBJECT");
+        JSONObject cameraProps = new JSONObject();
+        cameraProps.put("on", new JSONObject()
+                .put("type", "BOOLEAN")
+                .put("description", "true 면 폰 카메라 실시간 보기를 켜고, false 면 끈다."));
+        cameraParams.put("properties", cameraProps);
+
+        declarations.put(new JSONObject()
+                .put("name", "toggle_phone_camera")
+                .put("description", "사용자가 폰 카메라로 지금 보이는 것을 같이 보며 답해 주기를 바랄 때 "
+                        + "(예: \"폰 카메라 켜줘\", \"카메라로 봐\", \"이거 뭐야\" 하면서 폰을 들고 있을 때) "
+                        + "폰 후면 카메라 실시간 보기를 켠다. 켜져 있는 동안 1.8초마다 한 장씩 사진이 들어온다. "
+                        + "\"폰 카메라 꺼줘\"라고 하면 on=false 로 끈다. 자주 쓰지 않으니 필요할 때만 쓰게 한다.")
+                .put("parameters", cameraParams));
 
         return declarations;
     }

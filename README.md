@@ -28,6 +28,8 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 | 자동 노트 | 대화를 마치면 노트로 자동 저장 → 메인 화면 [기록]에서 다시 보기 |
 | 알림 읽어주기 | 카카오톡·문자·텔레그램·왓츠앱·라인·밴드 알림을 TTS로 읽어 줌(안경 스피커) |
 | 음성 명령 | "○○까지 길 안내해줘", "○○ 음악 틀어줘" → Gemini가 지도/음악 앱을 열어 줌 |
+| **🎙️ 말로 앱 조종** (0.5.0) | "통역으로 바꿔줘"·"자유 대화로 돌아가"·"운전 모드 켜줘" → 모드가 **바로** 바뀜. "기록 보여줘"·"설정 열어줘"·"도움말" → 해당 화면. "이제 그만"·"대화 끝내줘" → 짧게 인사하고 종료 |
+| **📹 폰 카메라 실시간** (0.5.0) | 메인 화면 [📹 폰 카메라 실시간]을 켜면 대화 중 1.8초에 한 장씩 폰 후면 카메라(640×480 JPEG)가 AI에게 전해지고, 작은 미리보기가 보입니다. "폰 카메라 켜줘/꺼줘"로도 됩니다. 대화가 끝나면 자동 OFF |
 | 안내 화면 | 처음 실행하면 단계별 안내가 자동으로 뜸 ([도움말]로 다시 보기) |
 | **🎨 세련된 다크 모드 UI** (0.4.0) | 옵시디언 배경(#0A0C10)·다크 서피스 카드(#141821)·헤어라인 보더(#232834)의 미니멀 하이테크 디자인. 상태 칩, 모드 카드, 그라디언트 필 시작/중지 버튼, 2열 액션 카드, 실시간 대화 카드, 스마트 안경 웨이브 적응형 아이콘 |
 
@@ -122,6 +124,35 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 - **설정·기록·안내**: 20dp 둥근 카드 섹션, 16dp 아웃라인 입력창, 에메랄드 스위치, 다크 `MaterialAlertDialog`(24dp 라운드)로 통일. 기록 목록 아이템도 다크 서피스 카드.
 - **아이콘**: `mipmap-anydpi-v26/ic_launcher` 적응형 아이콘 — 옵시디언 그라디언트 + 에메랄드 글로우 배경 위에 스마트 안경과 웨이브 아크를 벡터로 그림(모노크롬 테마 아이콘 포함).
 
+## 🎙️ 말로 앱 조종 + 📹 폰 카메라 (0.5.0)
+
+Gemini Live 의 함수 호출(tool)로 앱 자체를 말로 조종합니다. 모드를 바꾸면 **새 모드 시스템 프롬프트로 세션만 다시 연결**하고(마이크·오디오 경로는 그대로), 새 세션이 짧게 확인 인사를 합니다.
+
+| 말 | 하는 일 | 도구 |
+| --- | --- | --- |
+| "통역으로 바꿔줘", "통역 모드", "통역 화면" | 대면 양방향 통역 모드 + 통역 화면 열기(화면 꺼짐·백그라운드면 알림) | `switch_mode(mode="interpreter")` |
+| "자유 대화로", "통역 꺼줘" | 자유 대화 모드, 통역 화면이면 메인으로 복귀 | `switch_mode(mode="free")` |
+| "운전 모드", "운전 중이야" | 운전·이동 모드(한 문장으로 짧게) | `switch_mode(mode="drive")` |
+| "기록 보여줘", "대화 기록" | 대화 기록 화면 | `open_screen(screen="logs")` |
+| "설정 열어줘" / "메인 화면" / "도움말" | 해당 화면 | `open_screen(screen="settings"·"main"·"guide")` |
+| "폰 카메라 켜줘", "카메라로 봐" | 폰 후면 카메라 실시간 보기 ON | `toggle_phone_camera(on=true)` |
+| "폰 카메라 꺼줘" | OFF | `toggle_phone_camera(on=false)` |
+| "이제 그만", "대화 끝내줘", "종료해줘" | 마지막 인사 뒤 대화 종료(인사가 없으면 8초 뒤 종료), 내용은 노트로 저장 | `end_session()` |
+
+- 메인 화면 스피너에서 모드를 손으로 바꿔도 **대화 중이면 바로 적용**됩니다(예전에는 다음 대화부터).
+- 음성 명령을 끄면(설정 → 편의 기능) 도구 선언과 안내 문장을 아예 보내지 않습니다.
+
+### 폰 카메라 실시간 보기 (외부 라이브러리 없음)
+
+- `PhoneCamera.java` — 안드로이드 표준 **Camera2 + ImageReader** 로 후면 카메라에서 **1.8초에 한 장**씩 촬영합니다.
+  기기 JPEG 지원 크기 중 640×480 에 가장 가까운 것(최대 1280×960), `JPEG_QUALITY 62`, `JPEG_ORIENTATION` 은 센서 방향.
+  출력이 ImageReader 하나뿐이라 세션 구성이 단순하고, AF 가 `CONTINUOUS_PICTURE` 를 지원하면 연속 초점을 씁니다(초점 실패 시 0.3초 뒤 재시도).
+- 미리보기는 같은 JPEG 를 1/2 크기로 디코드해 메인 화면의 작은 ImageView 에 그립니다(카메라 스레드 → UI 스레드).
+- 전송은 `GeminiLiveClient.sendVideoFrame()` → `realtimeInput.video`(`image/jpeg`). 질문 문장 없이 **사진만** 흘려보내고, 사용자가 말을 걸면 모델이 최근 사진을 근거로 답합니다.
+- 무료 API 한도·배터리를 아끼려: 기본 OFF, **대화 중이고 켜져 있을 때만** 전송, 대화 종료 시 자동 OFF, 화면이 꺼지거나 앱이 뒤로 가면 카메라만 닫고 돌아오면 다시 켬.
+- 앱이 뒤에 있는데 말로 켜면 안드로이드의 백그라운드 카메라 제한 때문에 알림으로 메인 화면을 띄웁니다.
+- 필요 권한: `CAMERA`(런타임). 첫 실행 때 다른 권한과 함께 물어보고, 거부해도 대화 기능은 그대로 동작합니다.
+
 ## 🛠 v0.4.1 — 실행 크래시 수정
 
 0.4.0 은 앱을 켜자마자 종료되는 문제가 있었습니다. 원인과 수정 내용입니다.
@@ -143,7 +174,8 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
   - 입력 16kHz mono PCM16 (`audio/pcm;rate=16000`), 출력 24kHz mono PCM16
   - 사진은 같은 세션에 `realtimeInput.video` (`image/jpeg`)로 넣고 질문 문장을 `realtimeInput.text`로 보냅니다
   - `sessionResumption` 핸들로 끊김·`goAway` 후 자동 재연결, 120초 무입력 타임아웃 방지용 무음 keepalive
-  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`)
+  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`)
+  - 폰 카메라 프레임도 같은 경로(`realtimeInput.video`)로 1.8초마다 한 장씩 보냅니다
 - **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg. 모델은 `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.0-flash` 순으로 시도하고 되는 것을 기억합니다.
 - **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
   - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`

@@ -109,7 +109,6 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                 finish();
             }
         });
-
         // 화면을 눌러도 뒤집히게 (상대에게 보여 줄 때 손이 닿는 곳 아무 데나)
         findViewById(R.id.bigPanel).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -150,13 +149,29 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     protected void onResume() {
         super.onResume();
         AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_INTERPRETER);
+        if (Prefs.preset(this) != 1) {
+            // 말로(또는 메인 화면에서) 모드가 바뀌었다 — 통역 화면은 더 필요 없다.
+            returnToMain();
+            return;
+        }
         warnIfMuted();
     }
 
     @Override
     protected void onPause() {
         AppState.setVisible(false);
+        AppState.clearScreen(AppState.SCREEN_INTERPRETER);
         super.onPause();
+    }
+
+    /** 통역 화면을 닫고 메인 화면으로. (모드가 바뀌였을 때) */
+    private void returnToMain() {
+        if (isFinishing()) {
+            return;
+        }
+        startActivity(new Intent(this, MainActivity.class));
+        finish();
     }
 
     @Override
@@ -383,5 +398,23 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                 }
             }
         });
+    }
+
+    @Override
+    public void onModeChanged(final int preset) {
+        if (preset == 1) {
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                returnToMain();
+            }
+        });
+    }
+
+    @Override
+    public void onPhoneCameraChanged(boolean on) {
+        // 폰 카메라 미리보기는 메인 화면에서만 보여 준다.
     }
 }
