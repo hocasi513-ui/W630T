@@ -147,7 +147,7 @@ public class MicRouteTest {
 
     @Test
     public void liveConnectionFailurePolicy() {
-        assertEquals(10_000L, GeminiLiveClient.SETUP_TIMEOUT_MS);
+        assertEquals(25_000L, GeminiLiveClient.SETUP_TIMEOUT_MS);
         assertTrue(GeminiLiveClient.isFatalHttp(400));
         assertTrue(GeminiLiveClient.isFatalHttp(401));
         assertTrue(GeminiLiveClient.isFatalHttp(403));
@@ -162,6 +162,27 @@ public class MicRouteTest {
         assertEquals(10, cut.length());
         assertTrue(cut.endsWith("…"));
         assertEquals("줄1 줄2", GeminiLiveClient.shorten("줄1\n줄2", 20));
+    }
+
+    // ---- 3-1. 0.7.3 연결 타임아웃 25초 · 단계 표시 ----
+
+    @Test
+    public void connectTimeoutIs25SecondsAndShowsStage() {
+        // 0.7.3 — LTE 핸드셰이크를 기다리도록 25초, OkHttp connectTimeout(15초)보다 길어야 한다.
+        assertEquals(25_000L, GeminiLiveClient.SETUP_TIMEOUT_MS);
+        assertTrue("연결 타임아웃은 connectTimeout(15초)보다 길어야 한다",
+                GeminiLiveClient.SETUP_TIMEOUT_MS > 15_000L);
+        // 단계별 상태 문구: 소켓 열기 시작 → 초기화 응답 대기
+        assertEquals("연결 중 (서버 접속)...", GeminiLiveClient.connectStageText(false));
+        assertEquals("연결 중 (초기화 응답 대기)...", GeminiLiveClient.connectStageText(true));
+        assertEquals("연결 중 (서버 접속)...", GeminiLiveClient.CONNECT_TEXT_SOCKET);
+        assertEquals("연결 중 (초기화 응답 대기)...", GeminiLiveClient.CONNECT_TEXT_SETUP);
+        // 25초 타임아웃 원인에 어느 단계에서 멈췄는지가 들어간다.
+        assertTrue(GeminiLiveClient.timeoutShortReason(false).contains("서버 접속 지연"));
+        assertTrue(GeminiLiveClient.timeoutShortReason(true).contains("초기화 응답 지연"));
+        assertTrue(GeminiLiveClient.timeoutShortReason(false).contains("25초"));
+        assertTrue(GeminiLiveClient.timeoutDetail(false).contains("서버 접속 지연"));
+        assertTrue(GeminiLiveClient.timeoutDetail(true).contains("초기화 응답 지연"));
     }
 
     // ---- 4. 메인 화면 배치·진단 표시 ----

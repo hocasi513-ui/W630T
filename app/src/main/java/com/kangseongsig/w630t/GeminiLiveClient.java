@@ -36,8 +36,20 @@ public class GeminiLiveClient {
     private static final int MAX_RECONNECT = 6;
     private static final long KEEPALIVE_IDLE_MS = 45_000L;
     private static final int SILENCE_BYTES = 1280; // 40ms @ 16kHz mono PCM16
-    /** 0.7.2 — 연결(WebSocket 열기 + setupComplete)이 이 시간 안에 끝나지 않으면 실패로 알린다. */
-    static final long SETUP_TIMEOUT_MS = 10_000L;
+    /**
+     * 0.7.3 — 연결(WebSocket 열기 + setupComplete)이 이 시간 안에 끝나지 않으면 실패로 알린다.
+     * 0.7.2 의 10초는 LTE 처럼 느린 회선에서 핸드셰이크 도중 끊겨 버려 25초로 늘렸다.
+     * (OkHttp connectTimeout 15초는 그대로 둔다)
+     */
+    static final long SETUP_TIMEOUT_MS = 25_000L;
+
+    /** 0.7.3 — 지금 어느 연결 단계에서 기다리는 중인지. */
+    static final int STAGE_SOCKET = 0;
+    static final int STAGE_SETUP = 1;
+
+    /** 0.7.3 — 화면 상태 줄에 보여 줄 단계별 연결 문구. */
+    static final String CONNECT_TEXT_SOCKET = "연결 중 (서버 접속)...";
+    static final String CONNECT_TEXT_SETUP = "연결 중 (초기화 응답 대기)...";
 
     public interface Listener {
         void onLiveState(String status);
@@ -67,7 +79,8 @@ public class GeminiLiveClient {
 
         /**
          * 0.7.2 — 연결 실패로 세션을 끝낸다. reason 은 화면 상태 줄에 보여 줄 짧은 원인
-         * (예: "연결 실패 — HTTP 403", "연결 실패 — 응답 없음(10초)").
+         * (예: "연결 실패 — HTTP 403", "연결 실패 — 서버 접속 지연(25초)",
+         * "연결 실패 — 초기화 응답 지연(25초)").
          */
         default void onDisconnected(String reason) {
             onDisconnected();
@@ -91,20 +104,42 @@ public class GeminiLiveClient {
     private int attempt = 0;
     /** 0.7.2 — 이전 소켓의 늦게 오는 콜백을 무시하기 위한 세대 번호. */
     private volatile int socketGeneration = 0;
+    /** 0.7.3 — 지금 어느 단계에서 기다리는지(서버 접속 → 초기화 응답 대기). */
+    private volatile int connectStage = STAGE_SOCKET;
 
-    /** setupComplete 가 10초 안에 오지 않으면 무한 "연결 중…"에 멈추지 않고 실패로 알린다. */
+    /** 0.7.3 — setupComplete 가 25초 안에 오지 않으면 어느 단계에서 멈췄는지 알려 주고 실패로 끝낸다. */
     private final Runnable setupTimeout = new Runnable() {
         @Override
         public void run() {
             if (stopped || ready) {
                 return;
             }
-            Log.w(TAG, "setup timeout (" + SETUP_TIMEOUT_MS + "ms)");
-            failConnect("응답 없음(10초)",
-                    "Gemini 연결 시간 초과 — 10초 안에 서버 응답이 없습니다. "
-                            + "인터넷 연결과 API 키를 확인해 주세요.");
+            boolean setupSent = connectStage == STAGE_SETUP;
+            Log.w(TAG, "setup timeout (" + SETUP_TIMEOUT_MS + "ms, stage=" + connectStageText(setupSent) + ")");
+            failConnect(timeoutShortReason(setupSent), timeoutDetail(setupSent));
         }
     };
+
+    /** 0.7.3 — 단계별 연결 상태 문구. setupSent=false 면 서버 접속 중, true 면 초기화 응답 대기 중. */
+    static String connectStageText(boolean setupSent) {
+        return setupSent ? CONNECT_TEXT_SETUP : CONNECT_TEXT_SOCKET;
+    }
+
+    /** 0.7.3 — 25초 시간 초과 시 어느 단계에서 멈췄는지 한눈에 보이게 짧은 원인을 만든다. */
+    static String timeoutShortReason(boolean setupSent) {
+        return setupSent ? "초기화 응답 지연(25초)" : "서버 접속 지연(25초)";
+    }
+
+    /** 0.7.3 — 시간 초과 상세 안내(어느 단계에서 멈췄는지와 확인할 것). */
+    static String timeoutDetail(boolean setupSent) {
+        if (setupSent) {
+            return "Gemini 연결 시간 초과 — 초기화 응답 지연: 서버에는 접속했지만 "
+                    + "25초 안에 초기화 응답(setupComplete)이 오지 않았습니다. "
+                    + "인터넷 연결과 API 키·모델 설정을 확인해 주세요.";
+        }
+        return "Gemini 연결 시간 초과 — 서버 접속 지연: 25초 안에 서버에 접속하지 못했습니다. "
+                + "인터넷 연결(LTE/Wi-Fi)을 확인해 주세요.";
+    }
 
     private final Runnable keepAlive = new Runnable() {
         @Override
@@ -270,7 +305,8 @@ public class GeminiLiveClient {
             return;
         }
         final int gen = ++socketGeneration;
-        listener.onLiveState("연결 중…");
+        connectStage = STAGE_SOCKET;
+        listener.onLiveState(CONNECT_TEXT_SOCKET);
         main.removeCallbacks(setupTimeout);
         main.postDelayed(setupTimeout, SETUP_TIMEOUT_MS);
         String url = "https://" + HOST + PATH + "?key=" + apiKey;
@@ -287,6 +323,9 @@ public class GeminiLiveClient {
                     if (!webSocket.send(buildSetup())) {
                         throw new IllegalStateException("setup send queue full");
                     }
+                    // 0.7.3 — 소켓이 열려 setup 을 보냈으니 이제부터는 초기화 응답을 기다린다.
+                    connectStage = STAGE_SETUP;
+                    listener.onLiveState(CONNECT_TEXT_SETUP);
                 } catch (Throwable t) {
                     Log.e(TAG, "setup send failed", t);
                     failConnect("초기화 오류",
