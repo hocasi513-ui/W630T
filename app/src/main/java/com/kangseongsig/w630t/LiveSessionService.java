@@ -95,6 +95,7 @@ public class LiveSessionService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        PhotoAsk.warmUp(this);
         createChannel();
     }
 

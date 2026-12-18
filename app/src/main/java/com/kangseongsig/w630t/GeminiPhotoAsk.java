@@ -69,6 +69,12 @@ public final class GeminiPhotoAsk {
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(60, TimeUnit.SECONDS)
                         .build();
+                // API 키로 실제 쓸 수 있는 모델을 먼저 확인한다(모델 이름은 구글이 자주 바꿉다).
+                for (String model : listModels(http, apiKey)) {
+                    if (!models.contains(model)) {
+                        models.add(0, model);
+                    }
+                }
                 String lastError = null;
                 for (String model : models) {
                     try {
@@ -92,6 +98,71 @@ public final class GeminiPhotoAsk {
             }
         }, "gemini-photo");
         worker.start();
+    }
+
+    /**
+     * 이 API 키로 generateContent 가 되는 모델 이름을 받아 온다(되는 것을 앞에 둔다).
+     * 실패하면 빈 목록 — 그러면 기본 이름들을 그대로 시도한다.
+     */
+    private static List<String> listModels(OkHttpClient http, String apiKey) {
+        List<String> usable = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        try {
+            Request request = new Request.Builder()
+                    .url(ENDPOINT + "?key=" + apiKey + "&pageSize=200")
+                    .get()
+                    .build();
+            try (Response response = http.newCall(request).execute()) {
+                if (!response.isSuccessful() || response.body() == null) {
+                    return usable;
+                }
+                JSONObject root = new JSONObject(response.body().string());
+                JSONArray list = root.optJSONArray("models");
+                if (list == null) {
+                    return usable;
+                }
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject model = list.optJSONObject(i);
+                    if (model == null) {
+                        continue;
+                    }
+                    String name = model.optString("name", "");
+                    if (name.startsWith("models/")) {
+                        name = name.substring("models/".length());
+                    }
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase();
+                    if (lower.contains("embedding") || lower.contains("imagen")
+                            || lower.contains("veo") || lower.contains("tts")
+                            || lower.contains("live") || lower.contains("aqa")) {
+                        continue;
+                    }
+                    JSONArray methods = model.optJSONArray("supportedGenerationMethods");
+                    boolean canGenerate = false;
+                    if (methods != null) {
+                        for (int m = 0; m < methods.length(); m++) {
+                            if ("generateContent".equals(methods.optString(m))) {
+                                canGenerate = true;
+                            }
+                        }
+                    }
+                    if (!canGenerate) {
+                        continue;
+                    }
+                    if (lower.contains("flash")) {
+                        usable.add(name);
+                    } else {
+                        others.add(name);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "model list unavailable: " + e.getMessage());
+        }
+        usable.addAll(others);
+        return usable;
     }
 
     private static final class ModelUnavailable extends Exception {
