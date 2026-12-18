@@ -6,12 +6,14 @@ CyanBridge 같은 앱의 하루 사용 시간 제한 없이, 자기 API 키로 �
 ## 폰에 설치하기
 
 ```
-https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
+https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 ```
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
 3. 앱 이름은 **에어 보이스 AI** 입니다 (0.7.9)
+
+> AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
 ## 되는 기능
 
