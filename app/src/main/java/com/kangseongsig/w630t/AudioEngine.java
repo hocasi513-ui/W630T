@@ -33,7 +33,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *    점유 실패 시 0만 나옴) MIC 소스로 자동으로 다시 연다.
  *
  * 출력은 두 갈래다.
- *  - OUTPUT_COMM : 통화 경로. 안경(블루투스 SCO)이 잡혀 있으면 안경 스피커, 아니면 폰.
+ *  - OUTPUT_COMM : 통화 경로. 안경(블루투스 SCO)이 잡혀 있으면 안경 스피커, 블루투스 이어폰이
+ *                  있으면 그 이어폰, 둘 다 없으면 폰 아래쪽 스피커(0.7.7 — 수화기 아님).
  *                  대면 통역에서 상대 말의 한국어 번역(내 귀로)이 이 갈래로 나간다.
  *  - OUTPUT_MEDIA: 미디어 경로. 블루투스 통화 경로를 건드리지 않고 폰 스피커로만 크게 낸다.
  *                  대면 통역에서 내 말의 외국어 번역(상대에게)이 이 갈래로 나간다.
@@ -58,6 +59,12 @@ import java.util.concurrent.atomic.AtomicLong;
  *    (mediaTrack)과 사용자가 켠 폰 스피커 강제(forceSpeaker)에만 적용한다.
  *  - 일반 대화(commTrack)는 안경(통화 SCO) → 블루투스 이어폰(A2DP/BLE) → 폰 스피커 순으로
  *    안드로이드 라우팅을 따른다. 이어폰도 안경도 없을 때만 기본(폰 스피커)으로 간다.
+ *
+ * 0.7.7 — 안경도 블루투스 이어폰도 없을 때 소리가 수화기(earpiece)로 나가던 문제 수정.
+ *  - commTrack 은 USAGE_VOICE_COMMUNICATION 이라 setPreferredDevice(null)(기본 라우팅)로 두면
+ *    안드로이드가 기본 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보냈다.
+ *  - 이제 안경·블루투스 이어폰이 모두 없으면 폰 아래쪽 스피커(TYPE_BUILTIN_SPEAKER)로 고정한다.
+ *    (0.7.5 처럼 setPreferredDevice(findBuiltinSpeaker()) — 수화기가 아니다)
  */
 public class AudioEngine {
 
@@ -508,7 +515,8 @@ public class AudioEngine {
             return null;
         }
         // 0.7.6 — 폰 내장 스피커 고정은 통역 상대방 트랙(media)과 폰 스피커 강제일 때만.
-        // 일반 대화(comm)는 안경(SCO) → 블루투스 이어폰 → 폰 스피커 순으로 안드로이드 라우팅을 따른다.
+        // 일반 대화(comm)는 안경(SCO) → 블루투스 이어폰 순으로 따르고,
+        // 0.7.7 — 둘 다 없으면 기본 라우팅(수화기) 대신 폰 아래쪽 스피커로 고정한다.
         applyPreferredDevice(track, communication);
         try {
             track.play();
@@ -527,7 +535,8 @@ public class AudioEngine {
      * @param glassesRoute           블루투스 통화(안경) 경로인지
      * @param forceSpeaker           사용자가 "폰 스피커: 강제"를 켰는지
      * @param bluetoothOutput        연결된 블루투스 오디오 출력(이어폰 등)이 있는지
-     * @return {@link #PREFER_SPEAKER}, {@link #PREFER_BLUETOOTH}, {@link #PREFER_DEFAULT} 중 하나
+     * @return {@link #PREFER_SPEAKER}, {@link #PREFER_BLUETOOTH}, {@link #PREFER_DEFAULT} 중 하나.
+     *         0.7.7 — 안경도 블루투스 이어폰도 없으면 {@link #PREFER_SPEAKER}(수화기 아님)
      */
     public static int preferredTarget(boolean communication, boolean glassesRoute,
                                       boolean forceSpeaker, boolean bluetoothOutput) {
@@ -547,8 +556,11 @@ public class AudioEngine {
             // 일반 대화·운전: 연결된 블루투스 이어폰(Buds 등)으로.
             return PREFER_BLUETOOTH;
         }
-        // 안경도 이어폰도 없으면 안드로이드 기본 라우팅(폰 내장 스피커).
-        return PREFER_DEFAULT;
+        // 0.7.7 — 안경도 블루투스 이어폰도 없을 때.
+        // commTrack 은 USAGE_VOICE_COMMUNICATION 이라 기본 라우팅(null)로 두면
+        // 안드로이드가 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보낸다.
+        // 폰 아래쪽 스피커(TYPE_BUILTIN_SPEAKER)로 고정해야 크게 들린다.
+        return PREFER_SPEAKER;
     }
 
     /** 트랙 하나에 0.7.6 preferred device 정책을 적용한다. */

@@ -1,6 +1,7 @@
 package com.kangseongsig.w630t;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -82,24 +83,53 @@ public class LaunchTest {
         assertNotNull(selected);
     }
 
-    /** 0.6.0: 기본 성격이 비서 "제니"로 바뀌었는지. */
+    /** 0.7.7: 기본 성격에서 개인 이름·캐릭터("강성식 님", "제니")만 빠지고 나머지는 유지된다. */
     @Test
-    public void defaultPersonaIsJenny() {
+    public void defaultPersonaHasNoPersonalNameButKeepsCharacter() {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
         String prompt = Prefs.systemPrompt(activity);
-        assertTrue(prompt.contains("제니"));
-        assertTrue(prompt.contains("친근"));
+        assertEquals("기본값은 default_prompt", activity.getString(R.string.default_prompt), prompt);
+        assertFalse("개인 이름이 없어야 한다", prompt.contains("강성식"));
+        assertFalse("캐릭터 이름이 없어야 한다", prompt.contains("제니"));
+        assertTrue("뒷부분 문구는 그대로 유지된다", prompt.contains("밝고 당차고 친근한 존댓말로"));
+        assertTrue(prompt.contains("실용적으로 돕는다"));
+
+        String free = activity.getString(R.string.preset_prompt_free);
+        assertFalse(free.contains("강성식"));
+        assertFalse(free.contains("제니"));
+        assertTrue(free.startsWith("밝고 당차고 친근한 존댓말로"));
     }
 
-    /** 예전 기본 성격이 저장돼 있으면 새 성격으로 바뀌고, 직접 고친 문구는 그대로 둔다. */
+    /** 0.7.7: 예전 개인 성격 문구가 저장돼 있으면 1회 새 default_prompt 로 바꾸고, 직접 쓴 문구는 그대로 둔다. */
     @Test
-    public void legacyPersonaIsUpgradedButCustomKept() {
+    public void legacyPersonalPromptIsTrimmedOnceButCustomKept() {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
-        String legacy = activity.getString(R.string.prompt_legacy_v05);
-        Prefs.setSystemPrompt(activity, legacy);
-        assertTrue(Prefs.systemPrompt(activity).contains("제니"));
+        // 예전 버전이 저장해 둔 상태(마이그레이션 플래그 없음)를 만든다.
+        Prefs.get(activity).edit()
+                .putString("system_prompt", "너는 강성식 님의 AI 안경 비서 \"제니\"다. 밝고 당차고 친근한 존댓말로 답한다.")
+                .remove("prompt_trimmed_077")
+                .apply();
+        String prompt = Prefs.systemPrompt(activity);
+        assertEquals("예전 저장값은 새 default_prompt 로 1회 교체된다",
+                activity.getString(R.string.default_prompt), prompt);
+        assertFalse(prompt.contains("강성식"));
+        assertFalse(prompt.contains("제니"));
+        assertTrue("교체가 끝난 것으로 기록된다", Prefs.promptTrimmed(activity));
 
-        Prefs.setSystemPrompt(activity, "나만의 성격 문구");
+        // 마이그레이션 뒤에는 이름이 들어간 사용자 문구도 그대로 유지한다.
+        Prefs.setSystemPrompt(activity, "강성식 맞춤 말투로 답해");
+        assertEquals("강성식 맞춤 말투로 답해", Prefs.systemPrompt(activity));
+    }
+
+    /** 0.7.7: 개인 이름이 없는 직접 쓴 문구는 마이그레이션에서도 유지된다. */
+    @Test
+    public void customPromptWithoutPersonalNameIsKeptAfterMigration() {
+        MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        Prefs.get(activity).edit()
+                .putString("system_prompt", "나만의 성격 문구")
+                .remove("prompt_trimmed_077")
+                .apply();
         assertEquals("나만의 성격 문구", Prefs.systemPrompt(activity));
+        assertTrue(Prefs.promptTrimmed(activity));
     }
 }

@@ -22,6 +22,12 @@ public final class Prefs {
     public static final String FALLBACK_MODEL = "gemini-3.8-live";
     /** 0.7.4 — 예전 기본 모델을 한 번만 새 기본값으로 옮기기 위한 표시. */
     private static final String KEY_MODEL_MIGRATED_074 = "model_migrated_074";
+    /**
+     * 0.7.7 — 예전 기본 성격 문구("너는 강성식 님의 AI 안경 비서 제니…")가 저장된 폰에서
+     * 앞의 개인 이름·캐릭터 문장만 뗀 새 default_prompt 로 한 번만 바꾸기 위한 표시.
+     * 이 처리를 마치면 다시는 저장된 AI 성격 문구를 건드리지 않는다.
+     */
+    private static final String KEY_PROMPT_TRIMMED_077 = "prompt_trimmed_077";
     public static final String GEMINI_KEY_PAGE = "https://aistudio.google.com/apikey";
 
     private Prefs() {
@@ -79,21 +85,56 @@ public final class Prefs {
                 .apply();
     }
 
+    /**
+     * 0.7.7 — 설정의 AI 성격 문구. 저장값이 없거나 비어 있으면 개인 이름·캐릭터만 뗀
+     * 기본 성격({@code default_prompt})을 쓴다.
+     *
+     * <p>예전 버전이 기본 성격("너는 강성식 님의 AI 안경 비서 제니…")을 그대로 저장해 둔 폰은
+     * 처음 한 번만 새 {@code default_prompt} 로 바꿔 준다. 사용자가 직접 다른 내용을 써 둔 경우는
+     * 그대로 둔다. 마이그레이션 여부는 prompt_trimmed_077 에 기록한다.
+     */
     public static String systemPrompt(Context context) {
-        String value = get(context).getString("system_prompt", "");
-        if (value == null || value.trim().isEmpty()) {
-            return context.getString(R.string.default_prompt);
+        SharedPreferences prefs = get(context);
+        String value = prefs.getString("system_prompt", "");
+        if (value == null) {
+            value = "";
         }
-        // 설정 화면이 예전 기본 성격 문구를 그대로 저장해 둔 경우에는
-        // 0.6.0의 새 기본 성격("제니")을 쓴다. 직접 고쳐 쓴 문구는 그대로 둔다.
-        if (value.trim().equals(context.getString(R.string.prompt_legacy_v05).trim())) {
+        if (!prefs.getBoolean(KEY_PROMPT_TRIMMED_077, false)) {
+            if (isLegacyPersonalPrompt(value)) {
+                String trimmed = context.getString(R.string.default_prompt);
+                prefs.edit()
+                        .putString("system_prompt", trimmed)
+                        .putBoolean(KEY_PROMPT_TRIMMED_077, true)
+                        .apply();
+                return trimmed;
+            }
+            prefs.edit().putBoolean(KEY_PROMPT_TRIMMED_077, true).apply();
+        }
+        if (value.trim().isEmpty()) {
             return context.getString(R.string.default_prompt);
         }
         return value;
     }
 
+    /** 0.7.7 — 예전 기본 성격 문구처럼 개인 이름·캐릭터가 박혀 있는지. */
+    private static boolean isLegacyPersonalPrompt(String value) {
+        if (value == null) {
+            return false;
+        }
+        return value.contains("강성식") || value.contains("제니");
+    }
+
+    /** 0.7.7 — 예전 개인 성격 문구를 뗀 문구로 바꾸는 처리(1회)가 끝났는지. */
+    public static boolean promptTrimmed(Context context) {
+        return get(context).getBoolean(KEY_PROMPT_TRIMMED_077, false);
+    }
+
     public static void setSystemPrompt(Context context, String value) {
-        get(context).edit().putString("system_prompt", value == null ? "" : value).apply();
+        // 사용자가 직접 적은 문구는 마이그레이션 대상이 아니다(적은 대로 유지).
+        get(context).edit()
+                .putString("system_prompt", value == null ? "" : value)
+                .putBoolean(KEY_PROMPT_TRIMMED_077, true)
+                .apply();
     }
 
     public static String voice(Context context) {

@@ -22,6 +22,8 @@ import org.robolectric.shadows.ShadowAudioManager;
 
 /**
  * 0.7.6 — 일반 대화 버즈·안경 출력 / 통역 상대방만 폰 스피커 검증.
+ * 0.7.7 — 안경도 블루투스 이어폰도 없을 때 수화기(earpiece)가 아니라 폰 아래쪽 스피커로
+ *          고정되는지({@link AudioEngine#preferredTarget}) 검증을 더한다.
  *
  * <ul>
  *   <li>일반 대화(자유·운전) 폰 경로에서 블루투스 이어폰이 연결돼 있으면 폰 스피커로 고정하지 않고
@@ -72,10 +74,15 @@ public class RoutingFixTest {
     }
 
     @Test
-    public void freeConversationWithoutEarphonesUsesDefaultRouting() {
-        // 이어폰도 안경도 없으면 기본 라우팅(폰 내장 스피커)으로 자연스럽게 간다.
-        assertEquals(AudioEngine.PREFER_DEFAULT,
-                AudioEngine.preferredTarget(true, false, false, false));
+    public void freeConversationWithoutEarphonesOrGlassesUsesBuiltinSpeaker() {
+        // 0.7.7 — 안경도 블루투스 이어폰도 없을 때.
+        // USAGE_VOICE_COMMUNICATION 트랙을 기본 라우팅(null)으로 두면 안드로이드가
+        // 수화기(TYPE_BUILTIN_EARPIECE)로 보내므로, 폰 아래쪽 스피커를 선택해야 한다.
+        int target = AudioEngine.preferredTarget(true, false, false, false);
+        assertEquals("안경·이어폰이 없을 때 일반 대화는 폰 내장 스피커로",
+                AudioEngine.PREFER_SPEAKER, target);
+        assertTrue("수화기로 가는 기본 라우팅이 아니어야 한다",
+                target != AudioEngine.PREFER_DEFAULT);
     }
 
     @Test
@@ -91,6 +98,9 @@ public class RoutingFixTest {
         // 운전 모드도 자유 대화와 같은 comm 트랙·같은 정책을 쓴다.
         assertEquals(AudioEngine.PREFER_BLUETOOTH,
                 AudioEngine.preferredTarget(true, false, false, true));
+        assertEquals("운전 모드도 안경·이어폰이 없으면 폰 스피커",
+                AudioEngine.PREFER_SPEAKER,
+                AudioEngine.preferredTarget(true, false, false, false));
         assertEquals(AudioEngine.PREFER_SPEAKER,
                 AudioEngine.preferredTarget(false, false, false, false));
     }
@@ -246,14 +256,16 @@ public class RoutingFixTest {
     }
 
     @Test
-    public void engineOnPhoneRouteWithoutEarphonesUsesDefaultRouting() {
+    public void engineOnPhoneRouteWithoutEarphonesPinsBuiltinSpeaker() {
         addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
         AudioEngine engine = new AudioEngine(app);
         boolean started = engine.start(null, false, false);
         try {
             assertTrue("Robolectric 에서도 AudioRecord/AudioTrack 이 열려야 한다", started);
             assertFalse(engine.isBluetoothOutputActive());
-            assertEquals(AudioEngine.PREFER_DEFAULT, engine.commTrackTarget());
+            assertEquals("0.7.7 — 안경·이어폰이 없으면 comm 트랙도 폰 내장 스피커로 고정(수화기 아님)",
+                    AudioEngine.PREFER_SPEAKER, engine.commTrackTarget());
             assertEquals(AudioEngine.PREFER_SPEAKER, engine.counterpartTrackTarget());
         } finally {
             engine.stop();
