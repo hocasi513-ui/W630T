@@ -10,8 +10,14 @@ android {
         applicationId "com.kangseongsig.w630t"
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName "0.5.0"
+        versionCode 7
+        versionName "0.6.0"
+
+        // 호출어 인식기(Vosk) 네이티브 라이브러리는 휴대폰용 두 아키텍처만 넣는다.
+        // (에뮬레이터용 x86 라이브러리까지 넣으면 APK가 20MB 더 커진다)
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
     }
 
     buildTypes {
@@ -33,6 +39,26 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            returnDefaultValues = true
+            all {
+                // 오프라인 빌드 환경: 미리 받아 둔 android-all jar 를 쓰게 한다
+                // (ROBOLECTRIC_DEPS 환경변수 또는 ci/robolectric-deps 폴더가 있을 때만).
+                def depsDir = System.getenv('ROBOLECTRIC_DEPS')
+                if (depsDir == null) {
+                    depsDir = file("$rootDir/ci/robolectric-deps").absolutePath
+                }
+                if (new File(depsDir).isDirectory()) {
+                    systemProperty 'robolectric.offline', 'true'
+                    systemProperty 'robolectric.dependency.dir', depsDir
+                }
+                systemProperty 'user.home', System.getProperty('user.home') ?: '/tmp'
+            }
+        }
+    }
 }
 
 dependencies {
@@ -40,4 +66,10 @@ dependencies {
     implementation 'androidx.core:core:1.13.1'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // 0.6.0: 조용한 오프라인 호출어("헤이 제니") 인식 — 클라우드 전송 없이 기기 안에서만 듣는다.
+    implementation 'com.alphacephei:vosk-android:0.3.47'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.12.2'
+    testImplementation 'androidx.test:core:1.5.0'
 }

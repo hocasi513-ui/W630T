@@ -447,6 +447,44 @@ public class GeminiLiveClient {
                         + "\"폰 카메라 꺼줘\"라고 하면 on=false 로 끈다. 자주 쓰지 않으니 필요할 때만 쓰게 한다.")
                 .put("parameters", cameraParams));
 
+        // 0.6.0 — 말로 앱 열기 / 앱 안에서 검색
+        JSONObject appParams = new JSONObject();
+        appParams.put("type", "OBJECT");
+        JSONObject appProps = new JSONObject();
+        appProps.put("app_name", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "열고 싶은 앱 이름. 사용자가 부른 그대로 (예: 유튜브, 카카오톡, 네이버, 크롬, 설정, 카메라, 전화, 문자, 티맵, 배달의민족)"));
+        appParams.put("properties", appProps);
+        appParams.put("required", new JSONArray().put("app_name"));
+
+        declarations.put(new JSONObject()
+                .put("name", "launch_app")
+                .put("description", "사용자가 앱을 열어 달라고 할 때 그 앱을 찾아 실행한다 "
+                        + "(예: \"카톡 열어줘\", \"유튜브 켜줘\", \"설정 열어줘\", \"카메라 켜줘\", \"티맵 열어\"). "
+                        + "화면이 꺼져 있거나 앱이 뒤에 있으면 알림으로 대신 띄운다. "
+                        + "검색어까지 말했으면 launch_app 대신 search_in_app 을 쓴다.")
+                .put("parameters", appParams));
+
+        JSONObject searchParams = new JSONObject();
+        searchParams.put("type", "OBJECT");
+        JSONObject searchProps = new JSONObject();
+        searchProps.put("service", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "검색할 곳: youtube, naver, google, coupang, kakao(다음), map 등. 모르면 google."));
+        searchProps.put("query", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "검색어 (예: 고양이 영상, 강남 맛집, 무선 이어폰)"));
+        searchParams.put("properties", searchProps);
+        searchParams.put("required", new JSONArray().put("query"));
+
+        declarations.put(new JSONObject()
+                .put("name", "search_in_app")
+                .put("description", "사용자가 어느 앱이나 사이트에서 무엇을 찾아 달라고 할 때 검색 결과를 연다 "
+                        + "(예: \"유튜브에서 고양이 영상 찾아줘\", \"네이버에서 강남 맛집 검색해줘\", "
+                        + "\"구글에서 오늘 환율 찾아줘\", \"쿠팡에서 무선 이어폰 찾아줘\"). "
+                        + "앱이 깔려 있으면 그 앱으로, 없으면 웹 브라우저로 연다.")
+                .put("parameters", searchParams));
+
         return declarations;
     }
 

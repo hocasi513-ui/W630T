@@ -9,17 +9,21 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONObject;
 
@@ -43,8 +47,16 @@ public class LiveSessionService extends Service {
     private static final String ACTION_CHANNEL_ID = "voice_actions";
     private static final int NOTIFICATION_ID = 1001;
 
+    // 0.6.0 — "헤이 제니" 호출 대기(대화가 없을 때 조용히 호출어만 듣는 상태)
+    private static final String WAKE_CHANNEL_ID = "wake_word";
+    private static final int WAKE_NOTIFICATION_ID = 1002;
+
     public static final String ACTION_START = "com.kangseongsig.w630t.action.START";
     public static final String ACTION_STOP = "com.kangseongsig.w630t.action.STOP";
+    /** "헤이 제니" 대기 켜기(설정에 저장된 상태와 맞춘다). */
+    public static final String ACTION_WAKE_ON = "com.kangseongsig.w630t.action.WAKE_ON";
+    /** "헤이 제니" 대기 끄기(마이크까지 놓는다). */
+    public static final String ACTION_WAKE_OFF = "com.kangseongsig.w630t.action.WAKE_OFF";
     public static final String EXTRA_ROUTE_GLASSES = "route_glasses";
 
     public interface Listener {
@@ -82,10 +94,16 @@ public class LiveSessionService extends Service {
 
         /** 음성 명령으로 폰 카메라 실시간 보기가 켜지거나 꺼졌을 때. */
         void onPhoneCameraChanged(boolean on);
+
+        /** "헤이 제니" 호출 대기 상태가 바뀌었을 때(켜짐/꺼짐과 안내 문구). */
+        default void onWakeState(boolean listening, String status) {
+        }
     }
 
     private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private static volatile boolean running = false;
+    private static volatile boolean wakeListening = false;
+    private static volatile String wakeStatus = "";
     private static volatile String lastStatus = "대기 중";
     private static volatile LiveSessionService instance;
 
@@ -94,6 +112,11 @@ public class LiveSessionService extends Service {
     private GeminiLiveClient client;
     private AudioEngine audio;
     private AudioRouter router;
+    private WakeWordEngine wakeEngine;
+    private ToneGenerator wakeTone;
+    private PowerManager.WakeLock wakeLock;
+    /** 대화 시작 자체가 실패했을 때는 호출 대기로 돌아가지 않는다. */
+    private boolean skipWakeRearm = false;
     private final StringBuilder sessionText = new StringBuilder();
 
     // ---- 대면 통역 상태 ----
@@ -152,6 +175,15 @@ public class LiveSessionService extends Service {
         return lastStatus;
     }
 
+    /** "헤이 제니" 호출 대기 중인지(대화 중은 아니다). */
+    public static boolean isListening() {
+        return wakeListening;
+    }
+
+    public static String wakeStatus() {
+        return wakeStatus;
+    }
+
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
@@ -171,6 +203,23 @@ public class LiveSessionService extends Service {
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_STOP.equals(action)) {
             stopSession();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_WAKE_OFF.equals(action)) {
+            // 스위치를 끈 경우: 듣던 마이크를 놓고 앱을 완전히 내린다.
+            Prefs.setWakeWord(this, false);
+            stopWakeListening();
+            if (!running) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
+        if (ACTION_WAKE_ON.equals(action)) {
+            Prefs.setWakeWord(this, true);
+            if (!running) {
+                startWakeListening();
+            }
             return START_NOT_STICKY;
         }
 
@@ -215,9 +264,246 @@ public class LiveSessionService extends Service {
         }
     }
 
+    // ---- 0.6.0: "헤이 제니" 호출 대기 ----
+
+    /** 대화가 없을 때 마이크를 조용히 열고 호출어만 듣는다. */
+    private void startWakeListening() {
+        if (running || wakeListening) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            Prefs.setWakeWord(this, false);
+            dispatchWake(false, getString(R.string.wake_need_mic));
+            return;
+        }
+        wakeListening = true;
+        wakeStatus = getString(R.string.wake_preparing);
+        dispatchWake(true, wakeStatus);
+        startWakeForeground();
+        acquireWakeLock();
+        wakeEngine = new WakeWordEngine();
+        wakeEngine.start(this, wakeListener);
+    }
+
+    /** 듣기를 멈추고 마이크를 놓는다(대화 시작 직전에 반드시 부른다). */
+    private void stopWakeListening() {
+        WakeWordEngine engine = wakeEngine;
+        wakeEngine = null;
+        if (engine != null) {
+            // 메모리를 아끼려고 모델까지 내린다(다시 켜면 1~2초 뒤 준비된다).
+            engine.stop(true);
+        }
+        boolean wasListening = wakeListening;
+        wakeListening = false;
+        wakeStatus = "";
+        releaseWakeLock();
+        if (wasListening) {
+            dispatchWake(false, "");
+        }
+    }
+
+    /** 호출 대기용 포그라운드 알림(대화 알림과 같은 자리를 쓴다). */
+    private void startWakeForeground() {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        PendingIntent openPending = PendingIntent.getActivity(this, 0, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Intent offIntent = new Intent(this, LiveSessionService.class);
+        offIntent.setAction(ACTION_WAKE_OFF);
+        PendingIntent offPending = PendingIntent.getService(this, 2, offIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.wake_notif_title))
+                .setContentText(getString(R.string.wake_notif_text))
+                .setSmallIcon(R.drawable.ic_stat_live)
+                .setOngoing(true)
+                .setContentIntent(openPending)
+                .addAction(0, getString(R.string.wake_notif_off), offPending)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build();
+        try {
+            int type = 0;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type);
+        } catch (Exception e) {
+            Log.e(TAG, "startWakeForeground failed", e);
+        }
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            return;
+        }
+        try {
+            PowerManager manager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            PowerManager.WakeLock lock = manager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "w630t:wakeword");
+            lock.setReferenceCounted(false);
+            // 화면이 꺼져도 듣도록 잡지만, 배터리를 위해 1시간 단위로 스스로 갱신한다.
+            lock.acquire(WAKE_LOCK_MS);
+            wakeLock = lock;
+            main.removeCallbacks(renewWakeLock);
+            main.postDelayed(renewWakeLock, WAKE_LOCK_MS / 2);
+        } catch (Exception e) {
+            Log.w(TAG, "wake lock failed", e);
+        }
+    }
+
+    private static final long WAKE_LOCK_MS = 60L * 60L * 1000L;
+
+    private final Runnable renewWakeLock = new Runnable() {
+        @Override
+        public void run() {
+            if (!wakeListening) {
+                return;
+            }
+            PowerManager.WakeLock lock = wakeLock;
+            if (lock != null) {
+                try {
+                    lock.acquire(WAKE_LOCK_MS);
+                } catch (Exception ignored) {
+                }
+            }
+            main.postDelayed(this, WAKE_LOCK_MS / 2);
+        }
+    };
+
+    private void releaseWakeLock() {
+        main.removeCallbacks(renewWakeLock);
+        PowerManager.WakeLock lock = wakeLock;
+        wakeLock = null;
+        if (lock != null) {
+            try {
+                if (lock.isHeld()) {
+                    lock.release();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 호출어를 들었을 때: 마이크를 놓고, 짧은 소리로 알린 뒤 대화를 연다. */
+    private void onWakeDetected() {
+        if (!running) {
+            stopWakeListening();
+            playStartTone();
+            startInForeground();
+            status(getString(R.string.wake_detected), false);
+            // 마이크가 완전히 풀린 뒤에 대화를 시작한다.
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!running) {
+                        startSession(Prefs.routeGlasses(LiveSessionService.this));
+                    }
+                }
+            }, 350L);
+        }
+    }
+
+    /** "띠링" 대신 아주 짧고 작은 시작음. 안경을 쓰고 있으면 폰에서만 조용히난다. */
+    private void playStartTone() {
+        try {
+            if (wakeTone == null) {
+                wakeTone = new ToneGenerator(AudioManager.STREAM_MUSIC, 35);
+            }
+            wakeTone.startTone(ToneGenerator.TONE_PROP_ACK, 120);
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    ToneGenerator tone = wakeTone;
+                    wakeTone = null;
+                    if (tone != null) {
+                        try {
+                            tone.release();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }, 800L);
+        } catch (Exception e) {
+            Log.w(TAG, "start tone failed", e);
+        }
+    }
+
+    private void dispatchWake(final boolean on, final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onWakeState(on, text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private final WakeWordEngine.Listener wakeListener = new WakeWordEngine.Listener() {
+        @Override
+        public void onLoading() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    wakeStatus = getString(R.string.wake_preparing);
+                    dispatchWake(true, wakeStatus);
+                }
+            });
+        }
+
+        @Override
+        public void onListening() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    wakeStatus = getString(R.string.wake_listening);
+                    dispatchWake(true, wakeStatus);
+                }
+            });
+        }
+
+        @Override
+        public void onDetected(String phrase) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    onWakeDetected();
+                }
+            });
+        }
+
+        @Override
+        public void onError(final String message) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    Prefs.setWakeWord(LiveSessionService.this, false);
+                    stopWakeListening();
+                    notifyError(message);
+                    dispatchWake(false, message);
+                    if (!running) {
+                        ServiceCompat.stopForeground(LiveSessionService.this,
+                                ServiceCompat.STOP_FOREGROUND_REMOVE);
+                        stopSelf();
+                    }
+                }
+            });
+        }
+    };
+
     private void startSession(boolean routeGlasses) {
+        // 대화가 마이크를 쓰므로 호출 대기는 먼저 완전히 멈춘다(마이크 충돌 방지).
+        stopWakeListening();
         String apiKey = Prefs.apiKey(this);
         if (apiKey.isEmpty()) {
+            // 시작 자체가 안 된 경우에는 호출 대기로 돌아가지 않는다(같은 오류 반복 방지).
+            skipWakeRearm = true;
             notifyError("Gemini API 키가 없습니다. 설정에서 키를 입력해 주세요.");
             stopSelf();
             return;
@@ -264,6 +550,7 @@ public class LiveSessionService extends Service {
         });
 
         if (!started) {
+            skipWakeRearm = true;
             notifyError("마이크를 열 수 없습니다. 마이크 권한을 확인해 주세요.");
             stopSession();
             return;
@@ -824,6 +1111,21 @@ public class LiveSessionService extends Service {
                         if (on && !running) {
                             result = "session_not_running";
                         }
+                    } else if ("launch_app".equals(name)) {
+                        String appName = args.optString("app_name", "").trim();
+                        if (appName.isEmpty()) {
+                            result = "no_app";
+                        } else {
+                            result = launchApp(appName) ? "ok" : "not_found";
+                        }
+                    } else if ("search_in_app".equals(name)) {
+                        String service = args.optString("service", "").trim();
+                        String query = args.optString("query", "").trim();
+                        if (query.isEmpty()) {
+                            result = "no_query";
+                        } else {
+                            result = searchInApp(service, query) ? "ok" : "not_found";
+                        }
                     } else {
                         result = "unsupported";
                     }
@@ -938,6 +1240,31 @@ public class LiveSessionService extends Service {
         launchOrNotify(intent, "음악 재생: " + query);
     }
 
+    /** 말로 앱 열기(0.6.0). 찾아서 열었으면 true. */
+    private boolean launchApp(String appName) {
+        Intent intent = AppLauncher.resolveApp(this, appName);
+        if (intent == null) {
+            // 못 찾은 이름은 검색 결과로 대신 보여 준다(아이가 있어도 "아무 일도 안 일어남"은 막는다).
+            launchOrNotify(AppLauncher.webSearch(appName + " 앱"), "앱 찾기: " + appName);
+            return false;
+        }
+        launchOrNotify(intent, appName + " 열기");
+        return true;
+    }
+
+    /** "유튜브에서 고양이 찾아줘" — 앱(없으면 웹)의 검색 결과를 연다. */
+    private boolean searchInApp(String service, String query) {
+        Intent intent = AppLauncher.resolveSearch(this, service, query);
+        if (intent == null) {
+            intent = AppLauncher.webSearch(query);
+            if (intent == null) {
+                return false;
+            }
+        }
+        launchOrNotify(intent, service + " 검색: " + query);
+        return true;
+    }
+
     private void launchOrNotify(Intent intent, String title) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (AppState.isVisible()) {
@@ -1003,6 +1330,13 @@ public class LiveSessionService extends Service {
         resetInterpreterState();
         status("대기 중", false);
         saveNote();
+        // 0.6.0 — 호출 대기가 켜져 있으면 서비스를 살려 두고 조용히 "헤이 제니"를 다시 듣는다.
+        if (!skipWakeRearm && Prefs.wakeWord(this)) {
+            skipWakeRearm = false;
+            startWakeListening();
+            return;
+        }
+        skipWakeRearm = false;
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
@@ -1153,6 +1487,14 @@ public class LiveSessionService extends Service {
     public void onDestroy() {
         running = false;
         main.removeCallbacks(forceEnd);
+        stopWakeListening();
+        if (wakeTone != null) {
+            try {
+                wakeTone.release();
+            } catch (Exception ignored) {
+            }
+            wakeTone = null;
+        }
         if (instance == this) {
             instance = null;
         }

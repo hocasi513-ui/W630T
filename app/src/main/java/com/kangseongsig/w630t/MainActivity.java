@@ -47,6 +47,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button cameraButton;
     private ImageView cameraPreview;
     private TextView cameraStatusText;
+    private Button wakeButton;
+    private TextView wakeStatusText;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -73,6 +75,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         cameraButton = findViewById(R.id.cameraButton);
         cameraPreview = findViewById(R.id.cameraPreview);
         cameraStatusText = findViewById(R.id.cameraStatusText);
+        wakeButton = findViewById(R.id.wakeButton);
+        wakeStatusText = findViewById(R.id.wakeStatusText);
+
+        if (wakeButton != null) {
+            wakeButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleWakeWord();
+                }
+            });
+        }
 
         setupPresetSpinner();
 
@@ -154,6 +167,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         refreshGlassesLine();
         updateInterpreterButton();
         updateCameraUi();
+        updateWakeUi();
         ensurePermissions();
         showLastCrashIfAny();
     }
@@ -189,6 +203,18 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             startCameraFeed();
         }
         updateCameraUi();
+        updateWakeUi();
+        // 앱이 오래전에 꺼져 호출 대기가 멈춰 있으면 스위치 상태에 맞춰 다시 켜 둔다.
+        if (Prefs.wakeWord(this) && !LiveSessionService.isRunning()
+                && !LiveSessionService.isListening() && hasAudioPermission()) {
+            Intent wake = new Intent(this, LiveSessionService.class);
+            wake.setAction(LiveSessionService.ACTION_WAKE_ON);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(wake);
+            } else {
+                startService(wake);
+            }
+        }
     }
 
     @Override
@@ -536,6 +562,69 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
     }
 
+    // ---- 0.6.0: "헤이 제니" 호출 대기 ----
+
+    private boolean hasAudioPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void toggleWakeWord() {
+        if (Prefs.wakeWord(this)) {
+            turnWakeOff();
+        } else {
+            turnWakeOn();
+        }
+    }
+
+    private void turnWakeOn() {
+        if (!hasAudioPermission()) {
+            Toast.makeText(this, R.string.wake_need_mic, Toast.LENGTH_LONG).show();
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_PERMISSIONS);
+            return;
+        }
+        Prefs.setWakeWord(this, true);
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_WAKE_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
+        updateWakeUi();
+    }
+
+    private void turnWakeOff() {
+        Prefs.setWakeWord(this, false);
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_WAKE_OFF);
+        startService(intent);
+        updateWakeUi();
+    }
+
+    private void updateWakeUi() {
+        if (wakeButton == null || wakeStatusText == null) {
+            return;
+        }
+        boolean wanted = Prefs.wakeWord(this);
+        wakeButton.setText(wanted ? R.string.wake_turn_off : R.string.wake_turn_on);
+        if (!wanted) {
+            wakeStatusText.setText(R.string.wake_off_hint);
+            return;
+        }
+        if (LiveSessionService.isRunning()) {
+            wakeStatusText.setText(R.string.wake_busy_hint);
+            return;
+        }
+        String status = LiveSessionService.wakeStatus();
+        if (status != null && !status.isEmpty()) {
+            wakeStatusText.setText(status);
+        } else {
+            wakeStatusText.setText(R.string.wake_preparing_hint);
+        }
+    }
+
     private void toggleSession() {
         if (LiveSessionService.isRunning()) {
             stopLive();
@@ -733,6 +822,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     startCameraFeed();
                 }
                 updateCameraUi();
+                updateWakeUi();
+            }
+        });
+    }
+
+    @Override
+    public void onWakeState(final boolean listening, final String status) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateWakeUi();
             }
         });
     }

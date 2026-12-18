@@ -30,6 +30,9 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 | 음성 명령 | "○○까지 길 안내해줘", "○○ 음악 틀어줘" → Gemini가 지도/음악 앱을 열어 줌 |
 | **🎙️ 말로 앱 조종** (0.5.0) | "통역으로 바꿔줘"·"자유 대화로 돌아가"·"운전 모드 켜줘" → 모드가 **바로** 바뀜. "기록 보여줘"·"설정 열어줘"·"도움말" → 해당 화면. "이제 그만"·"대화 끝내줘" → 짧게 인사하고 종료 |
 | **📹 폰 카메라 실시간** (0.5.0) | 메인 화면 [📹 폰 카메라 실시간]을 켜면 대화 중 1.8초에 한 장씩 폰 후면 카메라(640×480 JPEG)가 AI에게 전해지고, 작은 미리보기가 보입니다. "폰 카메라 켜줘/꺼줘"로도 됩니다. 대화가 끝나면 자동 OFF |
+| **🎙️ "헤이 제니" 호출 대기** (0.6.0) | 메인 화면에서 켜 두면 대화가 없을 때도 **인터넷 없이 기기 안에서만** 호출어를 듣습니다. "헤이 제니"라고 부르면 짧은 소리와 함께 Gemini Live 대화가 **저절로 시작**되고, 대화가 끝나면 다시 듣기로 돌아갑니다 (Vosk 오프라인 인식) |
+| **📲 말로 앱 열기·검색** (0.6.0) | "카톡 열어줘", "유튜브 켜줘", "설정 열어줘", "유튜브에서 고양이 영상 찾아줘", "네이버에서 강남 맛집 검색해줘" → 그 앱(없으면 웹)을 열거나 검색 결과를 띄웁니다 (`launch_app`, `search_in_app`) |
+| **💬 비서 "제니" 성격** (0.6.0) | 기본 성격이 밝고 당차고 친근한 존댓말로 바뀌었습니다(설정에서 직접 고쳐 쓸 수 있음) |
 | 안내 화면 | 처음 실행하면 단계별 안내가 자동으로 뜸 ([도움말]로 다시 보기) |
 | **🎨 세련된 다크 모드 UI** (0.4.0) | 옵시디언 배경(#0A0C10)·다크 서피스 카드(#141821)·헤어라인 보더(#232834)의 미니멀 하이테크 디자인. 상태 칩, 모드 카드, 그라디언트 필 시작/중지 버튼, 2열 액션 카드, 실시간 대화 카드, 스마트 안경 웨이브 적응형 아이콘 |
 
@@ -153,6 +156,35 @@ Gemini Live 의 함수 호출(tool)로 앱 자체를 말로 조종합니다. 모
 - 앱이 뒤에 있는데 말로 켜면 안드로이드의 백그라운드 카메라 제한 때문에 알림으로 메인 화면을 띄웁니다.
 - 필요 권한: `CAMERA`(런타임). 첫 실행 때 다른 권한과 함께 물어보고, 거부해도 대화 기능은 그대로 동작합니다.
 
+## 🎙️ "헤이 제니" 호출어 + 말로 앱 열기 (0.6.0)
+
+### 호출어 인식 (오프라인·무음)
+
+- **엔진**: [Vosk](https://alphacephei.com/vosk/) 안드로이드 (`com.alphacephei:vosk-android:0.3.47`, Apache-2.0).
+  카디(Kaldi) 기반이라 안드로이드 기본 음성인식처럼 **"띠링" 비프음이 나지 않고**, 오디오가 **폰 밖으로 나가지 않습니다**.
+- **모델**: `vosk-model-small-en-us-0.15` (약 68MB)을 앱 **assets 에 내장**. 첫 사용 때 앱 전용 폴더로 한 번 풀고(10초 안팎), 그 뒤로는 바로 켜집니다. 별도 파일 설치가 필요 없습니다.
+- **문법 제한**: 인식 문법을 `["hey jenny", "hey jennie", "he jenny", "hey genie", "[unk]"]` 로 묶어, 이 문구가 아니면 전부 `[unk]` 가 됩니다.
+  한국어 발음 **"헤이 제니"** 도 영어 모델이 `hey jenny` 로 받아쓰고, **단독 "제니"** 나 다른 한국어 말은 `[unk]` 라 대화가 저절로 시작되지 않습니다.
+- **동작 흐름**: 메인 화면 **[🎙️ "헤이 제니" 호출 대기] → [켜기]** → 같은 포그라운드 서비스가 마이크를 잡고 조용히 듣습니다(화면 꺼짐·주머니 속에서도, 부분 wakelock 유지).
+  호출어를 들으면 **마이크를 먼저 놓고**(충돌 방지) 120ms 짧은 소리 → 기존 Gemini Live 대화를 시작. 대화가 끝나거나 [대화 종료]를 누르면 스위치가 켜져 있는 동안 **다시 듣기로 복귀**합니다.
+- **끄는 법**: 메인 화면 버튼 [끄기] 또는 알림의 **[대기 끄기]** → 마이크를 놓고 앱을 완전히 내립니다.
+- **권한·안내**: 마이크(`RECORD_AUDIO`)만 필요합니다. 알림이 보이도록 알림 권한을 허용해 두면 상태를 알 수 있습니다.
+
+PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인한 결과(작업 보고에 원본 있음):
+"헤이 제니" 4가지 목소리 모두 `hey jenny` 인식, 잡음이 섞여도 인식, "제니" 단독·일반 한국어 문장 3개는 모두 `[unk]`(오작동 없음).
+
+### 말로 앱 열기·검색
+
+| 말 | 도구 | 하는 일 |
+| --- | --- | --- |
+| "카톡 열어줘", "유튜브 켜줘", "티맵 열어" | `launch_app(app_name)` | 설치된 앱 목록에서 이름(한글·영문 부분 일치)을 찾아 실행. 전화·문자·설정·카메라는 전용 인텐트 사용 |
+| "유튜브에서 고양이 영상 찾아줘" | `search_in_app(service="youtube", query="고양이 영상")` | 유튜브 앱(없으면 웹) 검색 결과 |
+| "네이버에서 강남 맛집 검색해줘" | `search_in_app(service="naver", ...)` | 네이버 앱/모바일 웹 검색 |
+| "구글에서 환율 찾아줘" | `search_in_app(service="google", ...)` | 구글 검색 |
+
+- 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
+- Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
 ## 🛠 v0.4.1 — 실행 크래시 수정
 
 0.4.0 은 앱을 켜자마자 종료되는 문제가 있었습니다. 원인과 수정 내용입니다.
@@ -174,7 +206,7 @@ Gemini Live 의 함수 호출(tool)로 앱 자체를 말로 조종합니다. 모
   - 입력 16kHz mono PCM16 (`audio/pcm;rate=16000`), 출력 24kHz mono PCM16
   - 사진은 같은 세션에 `realtimeInput.video` (`image/jpeg`)로 넣고 질문 문장을 `realtimeInput.text`로 보냅니다
   - `sessionResumption` 핸들로 끊김·`goAway` 후 자동 재연결, 120초 무입력 타임아웃 방지용 무음 keepalive
-  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`)
+  - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`, `launch_app`, `search_in_app`)
   - 폰 카메라 프레임도 같은 경로(`realtimeInput.video`)로 1.8초마다 한 장씩 보냅니다
 - **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg. 모델은 `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.0-flash` 순으로 시도하고 되는 것을 기억합니다.
 - **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
@@ -190,7 +222,12 @@ Gemini Live 의 함수 호출(tool)로 앱 자체를 말로 조종합니다. 모
 ```bash
 # JDK 17 + Android SDK(compileSdk 34) 필요
 gradle assembleDebug
+# 테스트(로보렉트릭): android-all jar 가 필요하면 ROBOLECTRIC_DEPS 로 폴더를 지정
+gradle testDebugUnitTest
 ```
+
+> 0.6.0 부터 호출어 모델(약 68MB)이 assets 에 들어가 APK 가 약 66MB 입니다.
+> Vosk 네이티브 라이브러리는 `arm64-v8a`, `armeabi-v7a` 두 가지로만 넣어 크기를 줄였습니다.
 
 `.github/workflows/build-apk.yml` 는 저장소에 워크플로 파일을 쓸 권한(`workflows`)이 있는 계정에서 추가하면
 푸시할 때마다 APK를 자동 빌드해 `latest` 릴리스에 올립니다.

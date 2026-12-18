@@ -44,6 +44,11 @@ public final class Prefs {
         if (value == null || value.trim().isEmpty()) {
             return context.getString(R.string.default_prompt);
         }
+        // 설정 화면이 예전 기본 성격 문구를 그대로 저장해 둔 경우에는
+        // 0.6.0의 새 기본 성격("제니")을 쓴다. 직접 고쳐 쓴 문구는 그대로 둔다.
+        if (value.trim().equals(context.getString(R.string.prompt_legacy_v05).trim())) {
+            return context.getString(R.string.default_prompt);
+        }
         return value;
     }
 
@@ -157,5 +162,17 @@ public final class Prefs {
 
     public static void setPhoneCamera(Context context, boolean value) {
         get(context).edit().putBoolean("phone_camera", value).apply();
+    }
+
+    /**
+     * "헤이 제니" 호출 대기(0.6.0). 켜 두면 대화가 없을 때도 조용히 호출어만 듣고,
+     * 대화가 끝나면 다시 대기로 돌아간다. 기본은 꺼짐.
+     */
+    public static boolean wakeWord(Context context) {
+        return get(context).getBoolean("wake_word", false);
+    }
+
+    public static void setWakeWord(Context context, boolean value) {
+        get(context).edit().putBoolean("wake_word", value).apply();
     }
 }
