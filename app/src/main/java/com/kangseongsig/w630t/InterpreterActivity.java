@@ -262,6 +262,22 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         return missing.toArray(new String[0]);
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           @androidx.annotation.NonNull String[] permissions,
+                                           @androidx.annotation.NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_PERMISSIONS) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            startSession();
+        } else {
+            Toast.makeText(this, R.string.main_mic_permission, Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void renderRunning(boolean running, String status) {
         startButton.setText(running ? R.string.interp_stop : R.string.interp_start);
         if (running) {
