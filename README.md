@@ -122,6 +122,21 @@ https://github.com/hocasi513-ui/W630T/releases/latest/download/app-debug.apk
 - **설정·기록·안내**: 20dp 둥근 카드 섹션, 16dp 아웃라인 입력창, 에메랄드 스위치, 다크 `MaterialAlertDialog`(24dp 라운드)로 통일. 기록 목록 아이템도 다크 서피스 카드.
 - **아이콘**: `mipmap-anydpi-v26/ic_launcher` 적응형 아이콘 — 옵시디언 그라디언트 + 에메랄드 글로우 배경 위에 스마트 안경과 웨이브 아크를 벡터로 그림(모노크롬 테마 아이콘 포함).
 
+## 🛠 v0.4.1 — 실행 크래시 수정
+
+0.4.0 은 앱을 켜자마자 종료되는 문제가 있었습니다. 원인과 수정 내용입니다.
+
+- **원인**: 모드 선택 스피너가 쓰는 `res/layout/item_spinner_selected.xml` 의 최상위 뷰가 `LinearLayout`(화살표 아이콘 포함)인데,
+  `new ArrayAdapter<>(this, R.layout.item_spinner_selected, presets)` 로 레이아웃만 넘겼습니다.
+  `ArrayAdapter` 는 넘긴 레이아웃의 최상위 뷰를 `TextView` 로 캐스팅하므로 첫 화면을 그리는 순간
+  `java.lang.ClassCastException: LinearLayout cannot be cast to TextView` →
+  `IllegalStateException: ArrayAdapter requires the resource ID to be a TextView` 로 앱이 죽었습니다.
+  (`AbsSpinner.onMeasure` → `ArrayAdapter.getView` 경로, 첫 프레임에서 100% 발생. 설정 화면의 모델 스피너도 같은 코드였음)
+- **수정**: `new ArrayAdapter<>(this, R.layout.item_spinner_selected, android.R.id.text1, presets)` 처럼 글자를 넣을 `TextView` id 를 함께 넘깁니다(기본/설정 화면 모두).
+  스피너 준비가 실패해도 화면이 죽지 않도록 기본 레이아웃으로 넘기는 안전장치도 넣었습니다.
+- **추가**: `W630tApp`(`Application`) + `CrashLog` — 잡히지 않은 오류가 나면 `last_crash.txt` 에 남기고,
+  다음 실행 때 메인 화면에서 그 내용을 보여 줍니다(어떤 오류로 꺼졌는지 바로 확인 가능).
+
 ## 동작 방식 (개발 메모)
 
 - **Gemini Live**: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=...`

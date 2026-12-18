@@ -3,6 +3,7 @@ package com.kangseongsig.w630t;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -18,6 +19,8 @@ import androidx.appcompat.widget.SwitchCompat;
 import com.google.android.material.textfield.TextInputEditText;
 
 public class SettingsActivity extends AppCompatActivity implements GlassesBle.Listener {
+
+    private static final String TAG = "SettingsActivity";
 
     private TextInputEditText keyInput;
     private Spinner modelSpinner;
@@ -48,21 +51,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         glassesBle = GlassesBle.get(this);
 
         modelOptions = getResources().getStringArray(R.array.models);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                R.layout.item_spinner_selected, modelOptions);
-        adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
-        modelSpinner.setAdapter(adapter);
-        modelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                boolean custom = position == modelOptions.length - 1;
-                customModelInput.setVisibility(custom ? View.VISIBLE : View.GONE);
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
+        setupModelSpinner();
 
         keyInput.setText(Prefs.apiKey(this));
         promptInput.setText(Prefs.systemPrompt(this));
@@ -126,6 +115,39 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         super.onDestroy();
     }
 
+    /**
+     * 모델 목록을 스피너에 붙인다.
+     * item_spinner_selected 의 최상위 뷰는 LinearLayout 이라서 ArrayAdapter 에
+     * 글자를 넣을 TextView id(@android:id/text1)를 함께 넘겨야 한다.
+     * (레이아웃만 넘기면 "ArrayAdapter requires the resource ID to be a TextView" 로 죽는다)
+     */
+    private void setupModelSpinner() {
+        ArrayAdapter<String> adapter;
+        try {
+            adapter = new ArrayAdapter<>(this,
+                    R.layout.item_spinner_selected, android.R.id.text1, modelOptions);
+            adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
+        } catch (Throwable error) {
+            // 목록을 꾸미지 못해도 설정 화면은 살아 있게 둔다.
+            Log.e(TAG, "모델 목록을 만들지 못했습니다", error);
+            CrashLog.record(this, error);
+            adapter = new ArrayAdapter<>(this,
+                    android.R.layout.simple_spinner_item, modelOptions);
+        }
+        modelSpinner.setAdapter(adapter);
+        modelSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                boolean custom = position == modelOptions.length - 1;
+                customModelInput.setVisibility(custom ? View.VISIBLE : View.GONE);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+    }
+
     private void selectModel(String model) {
         for (int i = 0; i < modelOptions.length - 1; i++) {
             if (modelOptions[i].equalsIgnoreCase(model)) {
@@ -147,7 +169,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
         int position = modelSpinner.getSelectedItemPosition();
         String model;
-        if (position == modelOptions.length - 1) {
+        if (position < 0 || position >= modelOptions.length) {
+            model = Prefs.DEFAULT_MODEL;
+        } else if (position == modelOptions.length - 1) {
             String custom = customModelInput.getText() == null
                     ? "" : customModelInput.getText().toString().trim();
             model = custom.isEmpty() ? Prefs.DEFAULT_MODEL : custom;

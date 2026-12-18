@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -20,11 +21,14 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
 import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity implements LiveSessionService.Listener {
 
+    private static final String TAG = "MainActivity";
     private static final int REQUEST_PERMISSIONS = 101;
 
     private TextView statusText;
@@ -123,6 +127,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         refreshGlassesLine();
         updateInterpreterButton();
         ensurePermissions();
+        showLastCrashIfAny();
     }
 
     @Override
@@ -170,9 +175,32 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     /** 자유 대화 · 통역 · 운전(짧게) 모드 선택. 다음 대화 시작부터 적용된다. */
     private void setupPresetSpinner() {
+        try {
+            bindPresetSpinner();
+        } catch (Throwable error) {
+            // 목록을 만드는 데 실패해도 화면은 살아 있게 둔다(v0.4.0 실행 크래시 재발 방지).
+            Log.e(TAG, "모드 선택 목록을 만들지 못했습니다", error);
+            CrashLog.record(this, error);
+            try {
+                presetSpinner.setAdapter(new ArrayAdapter<>(this,
+                        android.R.layout.simple_spinner_item,
+                        getResources().getStringArray(R.array.presets)));
+            } catch (Throwable ignored) {
+                // 목록이 없어도 나머지 화면은 동작한다.
+            }
+        }
+    }
+
+    private void bindPresetSpinner() {
         final String[] presets = getResources().getStringArray(R.array.presets);
+        // item_spinner_selected 의 최상위 뷰는 화살표 아이콘이 함께 있는 LinearLayout 이다.
+        // ArrayAdapter 는 넘겨받은 레이아웃의 최상위 뷰를 TextView 로 가정하고 캐스팅하므로,
+        // 글자를 넣을 TextView id(@android:id/text1)를 함께 넘겨 줘야 한다.
+        // 이 인자를 빠뜨리면 첫 화면을 그리는 순간
+        // "ArrayAdapter requires the resource ID to be a TextView" 로 앱이 죽는다.
+        // (v0.4.0 에서 실제로 앱이 켜지자마자 종료된 원인)
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                R.layout.item_spinner_selected, presets);
+                R.layout.item_spinner_selected, android.R.id.text1, presets);
         adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
         presetSpinner.setAdapter(adapter);
         presetSpinner.setSelection(Math.min(Prefs.preset(this), presets.length - 1));
@@ -199,6 +227,25 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             public void onNothingSelected(AdapterView<?> parent) {
             }
         });
+    }
+
+    /** 지난 실행이 오류로 끝났다면 그 내용을 보여 준다(다음 실행에서 바로 원인 확인). */
+    private void showLastCrashIfAny() {
+        try {
+            final String trace = CrashLog.read(this);
+            if (trace == null || trace.isEmpty()) {
+                return;
+            }
+            CrashLog.clear(this);
+            String body = trace.length() > 4000 ? trace.substring(0, 4000) : trace;
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.crash_title)
+                    .setMessage(body)
+                    .setPositiveButton(R.string.crash_close, null)
+                    .show();
+        } catch (Throwable error) {
+            Log.w(TAG, "크래시 안내를 띄우지 못했습니다", error);
+        }
     }
 
     /** 통역 화면 카드는 항상 보이고, 통역 모드일 때만 에메랄드로 강조한다. */
