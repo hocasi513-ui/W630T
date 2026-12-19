@@ -252,7 +252,7 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - `gradle --offline --max-workers=1 :app:testDebugUnitTest` **252개 전부 통과** (0.8.7의 227개 + `PhotoLiveHandoffTest` 20개 + `PhotoIdleLiveTest` 6개)
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 43건), `:app:assembleDebug` 성공(`versionName 0.8.8`, `versionCode 26`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
-- APK: `/workspace/downloads/air-voice-ai-v0.8.8.apk` — 67,204,224바이트, SHA-256 `af1868c90b1f7a55af10b1ae19435818e7e15749a9313e591149fde77f439096`
+- APK: `/workspace/downloads/air-voice-ai-v0.8.8.apk` — 67,034,413바이트, SHA-256 `8e36995ce4a1a83df2bc2305f0f31c1e218cbd6c3b01a4fea978b3ca36f89e9e`
 - **실기기 미검증**: W630T 에서 대기 중 [📸 찍어서 물어보기] → 라이브 대화 연결·사진 답변 음성·이어서 말로 묻기가 실제로 되는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 🩹 사진 마지막 조각 재요청 보강 (0.8.7)
