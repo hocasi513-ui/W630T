@@ -625,6 +625,92 @@ public final class LivePreviewProtocol {
         return !apJoinedHotspot;
     }
 
+    /**
+     * 0.9.5 — RTSP 스트림이 일시적 소켓 오류({@code Software caused connection abort},
+     * {@code Connection reset}, {@code ECONNRESET}, {@code Broken pipe}, {@code 연결이 닫혔습니다},
+     * {@code 안경 RTSP 스트림이 끊어졌습니다})로 끊겼는지. 이 경우에만 같은 주소로 자동 재연결한다.
+     */
+    public static boolean isTransientRtspDrop(String reason) {
+        if (reason == null) {
+            return false;
+        }
+        String lower = reason.toLowerCase(Locale.ROOT);
+        if (lower.trim().isEmpty()) {
+            return false;
+        }
+        return lower.contains("software caused connection abort")
+                || lower.contains("connection abort")
+                || lower.contains("connection reset")
+                || lower.contains("econnreset")
+                || lower.contains("broken pipe")
+                || lower.contains("epipe")
+                || lower.contains("연결이 닫혔")
+                || lower.contains("스트림이 끊어졌");
+    }
+
+    /** rtsp://host:port/path 에서 host. 없으면 null. */
+    public static String hostOf(String url) {
+        if (url == null) {
+            return null;
+        }
+        int scheme = url.indexOf("://");
+        String rest = scheme >= 0 ? url.substring(scheme + 3) : url;
+        int slash = rest.indexOf('/');
+        String hostPort = slash >= 0 ? rest.substring(0, slash) : rest;
+        if (hostPort.isEmpty()) {
+            return null;
+        }
+        int colon = hostPort.lastIndexOf(':');
+        String host = colon >= 0 ? hostPort.substring(0, colon) : hostPort;
+        return host.isEmpty() ? null : host;
+    }
+
+    /**
+     * 0.9.5 — RTSP 가 일시적 오류로 끊겼을 때 같은 주소로 자동 재연결할지 관리한다.
+     * 최대 3회, 시도 사이 500ms 간격. 안경 데이터 경로(AP 핫스팟/Wi-Fi Direct)가 살아 있을 때만 재시도한다.
+     */
+    public static final class ReconnectPolicy {
+        public static final int MAX_ATTEMPTS = 3;
+        public static final long BACKOFF_MS = 500L;
+        private int attempts;
+        private boolean retryable;
+
+        /** 스트림이 끊겼을 때 그 이유가 재연결할 만한 일시적 오류인지 기억한다. */
+        public boolean onDrop(String reason, boolean networkUp) {
+            attempts = 0;
+            retryable = networkUp && isTransientRtspDrop(reason);
+            return retryable;
+        }
+
+        /** 다음 재연결을 시도해도 되는지(한도 3회 이내 + 데이터 경로 유지). */
+        public boolean shouldRetry(boolean networkUp) {
+            return retryable && networkUp && attempts < MAX_ATTEMPTS;
+        }
+
+        /** 재연결 한 번을 시작한다. 한도를 다 썼으면 false. */
+        public boolean beginAttempt() {
+            if (attempts >= MAX_ATTEMPTS) {
+                return false;
+            }
+            attempts++;
+            return true;
+        }
+
+        public int attempts() {
+            return attempts;
+        }
+
+        /** 재연결에 성공했다 — 다음 끊김에 다시 3회를 쓸 수 있게 초기화한다. */
+        public void onConnected() {
+            attempts = 0;
+            retryable = false;
+        }
+
+        public boolean isRetryable() {
+            return retryable;
+        }
+    }
+
     /** 소켓을 열어 주는 함수(0.9.2 포트 검사용 — 안드로이드 네트워크 바인딩을 갈아 끼운다). */
     public interface PortConnector {
         Socket connect(String host, int port, int timeoutMs) throws IOException;

@@ -168,11 +168,18 @@ public class GeminiLiveClient {
         this.voiceName = voiceName == null ? "" : voiceName.trim();
         this.useTools = toolsEnabled;
         this.listener = listener;
-        this.http = new OkHttpClient.Builder()
+        // 0.9.5 — 안경 실시간 화면 AP 모드(안경 핫스팟) 중에도 Gemini Live WebSocket 이 5G/LTE 로
+        // 나가도록 셀룰러 소켓 팩토리·DNS 를 붙인다. 셀룰러가 없으면 기본망으로 동작한다.
+        this.http = CellularNetworkHelper.applyTo(new OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
-                .pingInterval(20, TimeUnit.SECONDS)
+                .pingInterval(20, TimeUnit.SECONDS))
                 .build();
+    }
+
+    /** 0.9.5 — 시험용: 이 클라이언트가 쓰는 OkHttp(5G/LTE 우회 배선 확인). */
+    OkHttpClient httpClient() {
+        return http;
     }
 
     public void connect() {
@@ -627,7 +634,9 @@ public class GeminiLiveClient {
                 .put("name", "look_and_answer")
                 .put("description", "사용자가 지금 눈앞에 있는 것을 사진으로 찍어 보라고 할 때 "
                         + "(예: \"이거 뭐야\", \"앞에 글자 읽어 줘\", \"찍어서 알려 줘\") "
-                        + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다.")
+                        + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다. "
+                        + "0.9.5 — 안경 실시간 화면(라이브 영상)이 이미 들어오고 있을 때는 이 도구를 부르지 말고 "
+                        + "지금 들어오는 최신 화면을 근거로 바로 답한다.")
                 .put("parameters", lookParams));
 
         JSONArray modes = new JSONArray().put("free").put("interpreter").put("drive");

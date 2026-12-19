@@ -879,7 +879,10 @@ public final class GlassesRtspPlayer {
             }
         } catch (IOException e) {
             if (active.get()) {
-                fail("RTSP 수신 오류: " + e.getMessage());
+                // 0.9.5 — 메시지가 null 이어도 "RTSP 수신 오류: null" 이 되지 않게 하고,
+                // GlassesLivePreview 가 일시적 끊김(Software caused connection abort·ECONNRESET 등)을
+                // 알아보고 같은 주소로 자동 재연결할 수 있게 이유를 그대로 남긴다.
+                fail("RTSP 수신 오류: " + LivePreviewProtocol.describeError(e));
             }
         }
     }
@@ -916,7 +919,7 @@ public final class GlassesRtspPlayer {
         } catch (InterruptedException ignored) {
         } catch (IOException e) {
             if (active.get()) {
-                fail("RTSP keepalive 오류: " + e.getMessage());
+                fail("RTSP keepalive 오류: " + LivePreviewProtocol.describeError(e));
             }
         }
     }

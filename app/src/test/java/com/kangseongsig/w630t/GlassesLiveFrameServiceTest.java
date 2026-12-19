@@ -166,5 +166,7 @@ public class GlassesLiveFrameServiceTest {
         assertEquals(1, fake.texts.size());
         assertTrue("안경 카메라 실시간 화면 안내 문장", fake.texts.get(0).contains("안경 카메라 실시간 화면"));
         assertTrue("1.8초마다 들어온다고 알려 준다", fake.texts.get(0).contains("1.8초"));
+        assertTrue("0.9.5 — 실시간 화면 중에는 look_and_answer 를 부르지 말라고 알린다",
+                fake.texts.get(0).contains("look_and_answer"));
     }
 }

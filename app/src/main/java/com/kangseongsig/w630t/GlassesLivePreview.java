@@ -197,6 +197,9 @@ public final class GlassesLivePreview {
         private volatile Socket rtspSocket;
         private volatile GlassesRtspPlayer player;
         private volatile Network dataNetwork;
+        /** 0.9.5 — RTSP 일시적 끊김 뒤 같은 주소로 자동 재연결할지(최대 3회, 500ms 간격). */
+        private final LivePreviewProtocol.ReconnectPolicy rtspReconnect =
+                new LivePreviewProtocol.ReconnectPolicy();
         /** 0.9.2 — AP 모드에서 안경 핫스팟에 실제로 붙었는지(Wi-Fi Direct 폴백 판단). */
         private volatile boolean apJoinedHotspot;
         /** 0.9.2 — 마지막으로 화면 진단에 남긴 줄(오류 화면에는 실패 이유 요약이 맨 위에 온다). */
@@ -328,9 +331,16 @@ public final class GlassesLivePreview {
                 }
 
                 while (!cancelled) {
-                    if (streamError != null) {
-                        throw new PreviewException(app.getString(R.string.live_stream_ended)
-                                + " (" + streamError + ")", null);
+                    String ended = streamError;
+                    if (ended != null) {
+                        // 0.9.5 — 일시적 소켓 오류(Software caused connection abort·ECONNRESET 등)로
+                        // RTSP 가 끊기면 같은 주소로 최대 3회 자동 재연결한다.
+                        if (!recoverRtspStream(ended)) {
+                            String reason = streamError != null ? streamError : ended;
+                            throw new PreviewException(app.getString(R.string.live_stream_ended)
+                                    + " (" + reason + ")", null);
+                        }
+                        continue;
                     }
                     sleepFor(150);
                 }
@@ -617,6 +627,11 @@ public final class GlassesLivePreview {
          */
         private void runApMode() throws PreviewException, Cancelled {
             apLiveStarted = true;
+            // 0.9.5 — 안경 핫스팟(WifiNetworkSpecifier)에 붙는 동안에도 Gemini REST·Live 가
+            // 5G/LTE 로 나가도록 셀룰러 네트워크(TRANSPORT_CELLULAR + INTERNET)를 미리 요청해 둔다.
+            // 화면이 끝나면 정리(cleanup)에서 해제한다. 셀룰러가 없으면 기본망으로 떨어진다.
+            CellularNetworkHelper.acquire(app);
+            diag("5G/LTE 우회 네트워크 요청: 안경 핫스팟 중에도 Gemini 통신을 셀룰러(TRANSPORT_CELLULAR)로 보냅니다");
             try {
                 ble.write(LivePreviewProtocol.startLiveApFrame());
             } catch (Exception e) {
@@ -651,6 +666,8 @@ public final class GlassesLivePreview {
             }
             apJoinedHotspot = true;
             diag("안경 핫스팟 연결됨: " + hotspot.ssid);
+            diag("5G/LTE 우회 네트워크: " + (CellularNetworkHelper.currentNetwork() != null
+                    ? "사용 가능(Gemini를 셀룰러로 보냄)" : "아직 없음(셀룰러가 없으면 기본망으로 시도)"));
             String gateway = gatewayAddress(apNetwork);
             if (gateway != null) {
                 diag("핫스팟 게이트웨이: " + gateway);
@@ -861,6 +878,8 @@ public final class GlassesLivePreview {
         private void stopApMode() {
             restoreProcessBinding();
             unregisterApCallback();
+            // 0.9.5 — AP 모드를 닫으면 5G/LTE 우회 네트워크 요청도 해제한다(정리에서 한 번 더 해도 안전).
+            CellularNetworkHelper.release(app);
             Network network = apNetwork;
             apNetwork = null;
             if (network != null && network.equals(dataNetwork)) {
@@ -1629,25 +1648,7 @@ public final class GlassesLivePreview {
                 GlassesRtspPlayer p = null;
                 try {
                     playingUrl = url;
-                    p = new GlassesRtspPlayer(target, new GlassesRtspPlayer.Callback() {
-                        @Override
-                        public void onVideoSize(int width, int height) {
-                            videoWidth = width;
-                            videoHeight = height;
-                            listener.onVideoSize(width, height);
-                        }
-
-                        @Override
-                        public void onFirstFrame() {
-                            playing = true;
-                            listener.onPlaying(playingUrl, videoWidth, videoHeight);
-                        }
-
-                        @Override
-                        public void onStreamEnded(String reason) {
-                            streamError = reason;
-                        }
-                    });
+                    p = new GlassesRtspPlayer(target, playerCallback());
                     player = p;
                     // 0.9.4 — 플레이어를 만든 직후 최신 Surface 를 다시 맞춘다(그 사이 바뀌었을 수 있다).
                     Surface latest = surface;
@@ -1702,6 +1703,172 @@ public final class GlassesLivePreview {
             }
             String message = error.getMessage() == null ? "" : error.getMessage().toUpperCase(java.util.Locale.ROOT);
             return message.contains("ETIMEDOUT") || message.contains("TIMED OUT") || message.contains("TIMEOUT");
+        }
+
+        // ---- 0.9.5: RTSP 일시적 끊김 자동 재연결 ----
+
+        /** 어느 RTSP 플레이어(처음 연결·재연결 모두)든 같은 콜백을 쓴다. */
+        private GlassesRtspPlayer.Callback playerCallback() {
+            return new GlassesRtspPlayer.Callback() {
+                @Override
+                public void onVideoSize(int width, int height) {
+                    videoWidth = width;
+                    videoHeight = height;
+                    listener.onVideoSize(width, height);
+                }
+
+                @Override
+                public void onFirstFrame() {
+                    playing = true;
+                    listener.onPlaying(playingUrl, videoWidth, videoHeight);
+                }
+
+                @Override
+                public void onStreamEnded(String reason) {
+                    streamError = reason;
+                }
+            };
+        }
+
+        /** 0.9.5 — 안경 데이터 경로(AP 핫스팟 / Wi-Fi Direct)가 아직 살아 있는지. */
+        private boolean isDataPathUp() {
+            if (cancelled || cleaned || apLost) {
+                return false;
+            }
+            if (apNetwork != null) {
+                return true;
+            }
+            if (p2pLiveStarted) {
+                return p2pConnected && dataNetwork != null;
+            }
+            return dataNetwork != null;
+        }
+
+        /**
+         * 0.9.5 — RTSP 가 일시적 소켓 오류(Software caused connection abort·ECONNRESET 등)로 끊겼고
+         * 안경 데이터 경로가 살아 있으면, 같은 주소로 최대 3회(500ms 간격) 자동 재연결한다.
+         *
+         * @return 다시 재생을 시작했으면 true. false 면 streamError 에 마지막 이유가 들어 있다.
+         */
+        private boolean recoverRtspStream(String firstReason) throws Cancelled {
+            if (!rtspReconnect.onDrop(firstReason, isDataPathUp())) {
+                return false;
+            }
+            while (rtspReconnect.shouldRetry(isDataPathUp())) {
+                checkCancelled();
+                if (!rtspReconnect.beginAttempt()) {
+                    break;
+                }
+                int attempt = rtspReconnect.attempts();
+                diag("안경 영상이 끊어졌습니다 (" + firstReason + ") — 같은 주소로 RTSP 자동 재연결 시도 "
+                        + attempt + "/" + LivePreviewProtocol.ReconnectPolicy.MAX_ATTEMPTS
+                        + " (" + LivePreviewProtocol.ReconnectPolicy.BACKOFF_MS + "ms 뒤)");
+                sleepFor(LivePreviewProtocol.ReconnectPolicy.BACKOFF_MS);
+                if (!isDataPathUp()) {
+                    break;
+                }
+                streamError = null;
+                if (reconnectRtsp()) {
+                    rtspReconnect.onConnected();
+                    diag("RTSP 자동 재연결 성공 (" + attempt + "/"
+                            + LivePreviewProtocol.ReconnectPolicy.MAX_ATTEMPTS + "): " + playingUrl);
+                    return true;
+                }
+                if (streamError == null) {
+                    streamError = firstReason;
+                }
+            }
+            diag("RTSP 자동 재연결을 중단합니다 (" + rtspReconnect.attempts() + "회 시도)");
+            return false;
+        }
+
+        /** 0.9.5 — 끊긴 RTSP 스트림을 같은 주소(rtsp://192.168.31.1:8554/ch0 등)로 다시 연다. */
+        private boolean reconnectRtsp() throws Cancelled {
+            String url = playingUrl;
+            GlassesRtspPlayer old = player;
+            player = null;
+            if (old != null) {
+                try {
+                    old.stop();
+                } catch (Exception ignored) {
+                }
+            }
+            Socket oldSocket = rtspSocket;
+            rtspSocket = null;
+            if (oldSocket != null) {
+                try {
+                    oldSocket.close();
+                } catch (IOException ignored) {
+                }
+            }
+            if (url == null || url.isEmpty()) {
+                streamError = "RTSP 주소를 알 수 없습니다";
+                diag("RTSP 재연결 실패: " + streamError);
+                return false;
+            }
+            String ip = LivePreviewProtocol.hostOf(url);
+            int port = LivePreviewProtocol.portOf(url);
+            if (ip == null || port <= 0) {
+                streamError = "RTSP 주소를 해석할 수 없습니다: " + url;
+                diag("RTSP 재연결 실패: " + streamError);
+                return false;
+            }
+            Surface target = surface;
+            if (target == null || !target.isValid()) {
+                target = awaitSurface();
+                if (target == null) {
+                    streamError = app.getString(R.string.live_surface_timeout);
+                    diag("RTSP 재연결 실패: " + streamError);
+                    return false;
+                }
+            }
+            stage(4, app.getString(R.string.live_stage_connect), "RTSP 재연결: " + url);
+            Socket socket;
+            try {
+                socket = openSocket(ip, port, SOCKET_CONNECT_TIMEOUT_MS);
+            } catch (IOException e) {
+                String reason = LivePreviewProtocol.describeError(e);
+                streamError = "RTSP 재연결 실패: " + reason;
+                diag("RTSP 재연결 실패: " + url + " — TCP 연결 실패: " + reason);
+                return false;
+            }
+            rtspSocket = socket;
+            diag("TCP 연결됨(재연결): " + ip + ":" + port
+                    + (lastSocketVia == null || lastSocketVia.isEmpty() ? "" : " (" + lastSocketVia + ")"));
+            GlassesRtspPlayer p = null;
+            try {
+                p = new GlassesRtspPlayer(target, playerCallback());
+                player = p;
+                Surface latest = surface;
+                if (latest != null) {
+                    p.updateSurface(latest);
+                }
+                if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
+                    playing = true;
+                    stage(4, app.getString(R.string.live_stage_playing), url);
+                    listener.onPlaying(url, videoWidth, videoHeight);
+                    return true;
+                }
+                streamError = "RTSP 재연결 실패: " + url;
+            } catch (Exception e) {
+                String reason = LivePreviewProtocol.describeError(e);
+                Log.w(TAG, "RTSP reconnect failed " + url + ": " + e.getMessage());
+                diag("RTSP 재연결 실패: " + url + " — " + reason);
+                streamError = "RTSP 재연결 실패: " + reason;
+            }
+            player = null;
+            rtspSocket = null;
+            if (p != null) {
+                try {
+                    p.stop();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            return false;
         }
 
         /** 0.9.2 — 안경 IP 에서 열린 TCP 포트를 병렬(600ms)로 검사해 진단에 남긴다. */
@@ -1780,6 +1947,8 @@ public final class GlassesLivePreview {
             }
             // 2) 핫스팟 NetworkCallback 해제 (폰을 5G/LTE 기본망으로 되돌린다) + 프로세스 바인딩 원복
             unregisterApCallback();
+            // 0.9.5 — 5G/LTE 우회 네트워크 요청 해제(안경 실시간 화면 종료·실패·화면 닫힘 모두 여기로 모인다)
+            CellularNetworkHelper.release(app);
             apNetwork = null;
             if (plan.restoreNetworkBinding) {
                 restoreProcessBinding();

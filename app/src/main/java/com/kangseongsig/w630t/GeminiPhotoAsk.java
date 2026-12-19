@@ -83,11 +83,7 @@ public final class GeminiPhotoAsk {
         Thread worker = new Thread(new Runnable() {
             @Override
             public void run() {
-                OkHttpClient http = new OkHttpClient.Builder()
-                        .connectTimeout(15, TimeUnit.SECONDS)
-                        // 0.8.6 — maxOutputTokens 를 4096 으로 늘려 답이 길어질 수 있어 읽기 여유를 둔다.
-                        .readTimeout(90, TimeUnit.SECONDS)
-                        .build();
+                OkHttpClient http = createHttpClient();
                 Outcome outcome = GeminiPhotoAsk.run(new OkHttpTransport(http), apiKey, remembered,
                         jpeg, question);
                 if (outcome.answer != null) {
@@ -99,6 +95,19 @@ public final class GeminiPhotoAsk {
             }
         }, "gemini-photo");
         worker.start();
+    }
+
+    /**
+     * 0.9.5 — Gemini REST 요청용 OkHttp 클라이언트. 안경 실시간 화면 AP 모드가 켜져 있으면
+     * {@link CellularNetworkHelper} 가 캐시한 5G/LTE 네트워크의 소켓·DNS 로 나가고,
+     * 셀룰러가 없으면 예전처럼 기본망으로 동작한다.
+     */
+    static OkHttpClient createHttpClient() {
+        return CellularNetworkHelper.applyTo(new OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                // 0.8.6 — maxOutputTokens 를 4096 으로 늘려 답이 길어질 수 있어 읽기 여유를 둔다.
+                .readTimeout(90, TimeUnit.SECONDS))
+                .build();
     }
 
     // ---- 테스트 가능한 핵심(HTTP 는 Transport 로 주입) ----

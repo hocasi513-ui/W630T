@@ -719,6 +719,8 @@ public class LiveSessionService extends Service {
         resetInterpreterState();
         // 0.7.2 — 진단·오류 상태 초기화
         sessionReady = false;
+        // 0.9.5 — 새 세션에서는 이전 안경 실시간 화면 프레임을 쓰지 않는다.
+        resetLatestGlassesFrame();
         sessionHeardVoice = false;
         sessionStartedAtMs = SystemClock.elapsedRealtime();
         lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
@@ -1063,10 +1065,37 @@ public class LiveSessionService extends Service {
     /** 0.9.3 시험용 갈아 끼우기(실제 실행에서는 null). */
     static GeminiLiveClient testClient;
 
+    // ---- 0.9.5: 안경 실시간 화면 중 look_and_answer(정지 사진 촬영) 막기 ----
+    /** 마지막으로 라이브 세션에 보낸 안경 실시간 화면 프레임(tool call 때 즉시 다시 쓸 수 있게). */
+    private volatile byte[] latestGlassesFrame;
+    /** 마지막 프레임을 보낸 시각(elapsedRealtime, 없으면 -1). */
+    private volatile long latestGlassesFrameAt = -1L;
+    /** 이 나이보다 오래된 프레임은 stale 로 보고 다시 쓰지 않는다. */
+    static final long LIVE_FRAME_FRESH_MS = 5_000L;
+    /** 0.9.5 시험용: 안경 실시간 화면이 켜진 것으로 볼지(null 이면 GlassesLivePreview.isBusy() 를 따른다). */
+    static Boolean testGlassesStreamActive = null;
+    /** 0.9.5 — look_and_answer 가 안경 실시간 화면 중에 불렸을 때 모델에 돌려주는 도구 응답. */
+    static final String LIVE_STREAM_TOOL_RESULT =
+            "live_video_streaming: 지금 안경 실시간 화면이 1.8초마다 계속 들어오고 있습니다. "
+                    + "안경 BLE 사진 촬영은 하지 않았습니다. look_and_answer 를 다시 부르지 말고 "
+                    + "지금 보고 있는 최신 실시간 화면을 근거로 바로 답하세요.";
+
     /** 지금 라이브 세션의 클라이언트(실행 중에는 client, 시험에서는 testClient). */
     private GeminiLiveClient activeClient() {
         GeminiLiveClient injected = testClient;
         return injected != null ? injected : client;
+    }
+
+    /** 0.9.5 — 캐시해 둔 안경 실시간 화면 프레임을 비운다. */
+    private void resetLatestGlassesFrame() {
+        latestGlassesFrame = null;
+        latestGlassesFrameAt = -1L;
+    }
+
+    /** 0.9.5 — 지금 안경 실시간 화면(RTSP)이 켜져 있는지. */
+    static boolean isGlassesStreamActive() {
+        Boolean override = testGlassesStreamActive;
+        return override != null ? override : GlassesLivePreview.isBusy();
     }
 
     /**
@@ -1094,12 +1123,40 @@ public class LiveSessionService extends Service {
         if (active == null || !active.isReady()) {
             return false;
         }
-        return active.sendVideoFrame(jpeg);
+        boolean sent = active.sendVideoFrame(jpeg);
+        if (sent) {
+            // 0.9.5 — tool call(look_and_answer)이 왔을 때 BLE 촬영 대신 이 최신 프레임을 다시 쓸 수 있게 기억한다.
+            latestGlassesFrame = jpeg;
+            latestGlassesFrameAt = SystemClock.elapsedRealtime();
+        }
+        return sent;
+    }
+
+    /**
+     * 0.9.5 — 안경 실시간 화면이 흐르는 동안의 "이거 뭐야": BLE 정지 사진 촬영(GlassesCamera.capture)은
+     * 시도하지 않는다(안경 카메라가 RTSP 영상 중이라 실패해 "안경이 사진을 보내지 않았습니다" 오류가 난다).
+     * 대신 방금 받은 최신 실시간 프레임이 있으면 그 프레임과 질문을 다시 보낸다.
+     */
+    private boolean askFromLiveGlassesStream(String question) {
+        GeminiLiveClient active = activeClient();
+        if (active == null || !active.isReady()) {
+            return false;
+        }
+        byte[] frame = latestGlassesFrame;
+        long at = latestGlassesFrameAt;
+        if (frame == null || frame.length == 0 || at < 0
+                || SystemClock.elapsedRealtime() - at > LIVE_FRAME_FRESH_MS) {
+            return false;
+        }
+        String q = (question == null || question.trim().isEmpty())
+                ? "지금 안경 실시간 화면에 보이는 것을 알려 줘." : question.trim();
+        return active.sendImage(frame, q);
     }
 
     /**
      * 0.9.3 — 안경 실시간 화면을 보며 대화한다는 것을 모델에 알린다(준비된 뒤 한 번).
      * 통역 모드에서는 말을 더하지 않는다.
+     * 0.9.5 — 실시간 화면이 들어오는 동안에는 look_and_answer(정지 사진 촬영)를 부르지 말라고 함께 알린다.
      */
     public void announceGlassesStream() {
         if (interpreterMode) {
@@ -1108,7 +1165,9 @@ public class LiveSessionService extends Service {
         GeminiLiveClient active = activeClient();
         if (active != null && active.isReady()) {
             active.sendText("시스템 알림: 지금부터 안경 카메라 실시간 화면이 1.8초마다 들어옵니다. "
-                    + "사진에 보이는 것을 근거로 사용자가 말을 걸면 답하세요.");
+                    + "사진에 보이는 것을 근거로 사용자가 말을 걸면 답하세요. "
+                    + "실시간 화면이 들어오는 동안에는 look_and_answer 도구를 부르지 말고, "
+                    + "지금 보고 있는 최신 화면을 근거로 바로 답하세요.");
         }
     }
 
@@ -1559,7 +1618,18 @@ public class LiveSessionService extends Service {
                         }
                     } else if ("look_and_answer".equals(name)) {
                         String question = args.optString("question", "").trim();
-                        result = askPhoto(question) ? "ok" : "busy";
+                        if (isGlassesStreamActive()) {
+                            // 0.9.5 — 안경 실시간 화면(RTSP)이 흐르는 중이다. 안경 카메라는 영상 중이라
+                            // BLE 정지 사진 촬영(GlassesCamera.capture)이 실패한다("안경이 사진을 보내지 않았습니다").
+                            // 촬영을 시도하지 않고, 최신 실시간 프레임이 있으면 다시 보낸 뒤 모델에
+                            // "실시간 화면으로 바로 답하라"는 결과를 돌려준다.
+                            boolean resent = askFromLiveGlassesStream(question);
+                            Log.i(TAG, "look_and_answer while glasses stream active: BLE capture skipped, frame resent="
+                                    + resent);
+                            result = LIVE_STREAM_TOOL_RESULT;
+                        } else {
+                            result = askPhoto(question) ? "ok" : "busy";
+                        }
                     } else if ("switch_mode".equals(name)) {
                         final int preset = presetForMode(args.optString("mode", ""));
                         if (preset < 0) {
@@ -1621,7 +1691,7 @@ public class LiveSessionService extends Service {
                     Log.w(TAG, "tool call failed", e);
                     result = "error";
                 }
-                GeminiLiveClient active = client;
+                GeminiLiveClient active = activeClient();
                 if (active != null) {
                     active.sendToolResponse(id, name, result);
                 }
@@ -1639,6 +1709,11 @@ public class LiveSessionService extends Service {
      * 아니면 REST 로 답을 받아 TTS 로 읽어 준다.
      */
     public boolean askPhoto(String question) {
+        if (isGlassesStreamActive()) {
+            // 0.9.5 — 안경 실시간 화면(RTSP) 중에는 BLE 정지 사진 촬영을 시도하지 않는다.
+            // 최신 실시간 프레임이 준비돼 있으면 그 프레임으로 묻는다.
+            return askFromLiveGlassesStream(question);
+        }
         if (GlassesCamera.isBusy()) {
             status("사진을 찍고 있습니다…", running);
             return false;
@@ -1945,6 +2020,8 @@ public class LiveSessionService extends Service {
         photoLiveNoticePending = false;
         running = false;
         sessionReady = false;
+        // 0.9.5 — 세션이 끝나면 캐시한 안경 실시간 화면 프레임도 버린다.
+        resetLatestGlassesFrame();
         main.removeCallbacks(micDiagTick);
         AudioYieldGuard guard = yieldGuard;
         if (guard != null) {
@@ -2352,6 +2429,7 @@ public class LiveSessionService extends Service {
     public void onDestroy() {
         running = false;
         sessionReady = false;
+        resetLatestGlassesFrame();
         wakeYielded = false;
         main.removeCallbacks(micDiagTick);
         main.removeCallbacks(forceEnd);
