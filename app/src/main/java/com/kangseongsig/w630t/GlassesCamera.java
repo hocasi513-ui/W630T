@@ -261,13 +261,26 @@ public class GlassesCamera {
                         + assembler.receivedCount() + "/" + assembler.count()
                         + "조각). 안경을 폰 가까이 대고 다시 시도해 주세요.");
             }
-            byte[] jpeg = assembler.assemble();
-            if (!HeyCyanProtocol.looksLikeJpeg(jpeg)) {
-                throw new IllegalStateException("받은 사진이 온전하지 않습니다. 다시 시도해 주세요.");
+            byte[] raw = assembler.assemble();
+            byte[] jpeg = HeyCyanProtocol.normalizeJpeg(raw);
+            boolean looksOk = HeyCyanProtocol.looksLikeJpeg(jpeg);
+            if (!looksOk) {
+                // 펌웨어가 예상 밖의 패딩/헤더를 붙였을 수 있다. 버리기 전에 원본 바이트를 남긴다.
+                Log.w(TAG, "jpeg signature unexpected — raw=" + raw.length + "B normalized="
+                        + jpeg.length + "B head=" + hexPrefix(raw, 6)
+                        + " tail=" + hexSuffix(raw, 6));
             }
-            if (BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length) == null) {
-                throw new IllegalStateException("받은 사진을 열 수 없습니다. 다시 시도해 주세요.");
+            // looksLikeJpeg 가 false 여도 Android 가 디코딩할 수 있으면 살린다.
+            android.graphics.Bitmap decoded =
+                    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+            if (decoded == null) {
+                String detail = " (원본 " + raw.length + "B, head " + hexPrefix(raw, 6)
+                        + " / tail " + hexSuffix(raw, 6) + ")";
+                throw new IllegalStateException((looksOk
+                        ? "받은 사진을 열 수 없습니다. 다시 시도해 주세요."
+                        : "받은 사진이 온전하지 않습니다. 다시 시도해 주세요.") + detail);
             }
+            decoded.recycle();
             stage.onStage(3, "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
             return jpeg;
         }
@@ -301,6 +314,28 @@ public class GlassesCamera {
                 builder.append(String.format("%02X ", b));
             }
             return builder.toString().trim();
+        }
+
+        /** 진단용으로 앞 count 바이트를 대문자 16진수로 짧게 보여 준다. */
+        private static String hexPrefix(byte[] data, int count) {
+            if (data == null || data.length == 0) {
+                return "(없음)";
+            }
+            int n = Math.min(count, data.length);
+            byte[] head = new byte[n];
+            System.arraycopy(data, 0, head, 0, n);
+            return hex(head);
+        }
+
+        /** 진단용으로 뒤 count 바이트를 대문자 16진수로 짧게 보여 준다. */
+        private static String hexSuffix(byte[] data, int count) {
+            if (data == null || data.length == 0) {
+                return "(없음)";
+            }
+            int n = Math.min(count, data.length);
+            byte[] tail = new byte[n];
+            System.arraycopy(data, data.length - n, tail, 0, n);
+            return hex(tail);
         }
     }
 }

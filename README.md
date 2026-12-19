@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.3)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.4)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **📸 사진 JPEG 패딩 보정 (0.8.4)** | [📸 찍어서 물어보기]로 안경 사진 33/33조각을 모두 받은 뒤 "받은 사진이 온전하지 않습니다"로 멈추던 문제를 고쳤습니다. 안경 펌웨어가 마지막 BLE 조각에 `0x00` 등 패딩을 붙여 보내도 첫 `FF D8`(SOI)부터 마지막 `FF D9`(EOI)까지 JPEG 본체만 잘라내(`HeyCyanProtocol.normalizeJpeg`) 정상 사진으로 처리합니다. 표식이 조금 어긋나도 Android가 디코딩할 수 있으면 살리고, 그래도 실패하면 오류 문구에 앞뒤 6바이트 hex를 남겨 실기기 진단을 돕습니다 |
 | **📜 메인 화면 스크롤 (0.8.3)** | 갤럭시 Z 폴드 펼친 화면처럼 세로가 짧은 화면에서 메인 화면이 스크롤되지 않아 아래쪽 **[헤이 제니 호출 대기]** · **[실시간 대화]** · **[🛑 앱 완전 종료]** 가 잘려 보이던 문제를 고쳤습니다. 메인 화면 전체를 `NestedScrollView` 로 감싸 어떤 화면 크기에서도 맨 아래까지 스크롤됩니다. **[📶 안경 사진 가져오기]** 와 **[🗑️ 안경 비우기]** 는 가로 2열로 나란히 배치해 세로 높이를 줄였고, 안쪽 대화 로그는 자체 높이(`220dp`, 최소 `180dp`) 안에서 따로 스크롤되며 끝에 닿으면 바깥 화면 스크롤로 넘어갑니다 |
 | **🧹 안경 메모리 비우기 (0.8.2)** | 메인 화면 **[🗑️ 안경 비우기]** 를 누르면 확인 창을 거쳐 안경 내부 메모리의 사진·영상을 모두 삭제합니다. 설정 → 편의 기능 → **[가져온 뒤 안경 메모리 비우기]**(기본 OFF)를 켜면 **[📶 안경 사진 가져오기]** 로 새 사진·영상을 모두 받아 갤러리에 저장하는 데 성공했을 때만 자동으로 안경을 비웁니다. 하나라도 실패하거나 취소하면 지우지 않습니다 |
 | **🔧 안경 로컬 HTTP 허용 수정 (0.8.1)** | 0.8.0 에서 **[📶 안경 사진 가져오기]** 가 안경 Wi-Fi 연결 뒤 `Cleartext HTTP traffic to 192.168.4.1 not permitted` 로 멈추던 문제를 고쳤습니다. `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 를 넣어 안경 로컬 HTTP 서버(`192.168.4.1`·`192.168.31.1`·`192.168.43.1` 등)와 평문 HTTP로 통신합니다 |
@@ -206,6 +207,27 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 📸 사진 JPEG 패딩 보정 (0.8.4)
+
+성식 님이 0.8.3 실기기(W630T)에서 [📸 찍어서 물어보기]로 `3/4 사진 받는 중... (33/33)`까지 모든 조각을 받은 뒤 `받은 사진이 온전하지 않습니다. 다시 시도해 주세요.` 오류를 봤습니다. 마지막 BLE 조각 뒤에 붙은 패딩 때문에 기존 `looksLikeJpeg`(배열 끝 두 바이트가 정확히 `FF D9`일 때만 통과) 검사가 정상 JPEG도 거부한 것입니다.
+
+### 수정 내용
+
+- **`app/src/main/java/com/kangseongsig/w630t/HeyCyanProtocol.java`**
+  - `normalizeJpeg(byte[] data)` 추가: 첫 `FF D8`(SOI)부터 마지막 `FF D9`(EOI)까지(`[soi .. eoi + 2]`)를 찾아 잘라낸 배열을 돌려줍니다. SOI나 EOI를 찾지 못하면 원본을 그대로 돌려줍니다.
+  - `looksLikeJpeg(byte[] data)`는 `normalizeJpeg(data)` 결과가 `FF D8`로 시작해 `FF D9`로 끝나는지 검사하도록 수정해 앞뒤 패딩을 무시합니다.
+- **`app/src/main/java/com/kangseongsig/w630t/GlassesCamera.java`**
+  - `assembler.assemble()` 결과를 `normalizeJpeg`로 정리한 뒤 `BitmapFactory.decodeByteArray`로 디코딩합니다.
+  - `looksLikeJpeg(jpeg)`가 false여도 바로 포기하지 않고 Android가 디코딩할 수 있으면 살립니다.
+  - 그래도 실패하면 오류 문구에 원본 크기와 앞 6바이트·뒤 6바이트 `head/tail` hex를 함께 보여 줘 실기기에서 추가 진단이 가능합니다.
+- **`app/build.gradle`**: `versionName "0.8.4"`, `versionCode 22`. 패키지 `com.kangseongsig.w630t`·디버그 서명키 유지.
+
+### 검증 (0.8.4)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **171개 전부 통과** (0.8.3의 161개 + `JpegPaddingTest` 10개: `FF D8 ... FF D9 00 00` 후행 패딩 정규화·통과, 1~16바이트 후행 패딩, 앞 패딩, 앞뒤 패딩, EOI 뒤 비영(非零) 바이트, 이미 정상인 JPEG, SOI/EOI 누락·역순 시 원본 반환, 빈 데이터·깨진 데이터 거부, 패딩이 붙은 조각 합치기+정규화)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건), `:app:assembleDebug` 성공(`versionName 0.8.4`, `versionCode 22`), `apksigner verify`로 이전 버전(0.8.3)과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- **실기기 미검증**: W630T에서 [📸 찍어서 물어보기] 사진이 오류 없이 Gemini까지 전달되는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 📜 메인 화면 스크롤 적용 (0.8.3)
 

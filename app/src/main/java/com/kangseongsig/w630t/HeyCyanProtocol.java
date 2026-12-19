@@ -345,10 +345,53 @@ public final class HeyCyanProtocol {
         }
     }
 
-    /** 사진 한 장으로 볼 수 있는지(SOI/EOI). */
+    /**
+     * 받은 사진 바이트 앞뒤에 붙은 패딩(0x00 등)을 걷어내고, 첫 FF D8(SOI)부터
+     * 마지막 FF D9(EOI)까지의 JPEG 본체만 잘라 돌려준다.
+     *
+     * 안경 펌웨어가 마지막 BLE 조각에 0x00 등 후행 패딩을 붙여 보내도 정상 JPEG 를
+     * 살릴 수 있게 한다. SOI 나 EOI 를 찾지 못하면 들어온 배열을 그대로 돌려준다.
+     */
+    public static byte[] normalizeJpeg(byte[] data) {
+        if (data == null) {
+            return null;
+        }
+        int soi = -1;
+        for (int i = 0; i + 1 < data.length; i++) {
+            if ((data[i] & 0xFF) == 0xFF && (data[i + 1] & 0xFF) == 0xD8) {
+                soi = i;
+                break;
+            }
+        }
+        if (soi < 0) {
+            return data;
+        }
+        int eoi = -1;
+        for (int i = data.length - 2; i > soi; i--) {
+            if ((data[i] & 0xFF) == 0xFF && (data[i + 1] & 0xFF) == 0xD9) {
+                eoi = i;
+                break;
+            }
+        }
+        if (eoi < 0) {
+            return data;
+        }
+        if (soi == 0 && eoi + 2 == data.length) {
+            return data;
+        }
+        byte[] out = new byte[eoi + 2 - soi];
+        System.arraycopy(data, soi, out, 0, out.length);
+        return out;
+    }
+
+    /** 사진 한 장으로 볼 수 있는지(SOI/EOI). 앞뒤 패딩은 무시한다. */
     public static boolean looksLikeJpeg(byte[] data) {
-        return data != null && data.length > 4
-                && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xD8
-                && (data[data.length - 2] & 0xFF) == 0xFF && (data[data.length - 1] & 0xFF) == 0xD9;
+        byte[] normalized = normalizeJpeg(data);
+        if (normalized == null || normalized.length < 4) {
+            return false;
+        }
+        return (normalized[0] & 0xFF) == 0xFF && (normalized[1] & 0xFF) == 0xD8
+                && (normalized[normalized.length - 2] & 0xFF) == 0xFF
+                && (normalized[normalized.length - 1] & 0xFF) == 0xD9;
     }
 }
