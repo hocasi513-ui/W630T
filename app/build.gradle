@@ -10,8 +10,8 @@ android {
         applicationId "com.kangseongsig.w630t"
         minSdk 26
         targetSdk 34
-        versionCode 22
-        versionName "0.8.4"
+        versionCode 23
+        versionName "0.8.5"
 
         // 호출어 인식기(Vosk) 네이티브 라이브러리는 휴대폰용 두 아키텍처만 넣는다.
         // (에뮬레이터용 x86 라이브러리까지 넣으면 APK가 20MB 더 커진다)
@@ -45,6 +45,11 @@ android {
             includeAndroidResources = true
             returnDefaultValues = true
             all {
+                // 0.8.5 — Robolectric 은 테스트마다 샌드박스 스레드풀(스레드 1개)을 남겨 두어,
+                // 테스트가 180개를 넘으면 이 환경의 프로세스/스레드 한도(256)에 걸려
+                // "unable to create native thread" 가 간헐적으로 난다. 클래스 몇 개마다
+                // 테스트 JVM 을 새로 띄워 스레드를 정리한다.
+                forkEvery = 5
                 // 오프라인 빌드 환경: 미리 받아 둔 android-all jar 를 쓰게 한다
                 // (ROBOLECTRIC_DEPS 환경변수 또는 ci/robolectric-deps 폴더가 있을 때만).
                 def depsDir = System.getenv('ROBOLECTRIC_DEPS')

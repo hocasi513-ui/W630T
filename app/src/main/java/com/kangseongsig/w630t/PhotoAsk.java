@@ -11,6 +11,8 @@ import android.util.Log;
  * 4단계는 두 갈래다.
  *   - Live 대화가 켜져 있으면: 사진을 그 세션에 그대로 넣고 음성 답변을 받는다(안경 스피커로 들린다).
  *   - 아니면: Gemini REST 로 답을 받아 화면에 보여 주고 TTS 로 읽어 준다.
+ *     0.8.5 — 이때 Live 대화가 꺼져(대기 중) 있어도 TtsReader 가 발화하는 동안만 임시로 안경
+ *     통화(HFP/SCO) 경로를 잡아 안경 스피커로 읽어 주고, 끝나면 바로 원복한다.
  */
 public final class PhotoAsk {
 

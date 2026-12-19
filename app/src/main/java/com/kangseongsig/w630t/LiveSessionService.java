@@ -231,6 +231,16 @@ public class LiveSessionService extends Service {
         return running;
     }
 
+    /**
+     * 0.8.5 — 지금 Live 대화의 AudioRouter 가 오디오 경로를 잡고 있는지.
+     * 호출어 대기 중(대화가 끝나 "대기 중"인 상태)에는 false 다.
+     * TtsReader 가 임시 안경 라우팅을 잡아도 되는지 판단할 때 쓴다(대화 중이면 그 경로를 건드리지 않는다).
+     */
+    public static boolean isRouteActive() {
+        LiveSessionService service = instance;
+        return service != null && service.router != null;
+    }
+
     public static String lastStatus() {
         return lastStatus;
     }

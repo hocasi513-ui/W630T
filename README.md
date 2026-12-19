@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.4)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.5)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🔊 찍어서 물어보기 답장 안경 출력 (0.8.5)** | Live 대화가 꺼진(**대기 중**) 상태에서 **[📸 찍어서 물어보기]** 답장을 읽어 줄 때 답장이 폰 스피커로 나오던 문제를 고쳤습니다. 대기 중에는 Live 대화용 `AudioRouter` 가 안경 통화(HFP/SCO) 경로를 잡고 있지 않기 때문입니다. 이제 `TtsReader` 가 발화 직전에 **임시 `AudioRouter`** 로 안경 통화 경로(`setCommunicationDevice`/SCO)를 열고, SCO 가 열릴 때까지 약 450ms 기다렸다가 안경으로 읽은 뒤 발화가 끝나면(`onDone`/`onError`/`onStop`/안전 타임아웃/`stop()`/`shutdown()`) **즉시 원복**합니다. 안경이 없으면 `USAGE_MEDIA` 로 읽어 블루투스 이어폰 또는 폰 아래쪽 스피커로 깔끔하게 나가고, Live 대화 중에는 기존 `LiveSessionService` 오디오 경로를 건드리지 않습니다 |
 | **📸 사진 JPEG 패딩 보정 (0.8.4)** | [📸 찍어서 물어보기]로 안경 사진 33/33조각을 모두 받은 뒤 "받은 사진이 온전하지 않습니다"로 멈추던 문제를 고쳤습니다. 안경 펌웨어가 마지막 BLE 조각에 `0x00` 등 패딩을 붙여 보내도 첫 `FF D8`(SOI)부터 마지막 `FF D9`(EOI)까지 JPEG 본체만 잘라내(`HeyCyanProtocol.normalizeJpeg`) 정상 사진으로 처리합니다. 표식이 조금 어긋나도 Android가 디코딩할 수 있으면 살리고, 그래도 실패하면 오류 문구에 앞뒤 6바이트 hex를 남겨 실기기 진단을 돕습니다 |
 | **📜 메인 화면 스크롤 (0.8.3)** | 갤럭시 Z 폴드 펼친 화면처럼 세로가 짧은 화면에서 메인 화면이 스크롤되지 않아 아래쪽 **[헤이 제니 호출 대기]** · **[실시간 대화]** · **[🛑 앱 완전 종료]** 가 잘려 보이던 문제를 고쳤습니다. 메인 화면 전체를 `NestedScrollView` 로 감싸 어떤 화면 크기에서도 맨 아래까지 스크롤됩니다. **[📶 안경 사진 가져오기]** 와 **[🗑️ 안경 비우기]** 는 가로 2열로 나란히 배치해 세로 높이를 줄였고, 안쪽 대화 로그는 자체 높이(`220dp`, 최소 `180dp`) 안에서 따로 스크롤되며 끝에 닿으면 바깥 화면 스크롤로 넘어갑니다 |
 | **🧹 안경 메모리 비우기 (0.8.2)** | 메인 화면 **[🗑️ 안경 비우기]** 를 누르면 확인 창을 거쳐 안경 내부 메모리의 사진·영상을 모두 삭제합니다. 설정 → 편의 기능 → **[가져온 뒤 안경 메모리 비우기]**(기본 OFF)를 켜면 **[📶 안경 사진 가져오기]** 로 새 사진·영상을 모두 받아 갤러리에 저장하는 데 성공했을 때만 자동으로 안경을 비웁니다. 하나라도 실패하거나 취소하면 지우지 않습니다 |
@@ -207,6 +208,31 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🔊 대기 중 찍어서 물어보기 답장 안경 출력 (0.8.5)
+
+성식 님이 v0.8.4 실기기(W630T)에서 `[📸 찍어서 물어보기]`로 사진 인식과 답변까지 성공했으나, 대기 중 상태에서 답장을 읽어 줄 때 **블루투스 안경이 아니라 폰 스피커로** 나오는 것을 확인했습니다. Live 대화가 꺼져 있으면 `AudioRouter`(블루투스 SCO/`setCommunicationDevice`)가 시작되지 않아, `USAGE_VOICE_COMMUNICATION` 인 TTS 가 안경으로 가지 못한 것입니다.
+
+### 수정 내용
+
+- **`app/src/main/java/com/kangseongsig/w630t/TtsReader.java`**
+  - 발화할 때 `LiveSessionService.isRouteActive()`(Live 대화의 `AudioRouter` 가 경로를 잡고 있는지)를 확인합니다. 대화 중이면 기존처럼 `USAGE_VOICE_COMMUNICATION` 으로만 읽고 Live 경로를 건드리지 않습니다.
+  - 대기 중이고 “안경으로 대화하기”(`Prefs.routeGlasses`)가 켜져 있으며 `AudioRouter.hasConnectedGlasses(...)` 가 참이면, **임시 `AudioRouter`** 를 만들어 `start(true, Prefs.glassesAddress, null)` 로 안경 통화 경로를 잡습니다.
+  - SCO 워밍업으로 앞부분이 잘리지 않게 `GLASSES_WARMUP_MS`(450ms) 뒤에 `USAGE_VOICE_COMMUNICATION` 으로 `tts.speak()` 합니다.
+  - `UtteranceProgressListener` 의 `onDone`/`onError`/`onStop`, 안전 타임아웃(`20초 + 글자당 180ms`, 최대 180초), `stop()`, `shutdown()` 에서 임시 라우터를 즉시 `stop()` 해 `MODE_NORMAL`·통화 기기·`audioModeOwned` 를 원복합니다. 옛 발화의 늦은 콜백은 utteranceId 가 달라 무시합니다.
+  - 안경이 없거나 설정이 꺼져 있거나 경로를 못 잡으면 `USAGE_MEDIA` 로 읽습니다 → 블루투스 이어폰이 있으면 이어폰으로, 없으면 폰 아래쪽 스피커로.
+- **`app/src/main/java/com/kangseongsig/w630t/AudioRouter.java`**
+  - `hasConnectedGlasses(Context, preferredAddress)` 추가: 저장된 안경 주소 또는 HeyCyan 계열 이름의 HFP 기기가 연결돼 있고(안드로이드 12+ 는 SCO 통화 출력 기기까지 있어야 참) 있을 때 true. 기존 `pickGlassesDevice`·`isGlassesDevice`·`findScoDevice` 로직을 재사용합니다.
+  - `pickGlassesDevice(...)`/`findScoDevice(AudioManager)` 정적 버전과 테스트용 `headsetDevicesForTest` 추가(Robolectric 은 HFP 연결 기기를 흉내 내지 못함).
+- **`app/src/main/java/com/kangseongsig/w630t/LiveSessionService.java`**: `isRouteActive()` 추가(대화 중 `router != null`, 호출어 대기 중이면 false).
+- **`app/src/main/java/com/kangseongsig/w630t/PhotoAsk.java`**: 답장 TTS 경로 주석 갱신.
+- **`app/build.gradle`**: `versionName "0.8.5"`, `versionCode 23`. `unitTests.all { forkEvery = 5 }` 추가 — Robolectric 이 테스트마다 남기는 샌드박스 스레드가 누적돼 테스트가 180개를 넘으면 이 환경의 스레드 한도(256)에 걸리는 문제를 막습니다.
+
+### 검증 (0.8.5)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **185개 전부 통과** (0.8.4의 171개 + `TtsReaderRouteTest` 14개: 정책 함수, 안전 타임아웃 계산, `hasConnectedGlasses`(안경 HFP+SCO 필요·이어폰은 제외), 안경 연결 시 임시 라우팅→워밍업→`USAGE_VOICE_COMMUNICATION` 발화→`onDone` 원복, `onError`/`stop()`/`shutdown()`/안전 타임아웃 원복, 옛 발화 늦은 콜백 무시, 미연결·설정 꺼짐·SCO 없음·통신 기기 거부 시 `USAGE_MEDIA` 폴백과 `MODE_NORMAL` 유지)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 새 코드 경고 없음), `:app:assembleDebug` 성공(`versionName 0.8.5`, `versionCode 23`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- **실기기 미검증**: W630T 에서 대기 중 `[📸 찍어서 물어보기]` 답장이 안경 스피커로 나오고, 끝난 뒤 폰 마이크·오디오 모드가 정상으로 돌아오는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 📸 사진 JPEG 패딩 보정 (0.8.4)
 

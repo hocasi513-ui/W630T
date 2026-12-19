@@ -80,6 +80,12 @@ public class AudioRouter {
      */
     private static volatile boolean audioModeOwned = false;
 
+    /**
+     * 0.8.5 — 단위 테스트용: 연결된 통화(HFP) 기기 목록. null 이면 실제 BluetoothManager 에서 읽는다.
+     * (Robolectric 은 HFP 연결 기기를 흉내 내지 못해 테스트에서만 바꿔 끼운다.)
+     */
+    static volatile List<BluetoothDevice> headsetDevicesForTest = null;
+
     /** 우리 앱이 지금 오디오 상태를 잡고 있는지(테스트·로그용). */
     public static boolean ownsAudioMode() {
         return audioModeOwned;
@@ -334,18 +340,32 @@ public class AudioRouter {
      */
     @SuppressLint("MissingPermission")
     private BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress) {
-        if (manager == null) {
+        return pickGlassesDevice(manager, preferredAddress, headsetDevicesForTest);
+    }
+
+    /**
+     * 0.8.5 — [provided] 가 있으면 그 목록에서, 없으면 BluetoothManager 의 연결된 HFP(통화)
+     * 기기에서 안경을 고른다. 테스트에서 [provided] 로 연결 상태를 흉내 낼 수 있다.
+     */
+    @SuppressLint("MissingPermission")
+    static BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress,
+                                             List<BluetoothDevice> provided) {
+        if (provided == null && manager == null) {
             return null;
         }
         List<BluetoothDevice> devices;
-        try {
-            devices = manager.getConnectedDevices(BluetoothProfile.HEADSET);
-        } catch (SecurityException e) {
-            Log.w(TAG, "getConnectedDevices denied", e);
-            return null;
-        } catch (Exception e) {
-            Log.w(TAG, "getConnectedDevices failed", e);
-            return null;
+        if (provided != null) {
+            devices = provided;
+        } else {
+            try {
+                devices = manager.getConnectedDevices(BluetoothProfile.HEADSET);
+            } catch (SecurityException e) {
+                Log.w(TAG, "getConnectedDevices denied", e);
+                return null;
+            } catch (Exception e) {
+                Log.w(TAG, "getConnectedDevices failed", e);
+                return null;
+            }
         }
         if (devices == null || devices.isEmpty()) {
             return null;
@@ -427,11 +447,16 @@ public class AudioRouter {
 
     /** 안드로이드 12+ 에서 통화용으로 쓸 수 있는 블루투스 SCO 출력 기기를 찾는다. */
     private AudioDeviceInfo findScoDevice() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        return findScoDevice(audioManager);
+    }
+
+    /** 0.8.5 — 정적 버전. TtsReader 가 임시 라우팅 전에 안경 연결을 확인할 때도 쓴다. */
+    static AudioDeviceInfo findScoDevice(AudioManager manager) {
+        if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return null;
         }
         try {
-            for (AudioDeviceInfo info : audioManager.getAvailableCommunicationDevices()) {
+            for (AudioDeviceInfo info : manager.getAvailableCommunicationDevices()) {
                 if (info.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                     return info;
                 }
@@ -440,6 +465,38 @@ public class AudioRouter {
             Log.w(TAG, "getAvailableCommunicationDevices failed", e);
         }
         return null;
+    }
+
+    /**
+     * 0.8.5 — 지금 AI 안경(저장된 주소 또는 HeyCyan 계열 이름의 HFP 기기)이 연결돼 있는지.
+     * 안드로이드 12+ 에서는 통화(SCO) 출력 기기까지 있어야 실제로 소리가 안경으로 가므로 그것도 본다.
+     * Live 대화가 꺼진(대기 중) 상태에서 TTS 답장을 안경으로 보낼지 결정할 때 쓴다.
+     */
+    @SuppressLint("MissingPermission")
+    public static boolean hasConnectedGlasses(Context context, String preferredAddress) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            Context app = context.getApplicationContext();
+            BluetoothManager manager =
+                    (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = manager != null ? manager.getAdapter() : null;
+            if (adapter == null || !adapter.isEnabled()) {
+                return false;
+            }
+            if (pickGlassesDevice(manager, preferredAddress, headsetDevicesForTest) == null) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+                return findScoDevice(am) != null;
+            }
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "hasConnectedGlasses failed", e);
+            return false;
+        }
     }
 
     /**
@@ -692,7 +749,7 @@ public class AudioRouter {
     }
 
     @SuppressLint("MissingPermission")
-    private String safeName(BluetoothDevice device) {
+    private static String safeName(BluetoothDevice device) {
         try {
             return device.getName();
         } catch (SecurityException e) {
@@ -700,7 +757,7 @@ public class AudioRouter {
         }
     }
 
-    private String safeAddress(BluetoothDevice device) {
+    private static String safeAddress(BluetoothDevice device) {
         try {
             return device.getAddress();
         } catch (SecurityException e) {
