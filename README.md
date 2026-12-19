@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.5)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.6)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🧮 수학 문제 사진 오류 수정 (0.8.6)** | W630T로 수학 문제 사진을 찍어 물으면 Gemini가 자주 에러를 내던 문제를 고쳤습니다. ① `maxOutputTokens`를 800 → **4096**으로 늘려 `gemini-2.5-flash`의 thinking 토큰이 한도를 다 써 본문이 비던 문제(빈 답변·MAX_TOKENS) 해결 ② `listModels()` 결과가 기본 모델 앞에 끼어들던 순서 역전 수정 — 검증된 기본 목록(`gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest`)을 항상 앞에 두고 image·preview·exp·robotics·computer-use·tts·live·embedding·imagen·veo·aqa 모델은 제외 ③ 429/500/503이나 빈 응답이면 다음 모델로 넘어가 재시도하고, 최종 실패 메시지에 Gemini 오류 `error.message`를 함께 표시 |
 | **🔊 찍어서 물어보기 답장 안경 출력 (0.8.5)** | Live 대화가 꺼진(**대기 중**) 상태에서 **[📸 찍어서 물어보기]** 답장을 읽어 줄 때 답장이 폰 스피커로 나오던 문제를 고쳤습니다. 대기 중에는 Live 대화용 `AudioRouter` 가 안경 통화(HFP/SCO) 경로를 잡고 있지 않기 때문입니다. 이제 `TtsReader` 가 발화 직전에 **임시 `AudioRouter`** 로 안경 통화 경로(`setCommunicationDevice`/SCO)를 열고, SCO 가 열릴 때까지 약 450ms 기다렸다가 안경으로 읽은 뒤 발화가 끝나면(`onDone`/`onError`/`onStop`/안전 타임아웃/`stop()`/`shutdown()`) **즉시 원복**합니다. 안경이 없으면 `USAGE_MEDIA` 로 읽어 블루투스 이어폰 또는 폰 아래쪽 스피커로 깔끔하게 나가고, Live 대화 중에는 기존 `LiveSessionService` 오디오 경로를 건드리지 않습니다 |
 | **📸 사진 JPEG 패딩 보정 (0.8.4)** | [📸 찍어서 물어보기]로 안경 사진 33/33조각을 모두 받은 뒤 "받은 사진이 온전하지 않습니다"로 멈추던 문제를 고쳤습니다. 안경 펌웨어가 마지막 BLE 조각에 `0x00` 등 패딩을 붙여 보내도 첫 `FF D8`(SOI)부터 마지막 `FF D9`(EOI)까지 JPEG 본체만 잘라내(`HeyCyanProtocol.normalizeJpeg`) 정상 사진으로 처리합니다. 표식이 조금 어긋나도 Android가 디코딩할 수 있으면 살리고, 그래도 실패하면 오류 문구에 앞뒤 6바이트 hex를 남겨 실기기 진단을 돕습니다 |
 | **📜 메인 화면 스크롤 (0.8.3)** | 갤럭시 Z 폴드 펼친 화면처럼 세로가 짧은 화면에서 메인 화면이 스크롤되지 않아 아래쪽 **[헤이 제니 호출 대기]** · **[실시간 대화]** · **[🛑 앱 완전 종료]** 가 잘려 보이던 문제를 고쳤습니다. 메인 화면 전체를 `NestedScrollView` 로 감싸 어떤 화면 크기에서도 맨 아래까지 스크롤됩니다. **[📶 안경 사진 가져오기]** 와 **[🗑️ 안경 비우기]** 는 가로 2열로 나란히 배치해 세로 높이를 줄였고, 안쪽 대화 로그는 자체 높이(`220dp`, 최소 `180dp`) 안에서 따로 스크롤되며 끝에 닿으면 바깥 화면 스크롤로 넘어갑니다 |
@@ -208,6 +209,26 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🧮 수학 문제 사진 오류 수정 (0.8.6)
+
+성식 님은 W630T로 수학 문제 사진을 찍어 물어볼 때 Gemini가 자주 에러를 낸다고 알려 주셨습니다. `GeminiPhotoAsk.java`를 확인한 결과 원인이 세 가지였습니다.
+
+### 수정 내용
+
+- **`app/src/main/java/com/kangseongsig/w630t/GeminiPhotoAsk.java`**
+  - **원인 1 — thinking 토큰 + `maxOutputTokens=800` 부족**: 수학 문제 풀이처럼 답이 길어지는 질문에서 `gemini-2.5-flash`의 thinking 토큰이 800을 다 써 `parts`가 비고 `빈 답변이 왔습니다.` 에러가 났습니다. `maxOutputTokens`를 **4096**(`MAX_OUTPUT_TOKENS`)으로 늘리고, 읽기 타임아웃도 60초 → 90초로 여유를 두었습니다. `finishReason`이 `MAX_TOKENS`인데 본문 `text`가 비면 다음 모델로 폴백하고, 모두 실패하면 `답변이 길이 한도(MAX_TOKENS)에서 잘려 내용이 비었습니다`라고 명확히 안내합니다. thinking 요약(`part.thought=true`)은 답이 아니므로 건너뜁니다.
+  - **원인 2 — `listModels` 순서 역전**: `models.add(0, model)` 때문에 `listModels()` 끝부분의 실험/미리보기 모델이 `gemini-2.5-flash`보다 앞에 끼어들었습니다. 이제 `orderedModels()`가 **검증된 기본 목록**(`gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest`)을 항상 앞순위에 두고, `listModels()`는 `image`·`preview`·`exp`·`robotics`·`computer-use`·`tts`·`live`·`embedding`·`imagen`·`veo`·`aqa`를 제외한 안정 모델(`generateContent` 지원)만 **뒤쪽에 추가**합니다. 기억된 모델이 실험용이면 기본 목록이 우선이고(안정 모델이면 맨 앞에 시도), 중복은 넣지 않습니다.
+  - **원인 3 — 429/500/503 시 즉시 중단·불명확한 메시지**: 모델 하나가 일시적 `429`/`500`/`503`이나 빈 응답(MAX_TOKENS 포함)을 내면 `break`하지 않고 다음 모델로 넘어가 재시도합니다. 401/403 같은 인증 오류·400 잘못된 요청·안전 차단(`promptFeedback.blockReason`)은 모델을 바꿔도 같으므로 즉시 실패합니다. 최종 실패 시 Gemini JSON의 `error.message`를 함께 보여 줍니다(예: `Gemini 사용량 한도에 걸렸습니다 (HTTP 429). — <error.message>`).
+  - 테스트를 위해 HTTP 두 갈래(GET 모델 목록, POST generateContent)를 `Transport` 인터페이스로 분리했습니다(`OkHttpTransport`가 실제 호출).
+- **`app/build.gradle`**: `versionName "0.8.6"`, `versionCode 24`. 패키지 `com.kangseongsig.w630t`·기존 디버그 서명키 유지.
+- **`app/src/test/java/com/kangseongsig/w630t/GeminiPhotoAskTest.java`** (신규 27개): 기본 모델 순서와 `listModels` 결과보다 앞선 순위, 실험/미리보기·전용 모델 제외, 실험용 기억 모델은 기본 목록 뒤·안정 기억 모델은 맨 앞, `maxOutputTokens >= 4096` 요청 본문, 429·500/503·빈 응답·MAX_TOKENS 빈 응답 시 다음 모델 폴백, 모든 모델 실패 시 `error.message` 노출, 401/403·400 즉시 실패, 안전 차단, thought 파트 건너뜀, API 키 없음 안내.
+
+### 검증 (0.8.6)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **212개 전부 통과** (0.8.5의 185개 + `GeminiPhotoAskTest` 27개)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건, 새 코드 경고 없음), `:app:assembleDebug` 성공(`versionName 0.8.6`, `versionCode 24`), `apksigner verify`로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- **실기기 미검증**: W630T에서 수학 문제 사진 질문이 에러 없이 답을 받는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 🔊 대기 중 찍어서 물어보기 답장 안경 출력 (0.8.5)
 
@@ -646,7 +667,7 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
   - `sessionResumption` 핸들로 끊김·`goAway` 후 자동 재연결, 120초 무입력 타임아웃 방지용 무음 keepalive
   - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`, `launch_app`, `search_in_app`)
   - 폰 카메라 프레임도 같은 경로(`realtimeInput.video`)로 1.8초마다 한 장씩 보냅니다
-- **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg. 모델은 `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.0-flash` 순으로 시도하고 되는 것을 기억합니다.
+- **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg, `maxOutputTokens` 4096. 모델은 `gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest` 순으로 시도(그 뒤 `listModels`의 안정 모델)하고 되는 것을 기억합니다. 429/500/503·빈 응답이면 다음 모델로 폴백합니다.
 - **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
   - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`
   - 촬영: `0x41` + `{02,01,06,q,q}`(화질) → `{02,01,01}`(사진), 사진 조각 요청 `0xFD` + `{01,idxLo,idxHi}`, 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터

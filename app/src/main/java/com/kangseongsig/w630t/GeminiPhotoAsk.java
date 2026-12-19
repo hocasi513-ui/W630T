@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -22,6 +23,16 @@ import okhttp3.Response;
  *
  * Live 대화가 꺼져 있을 때 쓰는 길이다(대화 중이면 사진을 Live 세션에 바로 넣는다).
  * 모델 이름은 기본 목록을 차례로 시도하고, 되는 것을 기억해 둔다.
+ *
+ * 0.8.6 — 수학 문제 사진처럼 답이 길어지는 질문에서 gemini-2.5-flash 가 자주 실패하던 문제 수정:
+ * <ul>
+ *   <li>maxOutputTokens 800 → 4096 (2.5-flash 의 thinking 토큰이 800 을 다 써 본문이 비던 문제)</li>
+ *   <li>검증된 기본 모델 3개(gemini-2.5-flash → gemini-2.0-flash → gemini-flash-latest)를 항상
+ *       listModels() 결과보다 앞에 둔다. listModels() 에서는 image·preview·exp·robotics·computer-use·
+ *       tts·live·embedding·imagen·veo·aqa 모델을 걸러 안정 모델만 뒤에 붙인다.</li>
+ *   <li>429/500/503 또는 빈 응답(MAX_TOKENS 로 잘려 내용이 비었을 때 포함)이면 다음 모델로 넘어가
+ *       재시도하고, 최종 실패 때는 Gemini JSON 의 error.message 를 함께 보여 준다.</li>
+ * </ul>
  */
 public final class GeminiPhotoAsk {
 
@@ -36,8 +47,24 @@ public final class GeminiPhotoAsk {
     private static final String ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/";
 
-    private static final String[] DEFAULT_MODELS = {
-            "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash",
+    /** 0.8.6 — 검증된 기본 모델 순서. listModels() 결과보다 항상 앞선다. */
+    static final String[] DEFAULT_MODELS = {
+            "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest",
+    };
+
+    /**
+     * 0.8.6 — 800 이면 gemini-2.5-flash 의 thinking 토큰이 한도를 다 써 버려 parts 가 비고
+     * "빈 답변이 왔습니다." 가 났다. thinking + 실제 답변이 함께 들어가도록 4096 으로 늘린다.
+     */
+    static final int MAX_OUTPUT_TOKENS = 4096;
+
+    /**
+     * 0.8.6 — listModels() 결과에서 제외할 실험/미리보기·전용 모델 이름 조각.
+     * 사진 질문(generateContent)에 쓸 수 없거나 자주 바뀌어 실패하는 모델이다.
+     */
+    static final String[] UNSTABLE_KEYWORDS = {
+            "image", "preview", "exp", "robotics", "computer-use", "tts", "live",
+            "embedding", "imagen", "veo", "aqa",
     };
 
     private GeminiPhotoAsk() {
@@ -51,128 +78,281 @@ public final class GeminiPhotoAsk {
             callback.onError("Gemini API 키가 없습니다. 설정에서 키를 입력해 주세요.");
             return;
         }
-        final List<String> models = new ArrayList<>();
-        String remembered = Prefs.photoModel(context);
-        if (remembered != null && !remembered.trim().isEmpty()) {
-            models.add(remembered.trim());
-        }
-        for (String model : DEFAULT_MODELS) {
-            if (!models.contains(model)) {
-                models.add(model);
-            }
-        }
+        final String remembered = Prefs.photoModel(context);
 
         Thread worker = new Thread(new Runnable() {
             @Override
             public void run() {
                 OkHttpClient http = new OkHttpClient.Builder()
                         .connectTimeout(15, TimeUnit.SECONDS)
-                        .readTimeout(60, TimeUnit.SECONDS)
+                        // 0.8.6 — maxOutputTokens 를 4096 으로 늘려 답이 길어질 수 있어 읽기 여유를 둔다.
+                        .readTimeout(90, TimeUnit.SECONDS)
                         .build();
-                // API 키로 실제 쓸 수 있는 모델을 먼저 확인한다(모델 이름은 구글이 자주 바꿉다).
-                for (String model : listModels(http, apiKey)) {
-                    if (!models.contains(model)) {
-                        models.add(0, model);
-                    }
+                Outcome outcome = GeminiPhotoAsk.run(new OkHttpTransport(http), apiKey, remembered,
+                        jpeg, question);
+                if (outcome.answer != null) {
+                    Prefs.setPhotoModel(context, outcome.model);
+                    callback.onAnswer(outcome.answer);
+                } else {
+                    callback.onError(outcome.error);
                 }
-                String lastError = null;
-                for (String model : models) {
-                    try {
-                        String answer = request(http, apiKey, model, jpeg, question);
-                        if (answer != null && !answer.trim().isEmpty()) {
-                            Prefs.setPhotoModel(context, model);
-                            callback.onAnswer(answer.trim());
-                            return;
-                        }
-                        lastError = "빈 답변이 왔습니다.";
-                    } catch (ModelUnavailable e) {
-                        Log.i(TAG, "model " + model + " unavailable: " + e.getMessage());
-                        lastError = e.getMessage();
-                    } catch (Exception e) {
-                        Log.w(TAG, "ask failed with " + model, e);
-                        lastError = e.getMessage();
-                        break;
-                    }
-                }
-                callback.onError(lastError == null ? "Gemini에게 묻지 못했습니다." : lastError);
             }
         }, "gemini-photo");
         worker.start();
     }
 
+    // ---- 테스트 가능한 핵심(HTTP 는 Transport 로 주입) ----
+
+    /** HTTP 한 번의 결과. 테스트에서 가짜 Transport 로 갈아 끼운다. */
+    static final class HttpResult {
+        final int code;
+        final String body;
+
+        HttpResult(int code, String body) {
+            this.code = code;
+            this.body = body == null ? "" : body;
+        }
+    }
+
+    /** Gemini REST 호출 두 가지(GET 모델 목록, POST generateContent). */
+    interface Transport {
+        HttpResult get(String url) throws Exception;
+
+        HttpResult post(String url, String body) throws Exception;
+    }
+
+    /** 한 번의 질문 시도 결과. 성공이면 answer·model, 실패면 error 가 채워진다. */
+    static final class Outcome {
+        final String answer;
+        final String model;
+        final String error;
+
+        private Outcome(String answer, String model, String error) {
+            this.answer = answer;
+            this.model = model;
+            this.error = error;
+        }
+
+        static Outcome success(String model, String answer) {
+            return new Outcome(answer, model, null);
+        }
+
+        static Outcome failure(String error) {
+            return new Outcome(null, null, error);
+        }
+    }
+
     /**
-     * 이 API 키로 generateContent 가 되는 모델 이름을 받아 온다(되는 것을 앞에 둔다).
-     * 실패하면 빈 목록 — 그러면 기본 이름들을 그대로 시도한다.
+     * 모델 후보를 정하고 차례로 generateContent 를 시도한다.
+     *
+     * <ul>
+     *   <li>404(모델 없음)·429·500·503·빈 응답(MAX_TOKENS 로 비었을 때 포함)은 다음 모델로 폴백</li>
+     *   <li>401/403·잘못된 API 키·안전 차단·기타 4xx 는 모델을 바꿔도 같으므로 즉시 실패</li>
+     *   <li>최종 실패 메시지에는 마지막 오류와 Gemini JSON 의 error.message 가 들어간다</li>
+     * </ul>
      */
-    private static List<String> listModels(OkHttpClient http, String apiKey) {
-        List<String> usable = new ArrayList<>();
+    static Outcome run(Transport transport, String apiKey, String remembered,
+                       byte[] jpeg, String question) {
+        List<String> listed = listModels(transport, apiKey);
+        List<String> models = orderedModels(remembered, listed);
+        String lastError = null;
+        int tried = 0;
+        for (String model : models) {
+            tried++;
+            HttpResult result;
+            try {
+                result = transport.post(generateUrl(apiKey, model),
+                        buildRequestBody(question, jpeg).toString());
+            } catch (Exception e) {
+                // 연결 자체가 안 되면 다른 모델도 같으므로 바로 알린다.
+                String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                Log.w(TAG, "ask failed with " + model, e);
+                return Outcome.failure("Gemini에 연결하지 못했습니다: " + reason);
+            }
+            if (result == null) {
+                result = new HttpResult(0, "");
+            }
+            String apiMessage = extractApiMessage(result.body);
+            int code = result.code;
+            if (code == 200) {
+                Completion completion = parseCompletion(result.body);
+                if (!completion.blockReason.isEmpty()) {
+                    return Outcome.failure("이 사진은 Gemini가 처리하지 않았습니다 (" + completion.blockReason + ")");
+                }
+                String text = completion.text.trim();
+                if (!text.isEmpty()) {
+                    if ("MAX_TOKENS".equalsIgnoreCase(completion.finishReason)) {
+                        Log.i(TAG, "answer from " + model + " truncated at MAX_TOKENS");
+                    }
+                    return Outcome.success(model, text);
+                }
+                if ("MAX_TOKENS".equalsIgnoreCase(completion.finishReason)) {
+                    // 0.8.6 — thinking 토큰이 한도를 채워 본문이 비었다. 다음 모델로 폴백.
+                    lastError = "모델 " + model + " 답변이 길이 한도(MAX_TOKENS)에서 잘려 내용이 비었습니다. "
+                            + "잠시 뒤 다시 시도해 주세요.";
+                } else {
+                    lastError = "모델 " + model + " 빈 답변이 왔습니다."
+                            + (completion.finishReason.isEmpty()
+                            ? "" : " (" + completion.finishReason + ")");
+                }
+                Log.i(TAG, lastError);
+                continue;
+            }
+            if (code == 404 || (code == 400 && isModelMissing(result.body))) {
+                lastError = "모델 " + model + " 을 쓸 수 없습니다." + withApiMessage(apiMessage);
+                Log.i(TAG, lastError);
+                continue;
+            }
+            if (code == 429) {
+                lastError = "Gemini 사용량 한도에 걸렸습니다 (HTTP 429)." + withApiMessage(apiMessage);
+                Log.i(TAG, "model " + model + " rate limited: " + apiMessage);
+                continue;
+            }
+            if (code == 500 || code == 503) {
+                lastError = "Gemini 서버가 일시적으로 응답하지 못했습니다 (HTTP " + code + ")."
+                        + withApiMessage(apiMessage);
+                Log.i(TAG, "model " + model + " server error " + code + ": " + apiMessage);
+                continue;
+            }
+            if (code == 401 || code == 403 || (code == 400 && looksLikeApiKeyError(apiMessage))) {
+                return Outcome.failure("API 키가 거절되었습니다. 설정의 키를 확인해 주세요 (HTTP " + code + ")."
+                        + withApiMessage(apiMessage));
+            }
+            return Outcome.failure("Gemini 오류 (HTTP " + code + ")." + withApiMessage(apiMessage));
+        }
+        if (lastError == null) {
+            return Outcome.failure("Gemini에게 묻지 못했습니다.");
+        }
+        if (tried > 1) {
+            lastError = "Gemini에게 묻지 못했습니다 (" + tried + "개 모델 모두 실패). " + lastError;
+        }
+        return Outcome.failure(lastError);
+    }
+
+    static String generateUrl(String apiKey, String model) {
+        return ENDPOINT + model + ":generateContent?key=" + apiKey;
+    }
+
+    /**
+     * 시도할 모델 후보 순서.
+     *
+     * <ol>
+     *   <li>마지막으로 성공한 기억 모델이 <b>안정 모델</b>이면 맨 앞에 둔다.</li>
+     *   <li>검증된 기본 목록(gemini-2.5-flash → gemini-2.0-flash → gemini-flash-latest)을 그 뒤에 둔다.</li>
+     *   <li>기억 모델이 실험/미리보기 모델이면 기본 목록을 먼저 두고 그 뒤에 둔다.</li>
+     *   <li>listModels() 로 받은 안정 모델은 중복을 빼고 맨 뒤에 추가한다.</li>
+     * </ol>
+     */
+    static List<String> orderedModels(String remembered, List<String> listed) {
+        String rem = normalizeModelName(remembered);
+        List<String> out = new ArrayList<>();
+        if (!rem.isEmpty() && isStableModel(rem)) {
+            out.add(rem);
+        }
+        for (String model : DEFAULT_MODELS) {
+            if (!out.contains(model)) {
+                out.add(model);
+            }
+        }
+        if (!rem.isEmpty() && !out.contains(rem)) {
+            // 실험용/미리보기 기억 모델은 기본 목록 뒤에 둔다(기본 목록 우선).
+            out.add(rem);
+        }
+        if (listed != null) {
+            for (String model : listed) {
+                String name = normalizeModelName(model);
+                if (name.isEmpty() || !isStableModel(name)) {
+                    continue;
+                }
+                if (!out.contains(name)) {
+                    out.add(name);
+                }
+            }
+        }
+        return out;
+    }
+
+    static String normalizeModelName(String name) {
+        if (name == null) {
+            return "";
+        }
+        String value = name.trim();
+        if (value.startsWith("models/")) {
+            value = value.substring("models/".length()).trim();
+        }
+        return value;
+    }
+
+    /** 0.8.6 — image·preview·exp·robotics·computer-use·tts·live·embedding·imagen·veo·aqa 가 없으면 안정 모델. */
+    static boolean isStableModel(String name) {
+        String lower = normalizeModelName(name).toLowerCase(Locale.ROOT);
+        if (lower.isEmpty()) {
+            return false;
+        }
+        for (String keyword : UNSTABLE_KEYWORDS) {
+            if (lower.contains(keyword)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 이 API 키로 generateContent 가 되는 모델 이름을 받아 온다(flash 를 앞에, 나머지를 뒤에).
+     * 실패하면 빈 목록 — 그러면 기본 이름들을 그대로 시도한다.
+     * 0.8.6 — 안정 모델만 남긴다(실험/미리보기·전용 모델 제외).
+     */
+    static List<String> listModels(Transport transport, String apiKey) {
+        List<String> flash = new ArrayList<>();
         List<String> others = new ArrayList<>();
         try {
-            Request request = new Request.Builder()
-                    .url(ENDPOINT + "?key=" + apiKey + "&pageSize=200")
-                    .get()
-                    .build();
-            try (Response response = http.newCall(request).execute()) {
-                if (!response.isSuccessful() || response.body() == null) {
-                    return usable;
+            HttpResult result = transport.get(ENDPOINT + "?key=" + apiKey + "&pageSize=200");
+            if (result == null || result.code < 200 || result.code >= 300) {
+                return new ArrayList<>();
+            }
+            JSONObject root = new JSONObject(result.body);
+            JSONArray list = root.optJSONArray("models");
+            if (list == null) {
+                return new ArrayList<>();
+            }
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject model = list.optJSONObject(i);
+                if (model == null) {
+                    continue;
                 }
-                JSONObject root = new JSONObject(response.body().string());
-                JSONArray list = root.optJSONArray("models");
-                if (list == null) {
-                    return usable;
+                String name = normalizeModelName(model.optString("name", ""));
+                if (name.isEmpty() || !isStableModel(name)) {
+                    continue;
                 }
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject model = list.optJSONObject(i);
-                    if (model == null) {
-                        continue;
-                    }
-                    String name = model.optString("name", "");
-                    if (name.startsWith("models/")) {
-                        name = name.substring("models/".length());
-                    }
-                    if (name.isEmpty()) {
-                        continue;
-                    }
-                    String lower = name.toLowerCase();
-                    if (lower.contains("embedding") || lower.contains("imagen")
-                            || lower.contains("veo") || lower.contains("tts")
-                            || lower.contains("live") || lower.contains("aqa")) {
-                        continue;
-                    }
-                    JSONArray methods = model.optJSONArray("supportedGenerationMethods");
-                    boolean canGenerate = false;
-                    if (methods != null) {
-                        for (int m = 0; m < methods.length(); m++) {
-                            if ("generateContent".equals(methods.optString(m))) {
-                                canGenerate = true;
-                            }
+                JSONArray methods = model.optJSONArray("supportedGenerationMethods");
+                boolean canGenerate = false;
+                if (methods != null) {
+                    for (int m = 0; m < methods.length(); m++) {
+                        if ("generateContent".equals(methods.optString(m))) {
+                            canGenerate = true;
+                            break;
                         }
                     }
-                    if (!canGenerate) {
-                        continue;
-                    }
-                    if (lower.contains("flash")) {
-                        usable.add(name);
-                    } else {
-                        others.add(name);
-                    }
+                }
+                if (!canGenerate) {
+                    continue;
+                }
+                if (name.toLowerCase(Locale.ROOT).contains("flash")) {
+                    flash.add(name);
+                } else {
+                    others.add(name);
                 }
             }
         } catch (Exception e) {
             Log.i(TAG, "model list unavailable: " + e.getMessage());
+            return new ArrayList<>();
         }
-        usable.addAll(others);
-        return usable;
+        flash.addAll(others);
+        return flash;
     }
 
-    private static final class ModelUnavailable extends Exception {
-        ModelUnavailable(String message) {
-            super(message);
-        }
-    }
-
-    private static String request(OkHttpClient http, String apiKey, String model, byte[] jpeg,
-                                  String question) throws Exception {
+    /** 사진과 질문으로 generateContent 요청 본문(JSON)을 만든다. maxOutputTokens 는 4096. */
+    static JSONObject buildRequestBody(String question, byte[] jpeg) throws Exception {
         JSONObject text = new JSONObject().put("text", question);
         JSONObject inline = new JSONObject()
                 .put("mimeType", "image/jpeg")
@@ -182,71 +362,144 @@ public final class GeminiPhotoAsk {
 
         JSONObject generationConfig = new JSONObject()
                 .put("temperature", 0.4)
-                .put("maxOutputTokens", 800);
+                .put("maxOutputTokens", MAX_OUTPUT_TOKENS);
 
-        JSONObject body = new JSONObject()
+        return new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject()
                         .put("role", "user")
                         .put("parts", parts)))
                 .put("generationConfig", generationConfig);
+    }
 
-        Request request = new Request.Builder()
-                .url(ENDPOINT + model + ":generateContent?key=" + apiKey)
-                .post(RequestBody.create(body.toString(),
-                        MediaType.parse("application/json; charset=utf-8")))
-                .build();
+    /** generateContent 200 응답의 해석 결과. */
+    static final class Completion {
+        final String text;
+        final String finishReason;
+        final String blockReason;
 
-        try (Response response = http.newCall(request).execute()) {
-            String raw = response.body() != null ? response.body().string() : "";
-            if (response.code() == 404) {
-                throw new ModelUnavailable("모델 " + model + " 을 쓸 수 없습니다.");
-            }
-            if (response.code() == 400 && raw.contains("not found")) {
-                throw new ModelUnavailable("모델 " + model + " 을 쓸 수 없습니다.");
-            }
-            if (response.code() == 429) {
-                throw new IllegalStateException("Gemini 사용량 한도에 걸렸습니다. 잠시 뒤 다시 시도해 주세요.");
-            }
-            if (response.code() == 403 || response.code() == 401) {
-                throw new IllegalStateException("API 키가 거절되었습니다. 설정의 키를 확인해 주세요.");
-            }
-            if (!response.isSuccessful()) {
-                throw new IllegalStateException("Gemini 오류 (HTTP " + response.code() + ")");
-            }
-            JSONObject root = new JSONObject(raw);
+        Completion(String text, String finishReason, String blockReason) {
+            this.text = text == null ? "" : text;
+            this.finishReason = finishReason == null ? "" : finishReason;
+            this.blockReason = blockReason == null ? "" : blockReason;
+        }
+    }
+
+    /**
+     * 200 응답 본문에서 답 텍스트·finishReason·차단 사유를 꺼낸다.
+     * thinking 요약(part.thought=true)은 답이 아니므로 건너뛴다.
+     */
+    static Completion parseCompletion(String raw) {
+        String text = "";
+        String finishReason = "";
+        String blockReason = "";
+        try {
+            JSONObject root = new JSONObject(raw == null ? "" : raw);
             JSONArray candidates = root.optJSONArray("candidates");
             if (candidates == null || candidates.length() == 0) {
                 JSONObject feedback = root.optJSONObject("promptFeedback");
-                if (feedback != null && feedback.optString("blockReason", "").length() > 0) {
-                    throw new IllegalStateException(
-                            "이 사진은 Gemini가 처리하지 않았습니다 (" + feedback.optString("blockReason") + ")");
+                if (feedback != null) {
+                    blockReason = feedback.optString("blockReason", "");
                 }
-                return null;
+                return new Completion("", "", blockReason);
             }
             JSONObject candidate = candidates.optJSONObject(0);
             if (candidate == null) {
-                return null;
+                return new Completion("", "", "");
             }
+            finishReason = candidate.optString("finishReason", "");
             JSONObject content = candidate.optJSONObject("content");
-            if (content == null) {
-                return null;
-            }
-            JSONArray answerParts = content.optJSONArray("parts");
-            if (answerParts == null) {
-                return null;
-            }
-            StringBuilder builder = new StringBuilder();
-            for (int i = 0; i < answerParts.length(); i++) {
-                JSONObject part = answerParts.optJSONObject(i);
-                if (part == null) {
-                    continue;
+            JSONArray parts = content == null ? null : content.optJSONArray("parts");
+            if (parts != null) {
+                StringBuilder builder = new StringBuilder();
+                for (int i = 0; i < parts.length(); i++) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part == null || part.optBoolean("thought", false)) {
+                        continue;
+                    }
+                    String value = part.optString("text", "");
+                    if (!value.isEmpty()) {
+                        builder.append(value);
+                    }
                 }
-                String value = part.optString("text", "");
-                if (!value.isEmpty()) {
-                    builder.append(value);
+                text = builder.toString();
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "response parse failed: " + e.getMessage());
+        }
+        return new Completion(text, finishReason, blockReason);
+    }
+
+    /** Gemini 오류 JSON 의 {@code error.message} (없으면 빈 문자열). */
+    static String extractApiMessage(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        try {
+            JSONObject root = new JSONObject(trimmed);
+            JSONObject error = root.optJSONObject("error");
+            if (error != null) {
+                String message = error.optString("message", "").trim();
+                if (!message.isEmpty()) {
+                    return message;
                 }
             }
-            return builder.toString();
+            return "";
+        } catch (Exception ignored) {
+            // JSON 이 아니면 HTML 오류 페이지가 아닐 때만 짧게 보여 준다.
+        }
+        if (trimmed.startsWith("<")) {
+            return "";
+        }
+        return trimmed.length() > 160 ? trimmed.substring(0, 160) : trimmed;
+    }
+
+    private static String withApiMessage(String apiMessage) {
+        return apiMessage == null || apiMessage.isEmpty() ? "" : " — " + apiMessage;
+    }
+
+    private static boolean isModelMissing(String raw) {
+        String lower = raw == null ? "" : raw.toLowerCase(Locale.ROOT);
+        return lower.contains("not found") || lower.contains("not_found")
+                || lower.contains("not supported");
+    }
+
+    private static boolean looksLikeApiKeyError(String apiMessage) {
+        String lower = apiMessage == null ? "" : apiMessage.toLowerCase(Locale.ROOT);
+        return lower.contains("api key") || lower.contains("api_key");
+    }
+
+    /** 실제 HTTP 는 OkHttp 로 보낸다. */
+    private static final class OkHttpTransport implements Transport {
+        private final OkHttpClient http;
+
+        OkHttpTransport(OkHttpClient http) {
+            this.http = http;
+        }
+
+        @Override
+        public HttpResult get(String url) throws Exception {
+            Request request = new Request.Builder().url(url).get().build();
+            try (Response response = http.newCall(request).execute()) {
+                String raw = response.body() != null ? response.body().string() : "";
+                return new HttpResult(response.code(), raw);
+            }
+        }
+
+        @Override
+        public HttpResult post(String url, String body) throws Exception {
+            Request request = new Request.Builder()
+                    .url(url)
+                    .post(RequestBody.create(body,
+                            MediaType.parse("application/json; charset=utf-8")))
+                    .build();
+            try (Response response = http.newCall(request).execute()) {
+                String raw = response.body() != null ? response.body().string() : "";
+                return new HttpResult(response.code(), raw);
+            }
         }
     }
 }
