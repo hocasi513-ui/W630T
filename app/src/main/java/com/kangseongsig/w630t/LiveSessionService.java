@@ -64,6 +64,12 @@ public class LiveSessionService extends Service {
     /** 0.7.1 — 대화·호출어·카메라·오디오를 모두 끄고 앱을 완전히 종료한다. */
     public static final String ACTION_FULL_EXIT = AppExit.ACTION_FULL_EXIT;
     public static final String EXTRA_ROUTE_GLASSES = "route_glasses";
+    /**
+     * 0.8.8 — 대기 중 [📸 찍어서 물어보기]: 이 질문 문자열과 함께 ACTION_START 를 보내면
+     * 안경 사진을 찍은 뒤(사진이 오면) Gemini Live 대화를 열어 사진을 묻고 이어서 대화한다.
+     * Live 가 준비되지 못하면 REST 답변으로 폴백한다.
+     */
+    public static final String EXTRA_PHOTO_QUESTION = "photo_question";
 
     public interface Listener {
         void onSession(String status, boolean running);
@@ -180,6 +186,17 @@ public class LiveSessionService extends Service {
     private volatile int lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
     /** 연결 실패로 세션을 끝낼 때 상태 줄에 남길 문구. */
     private volatile String pendingStopStatus = null;
+
+    // ---- 0.8.8: 대기 중 사진 → Gemini Live 대화 이어 가기 ----
+    /** 진행 중인 사진→라이브 전환. 없으면 null. */
+    private volatile PhotoLiveHandoff handoff;
+    /** 사진을 라이브 대화로 보낸 뒤, 첫 답이 나오면 "이어서 말로 물어보세요" 안내로 바꾼다. */
+    private volatile boolean photoLiveNoticePending = false;
+    /** 0.8.8 시험용 갈아 끼우기(실제 실행에서는 null). */
+    static PhotoLiveHandoff.Capture testHandoffCapture;
+    static PhotoLiveHandoff.Live testHandoffLive;
+    static PhotoLiveHandoff.Fallback testHandoffFallback;
+    static long testHandoffTimeoutMs = 0L;
 
     /** 1초마다 마이크 입력 상태를 화면에 보여 주고, 양보 잠금도 함께 다시 점검한다. */
     private final Runnable micDiagTick = new Runnable() {
@@ -324,7 +341,15 @@ public class LiveSessionService extends Service {
         if (!running) {
             boolean routeGlasses = intent == null
                     || intent.getBooleanExtra(EXTRA_ROUTE_GLASSES, Prefs.routeGlasses(this));
-            startSession(routeGlasses);
+            if (intent != null && intent.hasExtra(EXTRA_PHOTO_QUESTION)) {
+                // 0.8.8 — 대기 중 [📸 찍어서 물어보기]: 사진을 먼저 찍고 Live 대화를 연다.
+                startPhotoLiveAsk(intent.getStringExtra(EXTRA_PHOTO_QUESTION));
+            } else {
+                startSession(routeGlasses);
+            }
+        } else if (intent != null && intent.hasExtra(EXTRA_PHOTO_QUESTION)) {
+            // 이미 대화 중이면 기존처럼 그 세션에 사진을 넣는다.
+            askPhoto(intent.getStringExtra(EXTRA_PHOTO_QUESTION));
         }
         return START_NOT_STICKY;
     }
@@ -579,7 +604,8 @@ public class LiveSessionService extends Service {
             main.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (!running) {
+                    // 0.8.8 — 사진→라이브 전환이 먼저 대화를 열고 있으면 가로채지 않는다.
+                    if (!running && handoff == null) {
                         startSession(Prefs.routeGlasses(LiveSessionService.this));
                     }
                 }
@@ -771,7 +797,9 @@ public class LiveSessionService extends Service {
             // 마이크를 열지 못했다. 상태를 분명히 알리고, 호출 대기로 돌아간다.
             notifyError(getString(R.string.session_no_mic));
             pendingStopStatus = getString(R.string.session_no_mic_short);
-            stopSession();
+            // 0.8.8 — 사진→라이브 전환 중이면 폴백할 수 있게 전환 객체는 남겨 둔다.
+            PhotoLiveHandoff pendingPhoto = handoff;
+            stopSession(pendingPhoto != null && pendingPhoto.isConnecting());
             return;
         }
 
@@ -1604,6 +1632,164 @@ public class LiveSessionService extends Service {
         }
     };
 
+    // ---- 0.8.8: 대기 중 [📸 찍어서 물어보기] → Gemini Live 대화 이어 가기 ----
+
+    /**
+     * 대화가 꺼져 있을 때 사진을 찍어 Gemini Live 대화를 열고, 준비되면 사진과 질문을 넣는다.
+     * 사진을 먼저 다 찍은 뒤에 Live(안경 통화 SCO·마이크)를 열어 사진 전송과 얽히지 않게 한다.
+     * Live 가 준비되지 못하면 {@link PhotoLiveHandoff} 가 REST 답변으로 폴백한다.
+     */
+    private void startPhotoLiveAsk(String question) {
+        final String ask = (question == null || question.trim().isEmpty())
+                ? PhotoAsk.DEFAULT_QUESTION : question.trim();
+        if (Prefs.apiKey(this).isEmpty()) {
+            notifyError(getString(R.string.session_no_key));
+            shutDownQuietly();
+            return;
+        }
+        if (GlassesCamera.isBusy()) {
+            notifyError(PhotoLiveHandoff.BUSY_MESSAGE);
+            shutDownQuietly();
+            return;
+        }
+        status(getString(R.string.photo_live_prepare), false);
+        PhotoLiveHandoff created = new PhotoLiveHandoff(
+                ask,
+                testHandoffCapture != null ? testHandoffCapture : handoffCapture,
+                testHandoffLive != null ? testHandoffLive : handoffLive,
+                testHandoffFallback != null ? testHandoffFallback : handoffFallback,
+                handoffTimer,
+                handoffUi,
+                testHandoffTimeoutMs > 0 ? testHandoffTimeoutMs
+                        : PhotoLiveHandoff.DEFAULT_READY_TIMEOUT_MS);
+        handoff = created;
+        if (!created.start()) {
+            if (handoff == created) {
+                handoff = null;
+            }
+            if (!running) {
+                shutDownQuietly();
+            }
+        }
+    }
+
+    private void runOnMain(Runnable task) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            main.post(task);
+        }
+    }
+
+    /** 안경 카메라 촬영(1~3단계, 갤러리 저장 포함)을 PhotoLiveHandoff 에 연결한다. */
+    private final PhotoLiveHandoff.Capture handoffCapture = new PhotoLiveHandoff.Capture() {
+        @Override
+        public boolean start(final PhotoLiveHandoff.Capture.Callback callback) {
+            return PhotoAsk.capture(LiveSessionService.this, photoUi, new PhotoAsk.PhotoReady() {
+                @Override
+                public void onPhoto(final byte[] jpeg) {
+                    runOnMain(new Runnable() {
+                        @Override
+                        public void run() {
+                            callback.onPhoto(jpeg);
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(final String message) {
+                    runOnMain(new Runnable() {
+                        @Override
+                        public void run() {
+                            callback.onError(message);
+                        }
+                    });
+                }
+            });
+        }
+    };
+
+    /** Gemini Live 세션 시작·사진 전송·정리를 PhotoLiveHandoff 에 연결한다. */
+    private final PhotoLiveHandoff.Live handoffLive = new PhotoLiveHandoff.Live() {
+        @Override
+        public boolean start() {
+            if (!running) {
+                startSession(Prefs.routeGlasses(LiveSessionService.this));
+            }
+            return running && client != null;
+        }
+
+        @Override
+        public boolean sendImage(byte[] jpeg, String question) {
+            GeminiLiveClient active = client;
+            if (active == null || !active.isReady() || !active.sendImage(jpeg, question)) {
+                return false;
+            }
+            // 사진을 대화에 넣었다: 이제부터는 이어서 말로 묻는 대화다.
+            photoLiveNoticePending = true;
+            handoff = null;
+            return true;
+        }
+
+        @Override
+        public boolean isReady() {
+            GeminiLiveClient active = client;
+            return active != null && active.isReady();
+        }
+
+        @Override
+        public void stop() {
+            handoff = null;
+            if (running) {
+                stopSession(true);
+            }
+        }
+    };
+
+    /** Live 연결이 안 됐을 때 찍어 둔 사진을 REST 로 묻는 폴백. */
+    private final PhotoLiveHandoff.Fallback handoffFallback = new PhotoLiveHandoff.Fallback() {
+        @Override
+        public void askRest(byte[] jpeg, String question) {
+            PhotoAsk.askRest(LiveSessionService.this, jpeg, question, photoUi);
+        }
+    };
+
+    /** PhotoLiveHandoff 용 타이머(메인 Handler). */
+    private final PhotoLiveHandoff.Timer handoffTimer = new PhotoLiveHandoff.Timer() {
+        @Override
+        public void schedule(Runnable task, long delayMs) {
+            main.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void cancel(Runnable task) {
+            main.removeCallbacks(task);
+        }
+    };
+
+    /**
+     * 사진→라이브 전환의 진행 표시. 1~3단계(촬영)는 상태 줄과 알림도 함께 바꾸고,
+     * 4단계(라이브 연결·전송·폴백)는 사진 진행 줄·알림만 바꿔 Live 상태 문구를 가리지 않는다.
+     */
+    private final PhotoLiveHandoff.Ui handoffUi = new PhotoLiveHandoff.Ui() {
+        @Override
+        public void onStage(int step, String text, int percent) {
+            if (step >= 4) {
+                dispatchPhotoStage(step, text, percent);
+                if (running) {
+                    updateNotificationText(text);
+                }
+            } else {
+                photoUi.onStage(step, text, percent);
+            }
+        }
+
+        @Override
+        public void onError(String message) {
+            photoUi.onError(message);
+        }
+    };
+
     private void updateNotificationText(final String text) {
         try {
             NotificationManager manager =
@@ -1686,6 +1872,22 @@ public class LiveSessionService extends Service {
     }
 
     private void stopSession() {
+        stopSession(false);
+    }
+
+    /**
+     * @param keepHandoff true 면 사진→라이브 전환 객체를 취소하지 않는다.
+     *                    (전환 자신이 실패를 처리해 폴백으로 넘어가는 중이거나, 세션 시작이 실패한 직후)
+     */
+    private void stopSession(boolean keepHandoff) {
+        if (!keepHandoff) {
+            PhotoLiveHandoff pendingPhoto = handoff;
+            handoff = null;
+            if (pendingPhoto != null) {
+                pendingPhoto.cancel();
+            }
+        }
+        photoLiveNoticePending = false;
         running = false;
         sessionReady = false;
         main.removeCallbacks(micDiagTick);
@@ -1917,7 +2119,7 @@ public class LiveSessionService extends Service {
         });
     }
 
-    private final GeminiLiveClient.Listener liveListener = new GeminiLiveClient.Listener() {
+    final GeminiLiveClient.Listener liveListener = new GeminiLiveClient.Listener() {
         @Override
         public void onLiveState(String text) {
             status(text, running);
@@ -1927,6 +2129,22 @@ public class LiveSessionService extends Service {
         public void onReady() {
             sessionReady = true;
             status("대화 중", true);
+            // 0.8.8 — 사진을 기다리던 전환이 있으면 준비된 이 대화에 사진과 질문을 넣는다.
+            final PhotoLiveHandoff pendingPhoto = handoff;
+            if (pendingPhoto != null && pendingPhoto.isConnecting()) {
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        pendingPhoto.onLiveReady();
+                        if (pendingPhoto.state() == PhotoLiveHandoff.State.SENT) {
+                            photoLiveNoticePending = true;
+                            if (handoff == pendingPhoto) {
+                                handoff = null;
+                            }
+                        }
+                    }
+                });
+            }
             final String notice = pendingModeNotice;
             if (notice != null) {
                 pendingModeNotice = null;
@@ -1978,6 +2196,11 @@ public class LiveSessionService extends Service {
         public void onOutputTranscript(String text) {
             sessionText.append("AI: ").append(text).append('\n');
             dispatchOutputText(text);
+            if (photoLiveNoticePending) {
+                // 0.8.8 — 사진 답이 나온 뒤에는 "이어서 말로 물어보세요" 안내로 바꿔 준다.
+                photoLiveNoticePending = false;
+                dispatchPhotoStage(4, PhotoLiveHandoff.STAGE_CHAT, 100);
+            }
             if (interpreterMode) {
                 handleInterpreterOutput(text);
             }
@@ -2050,11 +2273,20 @@ public class LiveSessionService extends Service {
             main.post(new Runnable() {
                 @Override
                 public void run() {
+                    PhotoLiveHandoff pendingPhoto = handoff;
                     if (!running) {
+                        // 0.8.8 — 세션 상태와 무관하게 사진→라이브 전환이 기다리는 중이면 폴백으로 넘긴다.
+                        if (pendingPhoto != null) {
+                            pendingPhoto.onLiveFailed(reason);
+                        }
                         return;
                     }
                     pendingStopStatus = reason == null || reason.isEmpty()
                             ? getString(R.string.status_disconnected) : reason;
+                    // 0.8.8 — 사진을 기다리던 전환이면 세션을 정리하고 REST 로 폴백한다.
+                    if (pendingPhoto != null && pendingPhoto.onLiveFailed(reason)) {
+                        return;
+                    }
                     stopSession();
                 }
             });
@@ -2087,6 +2319,12 @@ public class LiveSessionService extends Service {
         if (instance == this) {
             instance = null;
         }
+        PhotoLiveHandoff pendingPhoto = handoff;
+        handoff = null;
+        if (pendingPhoto != null) {
+            pendingPhoto.cancel();
+        }
+        photoLiveNoticePending = false;
         GeminiLiveClient activeClient = client;
         client = null;
         if (activeClient != null) {

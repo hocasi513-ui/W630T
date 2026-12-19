@@ -13,6 +13,11 @@ import android.util.Log;
  *   - 아니면: Gemini REST 로 답을 받아 화면에 보여 주고 TTS 로 읽어 준다.
  *     0.8.5 — 이때 Live 대화가 꺼져(대기 중) 있어도 TtsReader 가 발화하는 동안만 임시로 안경
  *     통화(HFP/SCO) 경로를 잡아 안경 스피커로 읽어 주고, 끝나면 바로 원복한다.
+ *
+ * 0.8.8 — 대화가 꺼져 있을 때 [📸 찍어서 물어보기] 는 이제 {@link PhotoLiveHandoff} 가 맡는다.
+ *   사진을 찍은 뒤(위 1~3단계, 갤러리 저장 포함) Gemini Live 대화를 열어 그 대화에 사진을 묻고,
+ *   답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있다. Live 연결이 안 되면 이 클래스의
+ *   {@link #askRest} 로 폴백해 찍은 사진을 버리지 않고 REST 답변 + TTS 로 답한다.
  */
 public final class PhotoAsk {
 
@@ -23,6 +28,13 @@ public final class PhotoAsk {
         void onStage(int step, String text, int percent);
 
         void onAnswer(String text);
+
+        void onError(String message);
+    }
+
+    /** 촬영(1~3단계) 결과를 받는 쪽. 글래스 카메라 스레드에서 불린다. */
+    public interface PhotoReady {
+        void onPhoto(byte[] jpeg);
 
         void onError(String message);
     }
@@ -52,11 +64,32 @@ public final class PhotoAsk {
         final Context app = context.getApplicationContext();
         final String ask = (question == null || question.trim().isEmpty())
                 ? DEFAULT_QUESTION : question.trim();
+        return capture(app, ui, new PhotoReady() {
+            @Override
+            public void onPhoto(byte[] jpeg) {
+                answer(app, jpeg, ask, live, ui);
+            }
+
+            @Override
+            public void onError(String message) {
+                ui.onError(message);
+            }
+        });
+    }
+
+    /**
+     * 0.8.8 — 안경 사진 한 장을 찍어(1~3단계) 갤러리에 저장한 뒤 [ready] 로 넘긴다.
+     * 사진이 온 다음 무엇을 할지(라이브 대화로 보내기 / REST 로 묻기)는 부르는 쪽이 정한다.
+     * 이미 찍는 중이거나 안경 Wi-Fi 가져오기가 바쁘면 false(가능하면 ready.onError 도 불린다).
+     */
+    public static boolean capture(final Context context, final Ui ui, final PhotoReady ready) {
+        final Context app = context.getApplicationContext();
         if (GlassesWifiImporter.isBusy()) {
-            ui.onError(app.getString(R.string.wifi_import_busy_photo));
+            String message = app.getString(R.string.wifi_import_busy_photo);
+            ready.onError(message);
             return false;
         }
-        boolean started = GlassesCamera.capture(app, Prefs.photoQuality(app),
+        return GlassesCamera.capture(app, Prefs.photoQuality(app),
                 new GlassesCamera.Stage() {
                     @Override
                     public void onStage(int step, String text, int percent) {
@@ -77,15 +110,22 @@ public final class PhotoAsk {
                                 Log.w(TAG, "gallery save failed: " + saved.error);
                             }
                         }
-                        answer(app, jpeg, ask, live, ui);
+                        ready.onPhoto(jpeg);
                     }
 
                     @Override
                     public void onError(String message) {
-                        ui.onError(message);
+                        ready.onError(message);
                     }
                 });
-        return started;
+    }
+
+    /** 0.8.8 — Live 없이(또는 Live 폴백으로) 이미 찍은 사진을 Gemini REST 로 묻는다. */
+    public static void askRest(Context context, byte[] jpeg, String question, final Ui ui) {
+        final Context app = context.getApplicationContext();
+        final String ask = (question == null || question.trim().isEmpty())
+                ? DEFAULT_QUESTION : question.trim();
+        answer(app, jpeg, ask, null, ui);
     }
 
     private static void answer(Context context, byte[] jpeg, String question, LiveSink live,

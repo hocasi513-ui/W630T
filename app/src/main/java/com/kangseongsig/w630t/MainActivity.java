@@ -66,6 +66,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView wifiImportStatusText;
     private boolean pendingWifiImport = false;
     private boolean pendingWifiClear = false;
+    /** 0.8.8 — 권한을 허용한 뒤 대기 중 사진→라이브 대화를 바로 이어서 시작하기 위한 표시. */
+    private boolean pendingPhotoLive = false;
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
@@ -549,6 +551,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, R.string.main_mic_permission, Toast.LENGTH_LONG).show();
         }
+        // 0.8.8 — [📸 찍어서 물어보기]가 권한을 기다리던 중이었으면, 허용됐을 때 바로 이어서 시작한다.
+        if (pendingPhotoLive) {
+            pendingPhotoLive = false;
+            if (missingPermissions().length == 0) {
+                askPhoto();
+            } else if (photoStageText != null) {
+                photoStageText.setText(R.string.photo_live_need_permission);
+            }
+        }
         // 처음 설치 때 함께 물어본 카메라 권한이 허용됐고 사용자가 켜기를 기다렸다면 이어서 켠다.
         if (pendingCameraOn && hasCameraPermission()) {
             pendingCameraOn = false;
@@ -847,10 +858,30 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
             return;
         }
+        // 0.8.8 — 대화가 꺼져 있으면: 안경 사진을 먼저 찍고(깨끗한 BLE), 사진이 오면
+        // Gemini Live 대화를 열어 그 대화에 사진을 묻는다. 답을 들은 뒤에도 말로 계속
+        // 이어서 물어볼 수 있고, Live 연결이 안 되면 서비스가 REST 답변으로 폴백한다.
+        if (Prefs.apiKey(this).isEmpty()) {
+            photoStageText.setText(R.string.photo_live_no_key);
+            Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return;
+        }
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            pendingPhotoLive = true;
+            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+            return;
+        }
         photoStageText.setText("1/4 안경 연결 중…");
-        boolean started = PhotoAsk.ask(this, PhotoAsk.DEFAULT_QUESTION, null, photoUi);
-        if (!started) {
-            photoStageText.setText("지금은 사진을 찍을 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+        Intent intent = new Intent(this, LiveSessionService.class);
+        intent.setAction(LiveSessionService.ACTION_START);
+        intent.putExtra(LiveSessionService.EXTRA_ROUTE_GLASSES, Prefs.routeGlasses(this));
+        intent.putExtra(LiveSessionService.EXTRA_PHOTO_QUESTION, PhotoAsk.DEFAULT_QUESTION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
         }
     }
 

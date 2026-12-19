@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.7)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.8)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)** | 대화가 꺼져(대기 중) 있을 때 **[📸 찍어서 물어보기]** 를 누르면 안경 사진을 찍은 뒤 **Gemini Live 대화를 자동으로 열어** 그 대화에 사진을 묻습니다. 답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있습니다. Live 연결이 안 되면(연결 실패·끊김·시간 초과) 찍은 사진을 버리지 않고 기존처럼 Gemini REST 답변 + 안경 TTS 로 폴백합니다 |
 | **🩹 사진 마지막 조각 재요청 보강 (0.8.7)** | [📸 찍어서 물어보기]에서 `사진 전송이 끝나지 않았습니다 (32/33조각)` 오류가 나던 문제를 보강했습니다. ① 전송이 3초 멈추면(`stall`) 이미 지나간 번호는 `requestWindow`가 다시 요청하지 않으므로, 못 받은 조각을 `assembler.missingIndices(4)`로 골라 `pictureRequestFrame(idx)`를 **직접 최대 4개까지 재요청**(재시도 상한 8 → 12회) ② 안경이 전송 세션을 닫았다고(`total == 0`) 알려 올 때도 일부라도 받은 상태면 `firstMissing()`을 바로 재요청 ③ 모든 재시도 뒤에도 조각이 다 안 왔어도, 받은 것만 이어 붙인 `normalizeJpeg(assemble())`이 이미 `FF D8 ... FF D9`로 닫힌 JPEG이고 `BitmapFactory`로 정상 디코딩되면(마지막 조각이 패딩뿐이던 경우 등) 오류 대신 그 사진을 그대로 사용 |
 | **🧮 수학 문제 사진 오류 수정 (0.8.6)** | W630T로 수학 문제 사진을 찍어 물으면 Gemini가 자주 에러를 내던 문제를 고쳤습니다. ① `maxOutputTokens`를 800 → **4096**으로 늘려 `gemini-2.5-flash`의 thinking 토큰이 한도를 다 써 본문이 비던 문제(빈 답변·MAX_TOKENS) 해결 ② `listModels()` 결과가 기본 모델 앞에 끼어들던 순서 역전 수정 — 검증된 기본 목록(`gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest`)을 항상 앞에 두고 image·preview·exp·robotics·computer-use·tts·live·embedding·imagen·veo·aqa 모델은 제외 ③ 429/500/503이나 빈 응답이면 다음 모델로 넘어가 재시도하고, 최종 실패 메시지에 Gemini 오류 `error.message`를 함께 표시 |
 | **🔊 찍어서 물어보기 답장 안경 출력 (0.8.5)** | Live 대화가 꺼진(**대기 중**) 상태에서 **[📸 찍어서 물어보기]** 답장을 읽어 줄 때 답장이 폰 스피커로 나오던 문제를 고쳤습니다. 대기 중에는 Live 대화용 `AudioRouter` 가 안경 통화(HFP/SCO) 경로를 잡고 있지 않기 때문입니다. 이제 `TtsReader` 가 발화 직전에 **임시 `AudioRouter`** 로 안경 통화 경로(`setCommunicationDevice`/SCO)를 열고, SCO 가 열릴 때까지 약 450ms 기다렸다가 안경으로 읽은 뒤 발화가 끝나면(`onDone`/`onError`/`onStop`/안전 타임아웃/`stop()`/`shutdown()`) **즉시 원복**합니다. 안경이 없으면 `USAGE_MEDIA` 로 읽어 블루투스 이어폰 또는 폰 아래쪽 스피커로 깔끔하게 나가고, Live 대화 중에는 기존 `LiveSessionService` 오디오 경로를 건드리지 않습니다 |
@@ -83,6 +84,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 메인 화면의 **📸 찍어서 물어보기** 를 누르면 안경 카메라로 한 장 찍어 Gemini에게 묻습니다.
 대화 중이면 "지금 보는 거 찍어서 알려줘"처럼 말해도 됩니다.
+대화가 꺼져 있으면(0.8.8) 사진을 찍은 뒤 **Gemini Live 대화를 자동으로 열어** 사진을 묻고, 답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있습니다. Live 연결이 안 되면 REST 답변 + TTS 로 폴백합니다.
 
 화면에 진행 단계가 그대로 표시됩니다 — 막히면 어느 단계인지 알려 주세요.
 
@@ -91,7 +93,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 | 1 | `1/4 안경 연결 중…` → BLE 연결(서비스 `de5bf728`) |
 | 2 | `2/4 사진 찍는 중…` → 화질 지정 + 촬영 명령(`0x41`) |
 | 3 | `3/4 사진 받는 중… (n/m)` → 사진 조각(`0xFD`)을 이어 붙임 |
-| 4 | `4/4 Gemini에게…` → 대화 중이면 세션에 사진을 넣어 음성 답변, 아니면 REST 답변 + TTS |
+| 4 | `4/4 …` → 대화 중이면 세션에 사진을 넣어 음성 답변. 대기 중이면 `4/4 Gemini 라이브 대화 연결 중…` → `4/4 라이브 대화로 답변 중 — 답을 들은 뒤 이어서 말로 물어보세요` → 답이 나오면 `🎙️ 라이브 대화 중 — 이어서 말로 물어보세요` 로 바뀜. Live 연결 실패 시 `4/4 라이브 연결 실패 — Gemini에게 사진을 보내는 중…` → REST 답변 + TTS |
 
 - 사진은 안경에서 BLE로 받기 때문에 보통 3~15초 걸립니다(화질 4 기준, 약 20~60KB).
 - 조각 하나가 빠져 전송이 멈추면(3초) 빠진 조각을 최대 4개까지 직접 다시 요청하고(최대 12회), 그래도 다 오지 않았어도 받은 바이트가 이미 `FF D8 ... FF D9`로 닫힌 정상 JPEG이면 그 사진을 살려서 씁니다(0.8.7).
@@ -211,6 +213,47 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)
+
+성식 님이 대화가 꺼진(대기 중) 상태에서 **[📸 찍어서 물어보기]** 를 누르면 Gemini REST 한 번으로 답하고 끝나던 흐름을, 사진을 찍은 뒤 **Gemini Live 대화를 자동으로 열어** 사진을 묻고 답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있게 바꾸도록 지시했습니다("응, 한 번 해 줘 봐.").
+
+### 동작
+
+1. 대기 중 [📸 찍어서 물어보기] → MainActivity 가 `ACTION_START` + `EXTRA_PHOTO_QUESTION`(+ `EXTRA_ROUTE_GLASSES`)으로 `LiveSessionService` 를 부릅니다(대화 중이면 기존처럼 `service.askPhoto`).
+2. 서비스가 안경 사진을 먼저 다 찍습니다(1~3단계, 갤러리 저장 포함). 이때는 Live 오디오(안경 통화 SCO/HFP·마이크)를 열지 않아 **사진 BLE 전송과 SCO 가 얽히지 않습니다**.
+3. 사진이 오면 Gemini Live 세션(마이크·오디오 라우터·WebSocket)을 엽니다. `setupComplete` 로 `isReady()` 가 되면 `GeminiLiveClient.sendImage(jpeg, question)` 로 사진과 질문을 넣습니다.
+4. 답은 Live 음성으로 안경 스피커로 나오고, 세션은 그대로 살아 있어 **말로 계속 물어볼 수 있습니다.** 화면에는 `4/4 라이브 대화로 답변 중 — 답을 들은 뒤 이어서 말로 물어보세요` 가 보이고, 대화 상태 줄은 `대화 중`(버튼 [대화 종료])이 됩니다. 첫 답이 나오면 `🎙️ 라이브 대화 중 — 이어서 말로 물어보세요` 로 바뀝니다.
+5. Live 가 준비되지 못하면 — 시작 실패(마이크 없음 등)·연결 실패·끊김·**30초 시간 초과**(GeminiLiveClient 자체 25초 초기화 제한 + 안전 여유) · `sendImage` 실패 — 세션을 정리하고 **찍어 둔 사진으로 GeminiPhotoAsk(REST) 답변 + TTS** 폴백을 실행합니다. 사진은 버리지 않습니다.
+6. 촬영 도중 [대화 종료]·서비스 정리 시에는 기다리던 전환을 취소합니다(폴백도 하지 않음). 호출어 대기 중 사진→라이브 전환이 대화를 열고 있으면 호출어가 대화를 가로채지 않습니다.
+
+### 수정 내용
+
+- **`app/src/main/java/com/kangseongsig/w630t/PhotoLiveHandoff.java`** (신규): 사진 → Live 연결 → 사진 넣기 → 이어서 대화 / REST 폴백을 맡는 순수 자바 상태 기계(`IDLE → CAPTURING → CONNECTING → SENT | FALLBACK | ERROR`). 안드로이드 객체 없이 시험할 수 있게 `Capture`·`Live`·`Fallback`·`Timer`·`Ui` 인터페이스로 분리했습니다.
+  - 사진이 오면 `CONNECTING` 으로 가며 준비 대기 타이머(`DEFAULT_READY_TIMEOUT_MS=30,000`)를 겁니다.
+  - `onLiveReady()` → `sendImage(jpeg, question)` 성공 시 `SENT`(세션 유지). `live.start()` 가 실패하거나, 이미 준비된 세션이면(`isReady()`) 즉시 전송합니다.
+  - `onLiveFailed(reason)`· 타임아웃·`sendImage` 실패 시 `FALLBACK`: `live.stop()` 후 `fallback.askRest(jpeg, question)` 을 한 번만 부릅니다. 끝난 뒤의 늦은 준비·끊김·타임아웃은 무시합니다.
+  - `cancel()` 은 아직 사진을 기다리거나 연결 중일 때만 버립니다.
+- **`app/src/main/java/com/kangseongsig/w630t/LiveSessionService.java`**
+  - `EXTRA_PHOTO_QUESTION` 추가. `ACTION_START` 와 함께 오면 `startPhotoLiveAsk(question)` 로 사진→라이브 전환을 시작합니다(이미 대화 중이면 기존 `askPhoto`).
+  - `PhotoLiveHandoff` 의 부품 연결: `handoffCapture`(PhotoAsk.capture) · `handoffLive`(startSession/client.sendImage/stopSession) · `handoffFallback`(PhotoAsk.askRest) · `handoffTimer`(메인 Handler) · `handoffUi`(4단계 이상은 사진 진행 줄·알림만 갱신해 Live 상태 문구를 가리지 않음).
+  - `liveListener.onReady()` 에서 대기 중 전환이 있으면 `onLiveReady()` 로 사진을 전송하고 성공 시 `photoLiveNoticePending` 을 세워 두어, 첫 `onOutputTranscript` 때 `🎙️ 라이브 대화 중 — 이어서 말로 물어보세요` 로 안내를 바꿉니다.
+  - `liveListener.onDisconnected(reason)` 에서 대기 중 전환이면 `onLiveFailed(reason)` 로 폴백을 넘기고, 세션 시작 실패(마이크 없음) 경로는 `stopSession(true)` 로 전환 객체를 남겨 폴백할 수 있게 했습니다.
+  - `stopSession(boolean keepHandoff)` 로 분리 — 사용자가 대화를 끊거나 서비스가 정리(`onDestroy`)될 때는 전환을 취소합니다. 호출어 감지(`onWakeDetected`)는 사진→라이브 전환이 먼저 대화를 열고 있으면 가로채지 않습니다.
+  - 시험용 갈아 끼우기 훅 `testHandoffCapture`·`testHandoffLive`·`testHandoffFallback`·`testHandoffTimeoutMs` 와 `liveListener` 패키지 공개.
+- **`app/src/main/java/com/kangseongsig/w630t/PhotoAsk.java`**: `capture(context, ui, PhotoReady)` 로 촬영(1~3단계 + 갤러리 저장)을 분리하고, 이미 찍은 사진을 REST 로 묻는 `askRest(context, jpeg, question, ui)` 를 공개했습니다. 기존 `ask()` 동작(대화 중이면 LiveSink, 아니면 REST)은 그대로입니다.
+- **`app/src/main/java/com/kangseongsig/w630t/MainActivity.java`**: 대기 중 [📸 찍어서 물어보기] 는 API 키·권한을 확인한 뒤 `EXTRA_PHOTO_QUESTION` 으로 서비스를 시작합니다. 키가 없으면 설정 안내, 권한이 없으면 요청했다가 허용되면(`pendingPhotoLive`) 바로 이어서 시작합니다. 대화 중 동작은 기존 그대로입니다.
+- **`app/src/main/res/values/strings.xml`**: `photo_live_prepare`·`photo_live_no_key`·`photo_live_need_permission` 추가, `main_photo_hint`·도움말 7) 사진으로 묻기 문구를 새 동작에 맞게 고쳤습니다.
+- **`app/build.gradle`**: `versionName "0.8.8"`, `versionCode 26`. 패키지 `com.kangseongsig.w630t`·기존 디버그 서명키 유지.
+- **`app/src/test/java/com/kangseongsig/w630t/PhotoLiveHandoffTest.java`** (신규 20개): 사진→Live 시작→준비 시 사진·질문 전송→대화 유지, 보낸 뒤 중복·끊김 무시, 이미 준비된 세션 즉시 전송, 동기 촬영 콜백, 빈 질문 기본값, 시작 실패·시간 초과·연결 끊김·전송 실패 시 REST 폴백(같은 JPEG·질문, 세션 정리, 한 번만), 늦은 준비·끊김·타임아웃 무시, 촬영 오류·바쁨·빈 사진, 취소(연결 중/전송 뒤/촬영 중 도착), 중복 시작 거부, 사진 전 준비 이벤트 무시.
+- **`app/src/test/java/com/kangseongsig/w630t/PhotoIdleLiveTest.java`** (신규 6개, Robolectric): 대기 중 사진 버튼이 `ACTION_START` + `EXTRA_PHOTO_QUESTION` 인텐트를 보내는지(진행 문구 포함), 키가 없으면 설정 화면으로 가고 서비스를 부르지 않는지, 권한 허용 뒤 전환이 이어서 시작되는지, 대화 중 화면(종료 버튼·라이브 진행 문구·대화창) 표시, 서비스가 사진→Live→`onReady` 시 사진·질문 전송 및 첫 답변 뒤 안내 변경, 연결 끊김·시간 초과 시 REST 폴백, 키가 없으면 오류를 알리고 서비스가 스스로 끝나는지.
+
+### 검증 (0.8.8)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **252개 전부 통과** (0.8.7의 227개 + `PhotoLiveHandoffTest` 20개 + `PhotoIdleLiveTest` 6개)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 43건), `:app:assembleDebug` 성공(`versionName 0.8.8`, `versionCode 26`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.8.8.apk` — 67,204,224바이트, SHA-256 `af1868c90b1f7a55af10b1ae19435818e7e15749a9313e591149fde77f439096`
+- **실기기 미검증**: W630T 에서 대기 중 [📸 찍어서 물어보기] → 라이브 대화 연결·사진 답변 음성·이어서 말로 묻기가 실제로 되는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 🩹 사진 마지막 조각 재요청 보강 (0.8.7)
 
