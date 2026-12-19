@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.2)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.3)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **📜 메인 화면 스크롤 (0.8.3)** | 갤럭시 Z 폴드 펼친 화면처럼 세로가 짧은 화면에서 메인 화면이 스크롤되지 않아 아래쪽 **[헤이 제니 호출 대기]** · **[실시간 대화]** · **[🛑 앱 완전 종료]** 가 잘려 보이던 문제를 고쳤습니다. 메인 화면 전체를 `NestedScrollView` 로 감싸 어떤 화면 크기에서도 맨 아래까지 스크롤됩니다. **[📶 안경 사진 가져오기]** 와 **[🗑️ 안경 비우기]** 는 가로 2열로 나란히 배치해 세로 높이를 줄였고, 안쪽 대화 로그는 자체 높이(`220dp`, 최소 `180dp`) 안에서 따로 스크롤되며 끝에 닿으면 바깥 화면 스크롤로 넘어갑니다 |
 | **🧹 안경 메모리 비우기 (0.8.2)** | 메인 화면 **[🗑️ 안경 비우기]** 를 누르면 확인 창을 거쳐 안경 내부 메모리의 사진·영상을 모두 삭제합니다. 설정 → 편의 기능 → **[가져온 뒤 안경 메모리 비우기]**(기본 OFF)를 켜면 **[📶 안경 사진 가져오기]** 로 새 사진·영상을 모두 받아 갤러리에 저장하는 데 성공했을 때만 자동으로 안경을 비웁니다. 하나라도 실패하거나 취소하면 지우지 않습니다 |
 | **🔧 안경 로컬 HTTP 허용 수정 (0.8.1)** | 0.8.0 에서 **[📶 안경 사진 가져오기]** 가 안경 Wi-Fi 연결 뒤 `Cleartext HTTP traffic to 192.168.4.1 not permitted` 로 멈추던 문제를 고쳤습니다. `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 를 넣어 안경 로컬 HTTP 서버(`192.168.4.1`·`192.168.31.1`·`192.168.43.1` 등)와 평문 HTTP로 통신합니다 |
 | **📶 안경 사진 가져오기 (0.8.0)** | 메인 화면 **[📶 안경 사진 가져오기]** 를 누르면 안경의 Wi-Fi 전송 모드(핫스팟)를 켜고, 안경 다리 버튼으로 찍어 안경에 저장된 **사진·영상을 안경 Wi-Fi로 받아 폰 갤러리**(`Pictures/AirVoiceAI`, `Movies/AirVoiceAI`)에 저장합니다. 이미 가져온 파일은 건너뛰고 새 파일만 받으며, 진행 상태 표시와 **[취소]** 를 지원합니다. 끝나면 폰 인터넷을 바로 되돌립니다 |
@@ -205,6 +206,27 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 📜 메인 화면 스크롤 적용 (0.8.3)
+
+성식 님이 0.8.2 실기기 테스트에서 안경 메모리 비우기까지 성공했으나, **갤럭시 Z 폴드 화면에서 메인 화면이 스크롤되지 않고 고정되어** 아래쪽 메뉴(`"헤이 제니" 호출 대기`, `실시간 대화`, `🛑 앱 완전 종료`)가 잘려 보이지 않는다고 알려 주셔서 고쳤습니다.
+
+### 수정 내용
+
+- **`app/src/main/res/layout/activity_main.xml`**
+  - 메인 화면 전체를 `androidx.core.widget.NestedScrollView`(`@+id/mainScroll`, `fillViewport="true"`, `clipToPadding="false"`)로 감쌌습니다. 안쪽 세로 `LinearLayout`(`@+id/mainRoot`)은 `layout_height="wrap_content"` 이고 아래 여유 `paddingBottom="28dp"` — 내용이 화면보다 길면 맨 아래까지 스크롤되고, 화면이 남으면 `fillViewport` 로 꽉 찹니다.
+  - `wifiImportCard` 안의 **[📶 안경 사진 가져오기]**(`wifiImportButton`)와 **[🗑️ 안경 비우기]**(`wifiClearButton`)를 가로 `LinearLayout` 2열(`layout_weight="1"`, `0dp` 폭, `48dp` 높이, `13sp`, 사이 `8dp`)로 나란히 배치해 세로 높이를 줄였습니다. `wifiImportStatusText` 는 그대로 아래에 둡니다.
+  - 대화 카드는 `layout_weight="1"` 대신 `wrap_content`, 안쪽 `transcriptScroll` 은 `layout_height="220dp"` + `android:minHeight="180dp"` + `nestedScrollingEnabled="true"` 로 바꿔 바깥 스크롤 안에서 높이가 0으로 찌그러지지 않고 자기 영역에서 따로 스크롤됩니다.
+- **`app/src/main/java/com/kangseongsig/w630t/MainActivity.java`**
+  - `mainScroll`(`NestedScrollView`) 참조를 추가하고, `transcriptScroll` 에 중첩 스크롤을 켰습니다.
+  - `transcriptScroll` 터치 시: 대화 로그에 스크롤할 내용이 있으면 `ACTION_DOWN` 에서 `mainScroll.requestDisallowInterceptTouchEvent(true)` 로 대화 로그가 먼저 스크롤되고, 로그 끝에 닿으면 중첩 스크롤로 남은 움직임이 바깥 `NestedScrollView` 로 넘어갑니다. `ACTION_UP`/`ACTION_CANCEL` 에서 다시 풉니다.
+- **`app/build.gradle`**: `versionName "0.8.3"`, `versionCode 21`. 패키지 `com.kangseongsig.w630t` · 디버그 서명키 유지.
+
+### 검증 (0.8.3)
+
+- `gradle :app:testDebugUnitTest` **161개 전부 통과** (0.8.2 의 156개 + `MainScrollTest` 5개: `NestedScrollView` 래핑·`fillViewport`, 360×640dp 작은 화면에서 맨 아래 `exitButton` 까지 스크롤 가능, 폴드 펼친 화면 크기(697×700dp) 스크롤/표시 확인, `wifiImportButton`·`wifiClearButton` 2열 나란히·같은 무게, `transcriptScroll` 최소 높이·중첩 스크롤·긴 대화에서 자기 스크롤)
+- `gradle :app:lintDebug` **오류 0건**(경고 47건), `:app:assembleDebug` 성공(`versionName 0.8.3`, `versionCode 21`), `apksigner verify` 로 이전 버전(0.8.2)과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- **실기기 미검증**: 성식 님의 갤럭시 Z 폴드에서 메인 화면이 끝까지 스크롤되고 대화 로그와 바깥 스크롤이 부드럽게 넘어가는지는 실기기에서 확인해야 합니다.
 
 ## 🧹 안경 내부 메모리 비우기 (0.8.2)
 

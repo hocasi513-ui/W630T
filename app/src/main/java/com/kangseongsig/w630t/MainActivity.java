@@ -10,6 +10,7 @@ import android.media.session.MediaSession;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -24,6 +25,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.widget.NestedScrollView;
 
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -44,6 +46,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView glassesText;
     private TextView photoStageText;
     private TextView transcriptText;
+    /** 0.8.3 — 메인 화면 전체를 감싸는 바깥 스크롤. */
+    private NestedScrollView mainScroll;
     private ScrollView transcriptScroll;
     private Button startButton;
     private Spinner presetSpinner;
@@ -82,6 +86,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         glassesText = findViewById(R.id.glassesText);
         photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
+        mainScroll = findViewById(R.id.mainScroll);
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
         presetSpinner = findViewById(R.id.presetSpinner);
@@ -96,6 +101,36 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         wifiImportButton = findViewById(R.id.wifiImportButton);
         wifiClearButton = findViewById(R.id.wifiClearButton);
         wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
+
+        // 0.8.3 — 메인 화면 스크롤과 안쪽 대화 로그 스크롤이 서로 엇갈리지 않게 한다.
+        // 대화 로그에 스크롤할 내용이 있으면 손가락을 로그가 먼저 맡고, 로그 끝에 닿으면
+        // 남은 움직임이 중첩 스크롤로 바깥 메인 화면으로 넘어간다.
+        if (transcriptScroll != null) {
+            transcriptScroll.setNestedScrollingEnabled(true);
+            transcriptScroll.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    if (mainScroll == null) {
+                        return false;
+                    }
+                    switch (event.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            if (transcriptScroll.canScrollVertically(1)
+                                    || transcriptScroll.canScrollVertically(-1)) {
+                                mainScroll.requestDisallowInterceptTouchEvent(true);
+                            }
+                            break;
+                        case MotionEvent.ACTION_UP:
+                        case MotionEvent.ACTION_CANCEL:
+                            mainScroll.requestDisallowInterceptTouchEvent(false);
+                            break;
+                        default:
+                            break;
+                    }
+                    return false;
+                }
+            });
+        }
 
         if (wifiImportButton != null) {
             wifiImportButton.setOnClickListener(new View.OnClickListener() {

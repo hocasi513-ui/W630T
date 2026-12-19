@@ -1,15 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 0.8.3 — 메인 화면 전체를 NestedScrollView 로 감싸 폴드 펼친 화면·작은 폰에서도
+     아래 끝(대화 카드·[🛑 앱 완전 종료])까지 스크롤할 수 있게 한다. -->
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/mainRoot"
+    android:id="@+id/mainScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
-    android:orientation="vertical"
-    android:paddingStart="20dp"
-    android:paddingTop="14dp"
-    android:paddingEnd="20dp"
-    android:paddingBottom="16dp">
+    android:clipToPadding="false"
+    android:fillViewport="true"
+    android:scrollbars="none">
+
+    <LinearLayout
+        android:id="@+id/mainRoot"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="14dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="28dp">
 
     <!-- ===== 헤더: 우측 아이콘 버튼(기록·도움말·설정) ===== -->
     <!-- 0.7.0 — 왼쪽 상단 "W630T LIVE"·"W630T 라이브" 제목 문구 제거(깔끔한 헤더) -->
@@ -234,23 +244,36 @@
         android:paddingEnd="12dp"
         android:paddingBottom="10dp">
 
-        <androidx.appcompat.widget.AppCompatButton
-            android:id="@+id/wifiImportButton"
-            style="@style/W630T.Button"
+        <!-- 0.8.3 — [📶 안경 사진 가져오기]와 [🗑️ 안경 비우기]를 가로 2열로 나란히 두어 세로 높이를 줄인다. -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:text="@string/main_wifi_import"
-            android:textSize="14sp" />
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
 
-        <!-- 0.8.2 — 안경 내부 메모리 비우기(확인 창을 거쳐 실행) -->
-        <androidx.appcompat.widget.AppCompatButton
-            android:id="@+id/wifiClearButton"
-            style="@style/W630T.Button"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="8dp"
-            android:text="@string/main_wifi_clear"
-            android:textSize="14sp" />
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/wifiImportButton"
+                style="@style/W630T.Button"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:text="@string/main_wifi_import"
+                android:textSize="13sp" />
+
+            <!-- 0.8.2 — 안경 내부 메모리 비우기(확인 창을 거쳐 실행) -->
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/wifiClearButton"
+                style="@style/W630T.Button"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:text="@string/main_wifi_clear"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/wifiImportStatusText"
@@ -377,11 +400,12 @@
     </LinearLayout>
 
     <!-- ===== 하단 실시간 대화/상태 로그 카드 ===== -->
+    <!-- 0.8.3 — 바깥 NestedScrollView 안에서는 weight 로 높이를 나눌 수 없으므로 카드 높이는 내용에 맞추고,
+         안쪽 대화 로그(transcriptScroll)는 minHeight 만큼의 고정 높이에서 따로 스크롤한다. -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:layout_weight="1"
         android:background="@drawable/bg_card"
         android:orientation="vertical"
         android:paddingStart="16dp"
@@ -411,11 +435,12 @@
         <ScrollView
             android:id="@+id/transcriptScroll"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
+            android:layout_height="220dp"
             android:layout_marginTop="8dp"
-            android:layout_weight="1"
             android:fillViewport="true"
-            android:scrollbars="none">
+            android:minHeight="180dp"
+            android:nestedScrollingEnabled="true"
+            android:scrollbars="vertical">
 
             <TextView
                 android:id="@+id/transcriptText"
@@ -438,4 +463,5 @@
         android:text="@string/main_full_exit"
         android:textSize="14sp" />
 
-</LinearLayout>
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>
