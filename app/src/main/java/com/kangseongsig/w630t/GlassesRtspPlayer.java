@@ -52,12 +52,29 @@ public final class GlassesRtspPlayer {
     private static final int QUEUE_CAPACITY = 24;
     private static final long FRAME_PTS_STEP_US = 33_000L;
 
-    private final Surface surface;
+    /** 0.9.4 — 안경 실시간 영상의 실제 해상도(1600×1200). 입력 버퍼가 큰 키프레임을 담을 만큼 넉넉하게 연다. */
+    static final int DECODER_WIDTH = 1600;
+    static final int DECODER_HEIGHT = 1200;
+    /** 0.9.4 — 입력 버퍼 최대 크기(1MiB). 1600×1200 키프레임이 buffer.capacity() 를 넘지 않게 한다. */
+    static final int DECODER_MAX_INPUT_SIZE = 1024 * 1024;
+    /** 0.9.4 — Surface 가 사라졌다 돌아오기를 이만큼 기다린다(접기·화면 전환 등). */
+    static final long SURFACE_WAIT_MS = 2_000L;
+    /** 0.9.4 — 디코더를 다시 맞춘 뒤 출력 한 장 없이 연달아 실패해도 다시 시도해 볼 횟수. */
+    static final int MAX_CONSECUTIVE_DECODER_RESETS = 3;
+    /** 0.9.4 — 한 세션에서 디코더를 다시 맞추는 총 횟수 상한(깜빡이며 무한 재시작 방지). */
+    static final int MAX_SESSION_DECODER_RESETS = 12;
+
+    /** 0.9.4 — SurfaceView 가 접기·펼치기·화면 꺼짐 뒤 새 Surface 를 주면 바꿔 끼운다. */
+    private volatile Surface surface;
     private final Callback callback;
     private final AtomicBoolean active = new AtomicBoolean(false);
     private final AtomicBoolean ended = new AtomicBoolean(false);
     private final AtomicInteger cseq = new AtomicInteger(1);
     private final AtomicInteger rendered = new AtomicInteger();
+    /** 0.9.4 — 디코더를 다시 맞춘 뒤 키프레임을 기다리며 버린 프레임 수(진단용). */
+    private final AtomicInteger skippedUntilKeyframe = new AtomicInteger();
+    /** 0.9.4 — 입력 버퍼보다 커서 건너뛴 프레임 수(진단용). */
+    private final AtomicInteger skippedOversize = new AtomicInteger();
     private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final CountDownLatch firstUnit = new CountDownLatch(1);
     private final Object writeLock = new Object();
@@ -104,8 +121,41 @@ public final class GlassesRtspPlayer {
         return rendered.get();
     }
 
+    /**
+     * 0.9.4 — 디코더가 그릴 화면을 바꾼다. SurfaceView 의 Surface 가 사라지면(null) 죽은 Surface 로
+     * 계속 그리지 않고 코덱을 놓은 채 새 Surface 를 기다린다.
+     */
+    public void updateSurface(Surface newSurface) {
+        Surface old = this.surface;
+        if (old == newSurface) {
+            return;
+        }
+        this.surface = newSurface;
+        Log.i(TAG, "surface updated: " + (newSurface == null ? "null"
+                : (newSurface.isValid() ? "valid" : "invalid")));
+    }
+
+    /** 0.9.4 — 지금 디코더에 넘겨준 Surface(시험용). */
+    Surface currentSurface() {
+        return surface;
+    }
+
+    private boolean isSurfaceUsable() {
+        Surface s = surface;
+        try {
+            return s != null && s.isValid();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     public int packetCount() {
         return packets;
+    }
+
+    /** 0.9.4 — 디코더 복구 뒤 키프레임을 기다리며 버린 프레임 수(진단용). */
+    public int skippedFrames() {
+        return skippedUntilKeyframe.get() + skippedOversize.get();
     }
 
     public long byteCount() {
@@ -228,7 +278,7 @@ public final class GlassesRtspPlayer {
             throw new IOException("중단되었습니다");
         } catch (RuntimeException e) {
             stop();
-            throw new IOException(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            throw new IOException(formatDecoderError(e));
         }
     }
 
@@ -242,18 +292,7 @@ public final class GlassesRtspPlayer {
             } catch (IOException ignored) {
             }
         }
-        MediaCodec c = codec;
-        codec = null;
-        if (c != null) {
-            try {
-                c.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                c.release();
-            } catch (Exception ignored) {
-            }
-        }
+        releaseCodecQuietly();
         Thread r = readerThread;
         if (r != null) {
             r.interrupt();
@@ -418,82 +457,375 @@ public final class GlassesRtspPlayer {
 
     // ---- 디코더 ----
 
+    /** 0.9.4 — 디코더 MediaFormat. 실제 해상도는 SPS 로 디코더가 알아내고(출력 포맷 변경 때 onVideoSize),
+     * 여기서는 1600×1200 입력 버퍼가 키프레임을 담을 만큼 크도록 최대 입력 크기를 지정한다. */
+    static MediaFormat createDecoderFormat() {
+        MediaFormat format = MediaFormat.createVideoFormat("video/avc", DECODER_WIDTH, DECODER_HEIGHT);
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, DECODER_MAX_INPUT_SIZE);
+        return format;
+    }
+
     private void configureDecoder() throws IOException {
+        Surface target = surface;
+        if (target == null || !target.isValid()) {
+            throw new IOException("화면(Surface)이 아직 준비되지 않아 디코더를 열 수 없습니다");
+        }
+        MediaCodec c = null;
         try {
-            // 스트림 실제 해상도는 SPS 로 디코더가 알아낸다(출력 포맷 변경 때 onVideoSize).
-            // 입력 버퍼 용량을 넉넉히 잡도록 1080p 로 먼저 연다.
-            MediaFormat format = MediaFormat.createVideoFormat("video/avc", 1920, 1080);
+            MediaFormat format = createDecoderFormat();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
                 } catch (Exception ignored) {
                 }
             }
-            MediaCodec c = MediaCodec.createDecoderByType("video/avc");
-            c.configure(format, surface, null, 0);
+            c = MediaCodec.createDecoderByType("video/avc");
+            c.configure(format, target, null, 0);
             c.start();
             codec = c;
         } catch (Exception e) {
-            throw new IOException("H.264 디코더를 열지 못했습니다: " + e.getMessage());
+            if (c != null) {
+                try {
+                    c.release();
+                } catch (Exception ignored) {
+                }
+            }
+            throw new IOException("H.264 디코더를 열지 못했습니다: " + formatDecoderError(e));
         }
     }
 
+    private void releaseCodecQuietly() {
+        MediaCodec c = codec;
+        codec = null;
+        if (c != null) {
+            try {
+                c.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                c.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * 0.9.4 — 디코더 루프. CodecException·IllegalStateException·중간 프레임 오류로 스트림 전체를
+     * 바로 끊지 않고, 화면(Surface)이 살아 있으면 코덱을 비우거나 다시 만들어(configureDecoder)
+     * 다음 키프레임부터 이어서 디코딩한다. 다시 맞춰 볼 한도를 넘거나 화면이 돌아오지 않을 때만
+     * 이유를 구체적으로 남기고 멈춘다(빈 "디코더 오류: " 금지).
+     */
     private void decoderLoop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long ptsUs = 0;
+        DecoderRecovery recovery = new DecoderRecovery();
         try {
             while (active.get()) {
+                if (!isSurfaceUsable()) {
+                    // 0.9.4 — 화면이 사라졌다(접기·화면 꺼짐 등). 죽은 Surface 로 계속 그리지 않고 코덱을 놓고 기다린다.
+                    releaseCodecQuietly();
+                    recovery.onSurfaceLost();
+                    Thread.sleep(50);
+                    continue;
+                }
                 MediaCodec c = codec;
                 if (c == null) {
-                    break;
+                    // Surface 가 다시 돌아왔다 — 새 Surface 로 디코더를 다시 연다.
+                    try {
+                        configureDecoder();
+                    } catch (IOException e) {
+                        fail(decoderFailureMessage(formatDecoderError(e) +
+                                " — 화면이 돌아왔지만 디코더를 다시 열지 못했습니다",
+                                recovery.consecutiveResets(), recovery.sessionResets()));
+                        return;
+                    }
+                    recovery.requireKeyframe();
+                    continue;
                 }
-                boolean drained = false;
-                int out = c.dequeueOutputBuffer(info, 0);
-                if (out >= 0) {
-                    c.releaseOutputBuffer(out, true);
-                    drained = true;
-                    if (rendered.incrementAndGet() == 1) {
+                try {
+                    boolean drained = false;
+                    int out = c.dequeueOutputBuffer(info, 0);
+                    if (out >= 0) {
+                        c.releaseOutputBuffer(out, true);
+                        drained = true;
+                        recovery.onRenderedFrame();
+                        if (rendered.incrementAndGet() == 1) {
+                            try {
+                                callback.onFirstFrame();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    } else if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat format = c.getOutputFormat();
+                        if (format.containsKey(MediaFormat.KEY_WIDTH)) {
+                            videoWidth = format.getInteger(MediaFormat.KEY_WIDTH);
+                        }
+                        if (format.containsKey(MediaFormat.KEY_HEIGHT)) {
+                            videoHeight = format.getInteger(MediaFormat.KEY_HEIGHT);
+                        }
                         try {
-                            callback.onFirstFrame();
+                            callback.onVideoSize(videoWidth, videoHeight);
                         } catch (Exception ignored) {
                         }
                     }
-                } else if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    MediaFormat format = c.getOutputFormat();
-                    if (format.containsKey(MediaFormat.KEY_WIDTH)) {
-                        videoWidth = format.getInteger(MediaFormat.KEY_WIDTH);
-                    }
-                    if (format.containsKey(MediaFormat.KEY_HEIGHT)) {
-                        videoHeight = format.getInteger(MediaFormat.KEY_HEIGHT);
-                    }
-                    try {
-                        callback.onVideoSize(videoWidth, videoHeight);
-                    } catch (Exception ignored) {
-                    }
-                }
-                byte[] unit = queue.poll(drained ? 0 : 8, TimeUnit.MILLISECONDS);
-                if (unit != null) {
-                    int inIndex = c.dequeueInputBuffer(10_000);
-                    if (inIndex >= 0) {
-                        ByteBuffer buffer = c.getInputBuffer(inIndex);
-                        if (buffer != null) {
-                            if (unit.length > buffer.capacity()) {
-                                // 버퍼보다 큰 프레임은 잘라 넣지 않고 건너뛴다(다음 키프레임까지 기다린다).
-                                c.queueInputBuffer(inIndex, 0, 0, ptsUs, 0);
-                            } else {
-                                buffer.clear();
-                                buffer.put(unit, 0, unit.length);
-                                ptsUs += FRAME_PTS_STEP_US;
-                                c.queueInputBuffer(inIndex, 0, unit.length, ptsUs, 0);
+                    byte[] unit = queue.poll(drained ? 0 : 8, TimeUnit.MILLISECONDS);
+                    if (unit != null) {
+                        if (recovery.shouldDrop(unit)) {
+                            // 다시 맞춘 뒤에는 참조가 끊긴 P 프레임을 넣지 않고 다음 키프레임까지 기다린다.
+                            skippedUntilKeyframe.incrementAndGet();
+                        } else {
+                            int inIndex = c.dequeueInputBuffer(10_000);
+                            if (inIndex >= 0) {
+                                ByteBuffer buffer = c.getInputBuffer(inIndex);
+                                if (buffer != null) {
+                                    if (unit.length > buffer.capacity()) {
+                                        // 버퍼보다 큰 프레임은 잘라 넣지 않고 건너뛴다(다음 키프레임까지 기다린다).
+                                        c.queueInputBuffer(inIndex, 0, 0, ptsUs, 0);
+                                        recovery.onOversizeFrame();
+                                        skippedOversize.incrementAndGet();
+                                    } else {
+                                        buffer.clear();
+                                        buffer.put(unit, 0, unit.length);
+                                        ptsUs += FRAME_PTS_STEP_US;
+                                        c.queueInputBuffer(inIndex, 0, unit.length, ptsUs, 0);
+                                        recovery.onFrameQueued(unit);
+                                    }
+                                }
                             }
                         }
                     }
+                } catch (MediaCodec.CodecException e) {
+                    if (!active.get()) {
+                        break;
+                    }
+                    String detail = formatDecoderError(e);
+                    Log.w(TAG, "decoder codec error: " + detail);
+                    if (!recoverAfterError(recovery, detail, e)) {
+                        return;
+                    }
+                } catch (IllegalStateException e) {
+                    if (!active.get()) {
+                        break;
+                    }
+                    String detail = formatDecoderError(e);
+                    Log.w(TAG, "decoder state error: " + detail);
+                    if (!recoverAfterError(recovery, detail, e)) {
+                        return;
+                    }
+                } catch (RuntimeException e) {
+                    if (!active.get()) {
+                        break;
+                    }
+                    String detail = formatDecoderError(e);
+                    Log.w(TAG, "decoder runtime error: " + detail);
+                    if (!recoverAfterError(recovery, detail, e)) {
+                        return;
+                    }
                 }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             if (active.get()) {
-                fail("디코더 오류: " + e.getMessage());
+                fail("디코더 오류: " + formatDecoderError(e));
             }
+        }
+    }
+
+    /**
+     * 0.9.4 — 디코더 오류 한 번을 처리한다. 다시 맞춰 볼 수 있으면 코덱을 비우거나(transient) 새로 만들어
+     * 다음 키프레임부터 이어 간다. 한도를 넘었거나 화면이 끝내 돌아오지 않으면 이유를 남기고 멈춘다.
+     *
+     * @return 계속 디코딩할 수 있으면 true, 스트림을 멈췄으면 false
+     */
+    private boolean recoverAfterError(DecoderRecovery recovery, String detail, Throwable error) {
+        if (!recovery.onFailure()) {
+            fail(decoderFailureMessage(detail, recovery.consecutiveResets(), recovery.sessionResets()));
+            return false;
+        }
+        if (!isSurfaceUsable()) {
+            boolean restored = awaitSurfaceUsable(SURFACE_WAIT_MS);
+            if (!active.get()) {
+                return false;
+            }
+            if (!restored) {
+                fail(decoderFailureMessage(detail
+                        + " — 화면(Surface)이 사라져 디코딩을 이어 갈 수 없습니다",
+                        recovery.consecutiveResets(), recovery.sessionResets()));
+                return false;
+            }
+        }
+        MediaCodec c = codec;
+        boolean flushed = false;
+        if (c != null && error instanceof MediaCodec.CodecException
+                && ((MediaCodec.CodecException) error).isTransient()) {
+            // 일시적(transient) 오류 — 먼저 코덱을 비워(flush) 다음 키프레임부터 이어 볼 수 있으면 그렇게 한다.
+            try {
+                c.flush();
+                flushed = true;
+            } catch (RuntimeException flushError) {
+                Log.w(TAG, "decoder flush failed: " + formatDecoderError(flushError));
+            }
+        }
+        if (!flushed) {
+            releaseCodecQuietly();
+            try {
+                configureDecoder();
+            } catch (IOException configureError) {
+                fail(decoderFailureMessage(detail + " → " + formatDecoderError(configureError),
+                        recovery.consecutiveResets(), recovery.sessionResets()));
+                return false;
+            }
+        }
+        queue.clear();
+        recovery.requireKeyframe();
+        Log.i(TAG, "decoder recovered (" + recovery.describe() + "): " + detail);
+        return true;
+    }
+
+    private boolean awaitSurfaceUsable(long timeoutMs) {
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (active.get() && System.nanoTime() < deadline) {
+            if (isSurfaceUsable()) {
+                return true;
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return isSurfaceUsable();
+    }
+
+    /**
+     * 0.9.4 — 디코더 오류를 화면에 보여 줄 한 줄로 바꾼다. e.getMessage() 가 null 이어도 빈 문자열이
+     * 되지 않게 예외 이름을 쓰고, MediaCodec.CodecException 은 errorCode·recoverable·transient·
+     * diagnosticInfo 를 함께 남긴다.
+     */
+    static String formatDecoderError(Throwable e) {
+        return formatDecoderError(e, 0);
+    }
+
+    private static String formatDecoderError(Throwable e, int depth) {
+        if (e == null) {
+            return "알 수 없는 오류";
+        }
+        if (e instanceof MediaCodec.CodecException) {
+            MediaCodec.CodecException ce = (MediaCodec.CodecException) e;
+            String formatted = formatCodecError(ce.getMessage(), ce.getErrorCode(), ce.isRecoverable(),
+                    ce.isTransient(), ce.getDiagnosticInfo());
+            return appendCause(formatted, ce.getCause(), ce, depth);
+        }
+        String name = e.getClass().getSimpleName();
+        if (name == null || name.isEmpty()) {
+            name = e.getClass().getName();
+        }
+        String message = e.getMessage();
+        String formatted = message == null || message.trim().isEmpty()
+                ? name : name + ": " + message.trim();
+        return appendCause(formatted, e.getCause(), e, depth);
+    }
+
+    private static String appendCause(String formatted, Throwable cause, Throwable self, int depth) {
+        if (cause == null || cause == self || depth >= 3) {
+            return formatted;
+        }
+        String causeText = formatDecoderError(cause, depth + 1);
+        if (causeText.isEmpty() || formatted.contains(causeText)) {
+            return formatted;
+        }
+        return formatted + " ← " + causeText;
+    }
+
+    /** MediaCodec.CodecException 한 건을 사람이 읽는 한 줄로 만든다. */
+    static String formatCodecError(String message, int errorCode, boolean recoverable,
+                                   boolean isTransient, String diagnosticInfo) {
+        StringBuilder sb = new StringBuilder("CodecException");
+        sb.append(" (errorCode=").append(errorCode)
+                .append(", recoverable=").append(recoverable)
+                .append(", transient=").append(isTransient);
+        String diag = diagnosticInfo == null ? "" : diagnosticInfo.trim();
+        if (!diag.isEmpty()) {
+            sb.append(", diagnostic=").append(diag);
+        }
+        sb.append(')');
+        String msg = message == null ? "" : message.trim();
+        if (!msg.isEmpty()) {
+            sb.append(": ").append(msg);
+        }
+        return sb.toString();
+    }
+
+    /** 0.9.4 — 최종 실패 문구. 이유가 비어 있지 않게 보장하고 복구 시도 횟수를 함께 남긴다. */
+    static String decoderFailureMessage(String detail, int consecutiveResets, int sessionResets) {
+        String reason = detail == null || detail.trim().isEmpty() ? "알 수 없는 오류" : detail.trim();
+        return "디코더 오류: " + reason + " (복구 " + sessionResets + "회 시도 후 중단 · 연속 "
+                + consecutiveResets + "회)";
+    }
+
+    /**
+     * 0.9.4 — 디코더 재시도 횟수와 "다음 키프레임부터" 규칙을 한 곳에 모은다.
+     */
+    static final class DecoderRecovery {
+        private int consecutiveResets;
+        private int sessionResets;
+        private boolean awaitingKeyframe;
+
+        int consecutiveResets() {
+            return consecutiveResets;
+        }
+
+        int sessionResets() {
+            return sessionResets;
+        }
+
+        boolean awaitingKeyframe() {
+            return awaitingKeyframe;
+        }
+
+        /** 오류 한 번을 기록한다. 연속 3회·세션 12회 안이면 다시 맞춰 볼 수 있다(true). */
+        boolean onFailure() {
+            consecutiveResets++;
+            sessionResets++;
+            awaitingKeyframe = true;
+            return consecutiveResets <= MAX_CONSECUTIVE_DECODER_RESETS
+                    && sessionResets <= MAX_SESSION_DECODER_RESETS;
+        }
+
+        /** 출력 버퍼를 하나 화면에 냈다 — 연속 실패 횟수를 0으로 되돌린다. */
+        void onRenderedFrame() {
+            consecutiveResets = 0;
+        }
+
+        /** 다시 맞춘 뒤에는 SPS/PPS 가 붙은 키프레임부터 넣어야 한다. 키프레임이 아니면 버린다. */
+        boolean shouldDrop(byte[] unit) {
+            return awaitingKeyframe && !LivePreviewProtocol.isKeyframe(unit);
+        }
+
+        /** 디코더에 프레임을 넣었다. 키프레임을 넣으면 다시 키프레임을 기다리지 않는다. */
+        void onFrameQueued(byte[] unit) {
+            if (LivePreviewProtocol.isKeyframe(unit)) {
+                awaitingKeyframe = false;
+            }
+        }
+
+        /** 버퍼 용량보다 커서 건너뛴 프레임 — 참조가 끊겼으니 다음 키프레임부터 다시 시작한다. */
+        void onOversizeFrame() {
+            awaitingKeyframe = true;
+        }
+
+        void requireKeyframe() {
+            awaitingKeyframe = true;
+        }
+
+        void onSurfaceLost() {
+            awaitingKeyframe = true;
+        }
+
+        String describe() {
+            return "연속 " + consecutiveResets + "회, 세션 " + sessionResets + "회";
         }
     }
 
@@ -590,6 +922,9 @@ public final class GlassesRtspPlayer {
     }
 
     private void fail(String reason) {
+        if (!active.get()) {
+            return;
+        }
         if (!ended.compareAndSet(false, true)) {
             return;
         }

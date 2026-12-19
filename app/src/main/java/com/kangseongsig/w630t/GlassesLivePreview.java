@@ -153,7 +153,7 @@ public final class GlassesLivePreview {
     public static void setSurface(Surface surface) {
         Worker worker = current;
         if (worker != null) {
-            worker.surface = surface;
+            worker.onSurface(surface);
         }
     }
 
@@ -251,6 +251,18 @@ public final class GlassesLivePreview {
                 }
             }
             interrupt();
+        }
+
+        /**
+         * 0.9.4 — SurfaceView 가 Surface 를 새로 주거나(접기→펼치기·화면 켜짐) 사라졌을 때(null).
+         * 이미 재생 중인 GlassesRtspPlayer 에도 알려 죽은 Surface 로 계속 그리지 않게 한다.
+         */
+        void onSurface(Surface newSurface) {
+            surface = newSurface;
+            GlassesRtspPlayer p = player;
+            if (p != null) {
+                p.updateSurface(newSurface);
+            }
         }
 
         @Override
@@ -1637,6 +1649,11 @@ public final class GlassesLivePreview {
                         }
                     });
                     player = p;
+                    // 0.9.4 — 플레이어를 만든 직후 최신 Surface 를 다시 맞춘다(그 사이 바뀌었을 수 있다).
+                    Surface latest = surface;
+                    if (latest != null) {
+                        p.updateSurface(latest);
+                    }
                     if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
                         diag("RTSP 연결 성공: " + url);
                         stage(4, app.getString(R.string.live_stage_playing), url);

@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.3)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.4)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🛠️ 안경 영상 디코더 복구 · 오픈이어 안경 에코 잠금 (0.9.4)** | ① **디코더 복구** — 0.9.3 실기기(Galaxy Z Fold + W630T_A3E2)에서 `안경 영상이 끊어졌습니다. (디코더 오류: )` 처럼 원인 없는 빈 오류로 영상이 끊기던 문제를 고쳤습니다. `MediaCodec.CodecException`·`IllegalStateException`·중간 프레임 오류로 스트림 전체를 바로 끊지 않고, 화면이 살아 있으면 코덱을 비우거나(transient) `configureDecoder()` 로 새로 만들어 **다음 키프레임(SPS/PPS 포함)부터** 이어서 디코딩합니다(연속 3회·세션 12회까지). 오류 문구는 예외 이름·메시지·`CodecException` 의 `errorCode`/`recoverable`/`transient`/`diagnosticInfo` 를 함께 남겨 빈 `(디코더 오류: )` 가 다시 나오지 않습니다. 디코더 포맷은 `1600×1200` + `KEY_MAX_INPUT_SIZE=1MiB` 로 큰 키프레임이 `buffer.capacity()` 를 넘지 않게 했습니다. ② **Surface 수명** — Z 폴드를 접거나 펴거나 화면을 꺼도 액티비티를 다시 만들지 않고(`configChanges`), `surfaceDestroyed`→`surfaceCreated` 때 `GlassesLivePreview.setSurface()` 가 재생 중인 `GlassesRtspPlayer` 에 새 Surface 를 알려 죽은 Surface 로 그리지 않습니다. ③ **오픈이어 안경 에코 루프 수정** — 라이브 대화 중 W630T 오픈이어 스피커 소리가 바로 옆 안경 마이크로 들어가 Gemini 가 같은 문장(`잘 보살피면서 / 천천히 회복하시길` → `몸과 마음` → 같은 문장)을 반복하던 문제를 막기 위해, `routedToGlasses` 일 때도 모델 발화·잔향 꼬리(350ms) 동안 업링크 마이크를 잠급니다(`MicDiagnostics.isEchoRiskOutput`). 귀에 꽂는 블루투스 이어폰은 종전처럼 풀듀플렉스입니다 |
 | **🎙️ 안경 실시간 화면 + Gemini 라이브 대화 (0.9.3)** | 📡 안경 실시간 화면에서 **[🎙️ 라이브 대화]** 토글을 누르면 안경 RTSP 화면을 보면서 Gemini 와 말로 대화합니다. ① 영상이 나온 뒤 버튼이 [🛑 라이브 종료] 로 바뀌고, 1.8초마다 `SurfaceView` 를 `PixelCopy` 로 캡처(이전 캡처가 끝나지 않았거나 Live 미준비면 건너뜀)해 최대 **640px 폭**(비율 유지) · **JPEG 품질 75** 로 압축, `LiveSessionService.sendGlassesFrame()` → `GeminiLiveClient.sendVideoFrame()` 으로 📷 폰 카메라와 같은 `realtimeInput.video` 경로로 보냄 ② 화면 아래 한 줄에 `🎙️ 라이브 연결 중...` → `🎙️ 라이브 대화 중 · (최신 답변)` / `듣는 중…` / 오류 표시 ③ API 키가 없으면 안내, `RECORD_AUDIO` 권한이 없으면 요청 후 허용되면 이어서 시작 ④ 라이브 전 `bindProcessToNetwork(null)` 로 기본망(5G/LTE)을 되돌려 WebSocket 이 5G/LTE 로 나가고 RTSP 소켓은 안경 핫스팟에 그대로 ⑤ `LiveSessionService` 는 `GlassesBle.destroy()`·`GlassesLivePreview.stop()` 를 부르지 않고, 이 화면에서 연 라이브 세션만 종료 ⑥ [🛑 라이브 종료] · [■ 종료] · 오류 · `onDestroy()` 에서 프레임 타이머 정지 + (이 화면에서 연) `ACTION_STOP` + `GlassesLivePreview.stop()` |
 | **📡 안경 실시간 화면 RTSP 연결·진단 수정 (0.9.2)** | 0.9.1 실기기 스크린샷에서 `02 01 14 02` → 핫스팟 `W630T_B9658943A3E2` → `192.168.31.1` 연결까지 성공했는데 RTSP 시도 오류가 진단에 하나도 안 보이고 25초 Wi-Fi Direct 대기까지 겹쳐 실패했습니다. ① `GlassesRtspPlayer` — OPTIONS 실패로 중단하지 않고, `Range: npt=0.000-` 추가, SETUP 응답 Transport 검사, 핸드셰이크 3초→7초·첫 패킷 6초→8초, `RTSP DESCRIBE 404 (Not Found)`처럼 응답 이유를 그대로 표시. ② `LivePreviewProtocol.parseSdp` — live555/Allwinner SDP의 `a=control:track1` 을 `rtsp://…/ch0/track1` 로 붙이도록 수정(기존 `URI.resolve` 는 `ch0` 를 떼어 버려 `…/track1` 이 됐음), 트랙 control 이 없으면 공통 주소로 대체. ③ RTSP 후보 확장(8554 `ch0`·`live`·`stream`·`h264`·`testH264VideoStreamer`, 554 `testH264VideoStreamer`·`ch0`·`live`·`stream`·`h264`·`video`·`/`). ④ 소켓 바인딩 — `Network.getSocketFactory()`·`Network.bindSocket()` 에 더해, 사진 가져오기에서 실기기로 검증된 **`bindProcessToNetwork()`** 경로를 추가하고 재생 시작·정리 때 반드시 원복. ⑤ 안경 IP 후보를 핫스팟 대역(192.168.31.x)으로 한정하고, 붙은 직후 IPv4가 올라올 때까지 잠깐 대기. ⑥ 모든 RTSP 주소가 실패하면 **TCP 포트(80·443·554·1935·5000·8000·8080·8081·8554·8888·9000)를 600ms 병렬 검사**해 열린 포트를 진단에 남기고 열린 새 포트에서도 RTSP 경로 시도. ⑦ 시도한 모든 RTSP 주소와 정확한 오류(`ECONNREFUSED`·`ETIMEDOUT`·`RTSP DESCRIBE 404` 등)를 진단과 오류 상세에 남기고, 오류 상세를 화면 진단 **맨 위**에 두며 진단 칸을 12줄 안에서 스크롤되게 함. ⑧ 핫스팟에 붙어 안경 IP까지 확인했으면 25초 Wi-Fi Direct 폴백을 건너뜀. ⑨ 3초마다 오는 `0x73 0x0B` 온도 알림(30→44°C)은 종류별로 처음 한 번만 기록하고 반복은 생략 |
 | **📡 안경 실시간 화면 AP 모드 (0.9.1)** | W630T_A3E2 실기기에서 0.9.0 의 Wi-Fi Direct(`02 01 14 01`) 피어가 25초 동안 나타나지 않아, 실시간 화면을 **AP 핫스팟 모드(`02 01 14 02`)** 로 먼저 엽니다. ① BLE `0x41` 로 `02 01 14 02` 전송 + 5초마다 `syncHeartBeat(4)` ② 안경이 `0x41` 로 알려 주는 핫스팟 이름·비밀번호(`02 01 14 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>`, 전송 모드 형식 `02 01 04 …` 도 허용)를 받고, 알림이 없으면 벤더 규칙 이름(`<이름>_<MAC>`) + 기본 비밀번호 `123456789` 로 시도 ③ 사진 가져오기와 같은 `WifiNetworkSpecifier` + `ConnectivityManager.requestNetwork()` 로 핫스팟에 붙되 **5G/LTE 기본망은 건드리지 않고** `Network.getSocketFactory()` 로 만든 소켓만 핫스팟에 묶음 ④ 안경 IP 는 BLE `0x73 0x08` 알림 → 핫스팟 게이트웨이 → `192.168.31.1`·`192.168.43.1`·`192.168.4.1` 순서로 후보를 만들어 `rtsp://<ip>:8554/ch0` → `:554/testH264VideoStreamer` 순서로 연결 ⑤ 실패하면 `02 01 15 02`·`02 01 09` 로 AP 모드를 닫고 Wi-Fi Direct(`02 01 14 01`)로 자동 폴백 ⑥ 시작 중 받은 `0x41`·`0x73` BLE 알림 원문을 16진수로 화면 진단에 기록(최대 40개·각 48바이트까지). **[■ 종료]**·화면 닫힘 시 `02 01 15 02` + `02 01 09` + `02 01 15 01` 전송 · `NetworkCallback` 해제 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다 |
@@ -218,7 +219,20 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금)
+
+### 0.9.4 — 안경 영상 디코더 복구 · 빈 오류 수정 · 오픈이어 안경 에코 루프 잠금
+
+실기기 `W630T_A3E2`(Galaxy Z Fold)에서 0.9.3 을 쓰다가 두 가지 문제가 보고됐습니다.
+
+1. **디코더 오류로 영상이 끊김** — 화면에 `안경 영상이 끊어졌습니다. (디코더 오류: )` 가 떴습니다. `MediaCodec` 이 `e.getMessage()` 가 `null` 인 예외(`CodecException` 등)를 던지면 이유가 빈 문자열이 되고, `decoderLoop()` 이 어떤 예외든 곧바로 스트림 전체를 끝냈습니다.
+   - `GlassesRtspPlayer.decoderLoop()` 는 이제 `CodecException`(transient·recoverable) · `IllegalStateException` · 중간 프레임 오류(`RuntimeException`)에 대해 스트림을 바로 끊지 않고 복구합니다. transient 면 코덱을 `flush()` 해 보고, 아니면 `release` 뒤 `configureDecoder()` 로 새로 만듭니다. 복구 뒤에는 `DecoderRecovery` 가 다음 **키프레임(`LivePreviewProtocol.isKeyframe`)** 이 들어올 때까지 P 프레임을 버리고, SPS/PPS 가 붙은 키프레임부터 다시 디코딩합니다. 출력 버퍼를 한 장 그리면 연속 실패 횟수가 0 으로 돌아가고, 한도는 **연속 3회 · 세션 12회**입니다.
+   - 오류 문구는 `formatDecoderError()` 로 `e.getClass().getSimpleName()`, 메시지, `MediaCodec.CodecException` 이면 `errorCode`·`recoverable`·`transient`·`diagnosticInfo`·원인 예외까지 한 줄로 만듭니다. 메시지가 `null` 이어도 `IllegalStateException`, `CodecException (errorCode=1100, recoverable=…, transient=…)` 처럼 비어 있지 않습니다. 최종 실패 문구에는 복구 시도 횟수도 붙습니다(`디코더 오류: … (복구 N회 시도 후 중단 · 연속 M회)`).
+   - `configureDecoder()` 는 `MediaFormat.createVideoFormat("video/avc", 1600, 1200)` + `KEY_MAX_INPUT_SIZE = 1MiB` 로 열고, 그래도 `buffer.capacity()` 보다 큰 프레임은 잘라 넣지 않고 건너뛰며 다음 키프레임을 기다립니다.
+2. **Z 폴드 접기·화면 꺼짐과 Surface 수명** — `GlassesLivePreviewActivity` 는 `surfaceCreated`/`surfaceChanged` 에서 SurfaceHolder 의 유효한 Surface 를, `surfaceDestroyed` 에서 `null` 을 `GlassesLivePreview.setSurface()` 로 넘깁니다(작업이 바쁜 경우로 한정하지 않음). `GlassesLivePreview` 의 작업 스레드는 이를 재생 중인 `GlassesRtspPlayer.updateSurface()` 로 전달합니다. Surface 가 사라지면 디코더 루프는 코덱을 놓고 50ms 마다 돌아오기를 기다리다가, 새 Surface 가 오면 그 위에 `configureDecoder()` 로 다시 열고 다음 키프레임부터 이어 그립니다(2초 안에 돌아오지 않으면 화면이 사라졌다는 이유를 남기고 멈춤). 접기/펼치기 때 액티비티가 아예 다시 만들어지지 않도록 Manifest 의 `GlassesLivePreviewActivity` 에 `configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"` 를 넣었습니다.
+3. **오픈이어 안경 에코 루프** — 라이브 대화 중 W630T 오픈이어 스피커로 나온 제니 목소리가 바로 옆 안경 마이크로 들어가 `AI: 잘 보살피면서 / 천천히 회복하시길` → `나: 몸과 마음` → `AI: 몸과 마음 모두 / 잘 보살피면서 / 천천히 회복하시길` 처럼 Gemini 가 자기 말을 다시 듣고 같은 문장을 반복했습니다.
+   - 0.7.5 의 업링크 잠금은 폰 스피커(`isPhoneSpeakerOutput`)일 때만 동작했고, 안경 라우팅(`routedToGlasses`)은 하드웨어 에코 제거가 된다고 보고 풀어 두었습니다. W630T 는 귀를 막지 않는 오픈이어 스피커라 이 가정이 맞지 않았습니다.
+   - `MicDiagnostics.isEchoRiskOutput(routedToGlasses, forceSpeaker, interpreterToCounterpart, bluetoothEarphonesOutput)` 을 추가해 **안경 라우팅도 에코 위험 출력**으로 봅니다. `LiveSessionService.refreshUplinkMute()` 는 `isPhoneSpeakerOutput` 대신 이 판단을 써서 `routedToGlasses` 일 때도 `modelSpeaking || echoTail` 동안 `engine.setUplinkMuted(true)` 를 부릅니다(모델 발화가 끝나고 잔향 꼬리 350ms 뒤 다시 염). 귀에 꽂는 블루투스 이어폰은 종전처럼 풀듀플렉스입니다.
 
 ### 0.9.3 — 안경 실시간 화면 + 🎙️ Gemini Live (안경 화면을 보며 음성 대화)
 
@@ -314,6 +328,16 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.4)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **331개 전부 통과** (0.9.3의 316개 + `GlassesRtspPlayerTest` 13개 + `GlassesLivePreviewUiTest` 1개 + `EchoFixTest` 순증 1개), 실패 0·건너뜀 0
+  - `GlassesRtspPlayerTest` (13개, Robolectric): 빈 메시지·공백 메시지·`CodecException`·중첩 원인에서도 빈 오류 문구가 나오지 않음(`formatDecoderError`), `CodecException` 의 `errorCode`/`recoverable`/`transient`/`diagnosticInfo` 표시(`formatCodecError`, 실제 `CodecException` 인스턴스에서 값 읽기), 최종 실패 문구와 시도 횟수, 연속 3회 한도·화면 출력 뒤 연속 횟수 초기화·세션 12회 상한, 복구 뒤 키프레임까지 P 프레임 건너뜀(`DecoderRecovery`), 버퍼 초과 프레임 뒤 키프레임 대기, `1600×1200` + `KEY_MAX_INPUT_SIZE=1MiB` 디코더 포맷, `updateSurface` 교체·null, `GlassesLivePreviewActivity` 의 `configChanges`(screenSize·smallestScreenSize·screenLayout·orientation)
+  - `EchoFixTest` (10개, 재작성): 폰 스피커 발화 중 잠금 유지, **오픈이어 안경 라우팅에서도 발화 중·잔향 꼬리 동안 잠금(0.9.4)**, 블루투스 이어폰 풀듀플렉스 유지, 폰 스피커 강제·통역 상대방 출력 잠금, 다른 앱 마이크 사용 중 잠금
+  - `GlassesLivePreviewUiTest` (2개): 기존 오류·재시도·종료 시험 + `surfaceCreated`/`surfaceChanged`/`surfaceDestroyed` 콜백 뒤에도 액티비티가 살아 있음
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.3과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.4`, `versionCode 31`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.4.apk` — **56,133,879바이트**(64MiB 상한보다 10,974,985바이트 아래), SHA-256 `0715e49c6049b45c5deec41836682b5a102e8c13aa6c8f5a3649dee281b3d1af`
+- **실기기 미검증**: 실제 W630T_A3E2 + Z Fold 에서 ① 디코더 오류 뒤 키프레임 복구와 잘못된 해상도·오류 코드가 새 문구에 어떻게 찍히는지, ② 접기/펼치기·화면 꺼짐 뒤 Surface 재연결로 영상이 이어지는지, ③ 라이브 대화 중 제니 목소리 반복이 멈추고 안경 마이크 잠금 뒤 사용자가 다시 말을 걸면 정상 인식되는지는 설치 후 확인이 필요합니다.
 
 
 ## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)

@@ -10,10 +10,14 @@ import org.robolectric.annotation.Config;
 
 /**
  * 0.7.5 — 폰 스피커 에코 자가-끼어듦 방지 검증.
+ * 0.9.4 — 오픈이어 안경(W630T) 스피커 에코 루프 방지 검증 추가.
  *
  * <p>폰 스피커로 제니 목소리가 나가는 중에는 마이크 업링크를 잠가, 그 소리가 폰 마이크로
  * 되돌아가 Gemini 가 사용자 말 끊기(interrupted)로 오인하지 않게 한다.
- * 반대로 안경으로 대화할 때는 하드웨어 에코 제거가 동작하므로 풀듀플렉스(말 끊기 가능)를 유지한다.
+ * 0.9.4 부터는 <b>안경의 오픈이어 스피커</b>도 마이크 바로 옆이라 모델 발화 중 업링크를 잠근다
+ * (W630T 에서 {@code AI: 잘 보살피면서 / 천천히 회복하시길 → 나: 몸과 마음 → AI: 같은 문장}
+ * 처럼 Gemini 가 자기 말을 다시 듣고 같은 문장을 반복하던 에코 루프 수정).
+ * 반대로 귀에 꽂는 블루투스 이어폰(Buds 등)으로 들을 때는 풀듀플렉스를 유지한다.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -21,79 +25,96 @@ public class EchoFixTest {
 
     @Test
     public void phoneSpeakerFreeConversationMutesUplinkWhileModelSpeaking() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                false, false, false);
-        assertTrue("폰 스피커 자유 대화: 소리는 폰 스피커로 나간다", phoneOut);
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                false, false, false, false);
+        assertTrue("폰 스피커 자유 대화: 소리는 폰 스피커로 나간다", echoRisk);
         assertTrue("제니 목소리가 나오는 동안에는 업링크를 잠근다",
-                MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
     }
 
     @Test
-    public void glassesConversationStaysFullDuplexWhileModelSpeaking() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, false, false);
-        assertFalse("안경으로 대화 중: 소리는 안경 스피커로 나간다", phoneOut);
-        assertFalse("안경 라우팅에서는 제니 목소리 중에도 업링크를 열어 둔다(말 끊기 가능)",
-                MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+    public void openEarGlassesMutesUplinkWhileModelSpeaking() {
+        // 0.9.4 — 안경 라우팅은 '폰 스피커' 출력은 아니지만, 오픈이어 스피커라 에코 위험 출력이다.
+        assertFalse("안경으로 대화 중: 소리는 폰 스피커로 나가지 않는다",
+                MicDiagnostics.isPhoneSpeakerOutput(true, false, false));
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(true, false, false, false);
+        assertTrue("오픈이어 안경 스피커는 에코 위험 출력이다(0.9.4)", echoRisk);
+        assertTrue("안경 라우팅에서도 제니 목소리 중에는 업링크를 잠근다(같은 말 반복 루프 방지)",
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
+        assertTrue("말이 끝난 뒤 잔향 꼬리 동안에도 잠근다",
+                MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+        assertFalse("발화가 끝나고 잔향까지 지나면 다시 연다",
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, false));
     }
 
     @Test
     public void driveModeOnPhoneSpeakerUsesTheSameEchoLock() {
         // 운전 모드도 자유 대화와 같은 경로 판단을 쓴다(모드와 무관하게 폰 스피커면 잠금).
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                false, false, false);
-        assertTrue(MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                false, false, false, false);
+        assertTrue(MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
     }
 
     @Test
     public void forceSpeakerLocksUplinkEvenWhenGlassesAreRouted() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, true, false);
-        assertTrue("안경 라우팅이어도 폰 스피커 강제면 폰 스피커로 나간다", phoneOut);
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                true, true, false, false);
+        assertTrue("안경 라우팅이어도 폰 스피커 강제면 폰 스피커로 나간다", echoRisk);
         assertTrue("폰 스피커 강제 중 모델 발화에는 업링크를 잠근다",
-                MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
     }
 
     @Test
     public void interpreterCounterpartOutputOnPhoneSpeakerAlsoLocks() {
         // 대면 통역에서 내 말의 외국어 번역은 안경 연결 중에도 폰 스피커(미디어)로 나간다.
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, false, true);
-        assertTrue("통역 상대용 출력은 폰 스피커", phoneOut);
-        assertTrue(MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                true, false, true, false);
+        assertTrue("통역 상대용 출력은 폰 스피커", echoRisk);
+        assertTrue(MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
 
-        // 반대로 상대 말의 한국어 번역(내 귀, 안경)은 잠그지 않는다.
-        boolean earOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, false, false);
-        assertFalse(MicDiagnostics.uplinkMuted(true, false, earOut, false));
+        // 반대로 상대 말의 한국어 번역(내 귀, 안경)도 0.9.4 부터는 오픈이어 안경 스피커 에코 위험이다.
+        boolean glassesOut = MicDiagnostics.isEchoRiskOutput(true, false, false, false);
+        assertTrue("오픈이어 안경 스피커로 나가는 번역도 에코 위험", glassesOut);
+        assertTrue(MicDiagnostics.uplinkMuted(true, false, glassesOut, false));
     }
 
     @Test
     public void echoTailKeepsPhoneUplinkMutedAfterModelSpeechEnds() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                false, false, false);
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                false, false, false, false);
         // turnComplete 직후: modelSpeaking=false 이지만 echoTail 이 남아 있다.
         assertTrue("잔향 꼬리 동안에도 업링크를 잠근다",
-                MicDiagnostics.uplinkMuted(false, true, phoneOut, false));
+                MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
         // 꼬리 시간이 지나면 다시 연다.
         assertFalse("잔향까지 끝나면 폰 스피커 대화에서도 업링크를 연다",
-                MicDiagnostics.uplinkMuted(false, false, phoneOut, false));
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, false));
     }
 
     @Test
-    public void echoTailDoesNotBlockGlassesConversation() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, false, false);
-        assertFalse(MicDiagnostics.uplinkMuted(false, true, phoneOut, false));
+    public void echoTailAlsoKeepsOpenEarGlassesUplinkMuted() {
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(true, false, false, false);
+        assertTrue("안경 대화에서도 잔향 꼬리 동안 업링크를 잠근다",
+                MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+    }
+
+    @Test
+    public void inEarBluetoothEarphonesStayFullDuplex() {
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(false, false, false, true);
+        assertFalse("귀에 꽂는 블루투스 이어폰은 에코 위험 출력이 아니다", echoRisk);
+        assertFalse("이어폰으로 들을 때는 제니 말 중에도 업링크를 연다",
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
+        assertFalse(MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+        // 안경 라우팅이 이어폰보다 우선이면 실제로는 안경 스피커로 나가므로 잠근다.
+        assertTrue("안경 라우팅 중에는 이어폰이 연결돼 있어도 에코 위험",
+                MicDiagnostics.isEchoRiskOutput(true, false, false, true));
     }
 
     @Test
     public void otherAppUsingMicStillLocksOnGlassesRoute() {
-        boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
-                true, false, false);
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(true, false, false, false);
         assertTrue("다른 앱 통화/녹음 중에는 경로와 무관하게 잠근다",
-                MicDiagnostics.uplinkMuted(false, false, phoneOut, true));
-        assertTrue(MicDiagnostics.uplinkMuted(true, true, phoneOut, true));
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, true));
+        assertTrue(MicDiagnostics.uplinkMuted(true, true, echoRisk, true));
     }
 
     @Test

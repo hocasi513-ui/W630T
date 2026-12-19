@@ -7,6 +7,8 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.app.Application;
 import android.os.Looper;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -104,5 +106,28 @@ public class GlassesLivePreviewUiTest {
             Thread.sleep(20);
         }
         assertTrue("종료 뒤 작업이 정리된다", !GlassesLivePreview.isBusy());
+    }
+
+    /**
+     * 0.9.4 — Z 폴드 접기·화면 꺼짐으로 SurfaceView 의 Surface 가 사라졌다 다시 생길 때
+     * (surfaceDestroyed → surfaceCreated/surfaceChanged) 액티비티가 죽지 않고 콜백을 그대로 받는다.
+     */
+    @Test
+    public void surfaceCallbacksDestroyAndRecreateDoNotCrash() throws Exception {
+        ActivityController<GlassesLivePreviewActivity> controller =
+                Robolectric.buildActivity(GlassesLivePreviewActivity.class).setup();
+        GlassesLivePreviewActivity activity = controller.get();
+        SurfaceView view = activity.findViewById(R.id.liveSurfaceView);
+        assertNotNull("SurfaceView 가 있다", view);
+        SurfaceHolder holder = view.getHolder();
+        activity.surfaceCreated(holder);
+        activity.surfaceChanged(holder, 0, 1080, 1920);
+        activity.surfaceDestroyed(holder);
+        // 작업이 없을 때도 setSurface(null) 은 아무 일 없이 지나는지
+        GlassesLivePreview.setSurface(null);
+        activity.surfaceCreated(holder);
+        activity.surfaceChanged(holder, 0, 720, 1080);
+        assertTrue("Surface 콜백 뒤에도 화면이 살아 있다", !activity.isFinishing());
+        controller.pause().stop().destroy();
     }
 }

@@ -109,10 +109,12 @@
             android:label="@string/interp_title"
             android:theme="@style/Theme.W630T" />
 
-        <!-- 0.9.0 — 📡 안경 실시간 화면 (베타) -->
+        <!-- 0.9.0 — 📡 안경 실시간 화면 (베타). 0.9.4 — Z 폴드를 접거나 펼쳐도 액티비티를 다시 만들지 않고
+             SurfaceView 의 Surface 만 새로 받아 RTSP 재생을 이어 가게 한다. -->
         <activity
             android:name=".GlassesLivePreviewActivity"
             android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
             android:label="@string/live_title"
             android:theme="@style/Theme.W630T" />
 

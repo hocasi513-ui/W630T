@@ -1290,20 +1290,20 @@ public class LiveSessionService extends Service {
     }
 
     /**
-     * 0.7.5 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
+     * 0.9.4 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
      * <ol>
-     *   <li>소리가 <b>폰 스피커</b>로 나가고(폰 경로 · 폰 스피커 강제 · 통역 상대용 미디어 출력) 있고
-     *       모델이 말하는 중이거나 잔향 꼬리(약 350ms)가 남았을 때 — 모든 모드 공통</li>
+     *   <li>소리가 <b>에코 위험 출력</b>으로 나가고(<b>폰 스피커</b>: 폰 경로 · 폰 스피커 강제 · 통역 상대용 미디어 출력,
+     *       또는 <b>오픈이어 안경 스피커</b>: 라우팅됨) 모델이 말하는 중이거나 잔향 꼬리(약 350ms)가 남았을 때
+     *       — 모든 모드 공통. 0.9.4: W630T 같은 오픈이어 안경은 다리 스피커가 안경 마이크 바로 옆이라
+     *       제니 목소리가 마이크로 들어가 같은 문장을 반복하는 에코 루프를 만들기 때문에, 안경으로
+     *       대화할 때도 모델 발화 중에는 업링크를 잠근다</li>
      *   <li>{@link AudioYieldGuard#isBusyNow()} 가 참일 때 — 실제 전화(벨·통화) 중이거나
      *       **다른 앱이 지금 마이크를 녹음**하고 있을 때만</li>
      * </ol>
-     * 안경으로 대화 중(라우팅됨 + 폰 스피커 강제 아님 + 상대용 미디어 출력 아님)에는
-     * 하드웨어 에코 제거가 동작하므로 업링크를 잠그지 않고 풀듀플렉스를 유지한다.
-     * 0.7.6 — 폰 경로에서 블루투스 이어폰(Buds 등)으로 소리가 나갈 때도 귀에 꽂은 이어폰 소리는
-     * 폰 마이크로 잘 들어가지 않으므로 잠그지 않는다(풀듀플렉스).
+     * 0.7.6 — 폰 경로에서 블루투스 이어폰(Buds 등)으로 소리가 나갈 때는 귀에 꽂은 이어폰 소리가
+     * 폰 마이크로 잘 들어가지 않으므로 잠그지 않는다(풀듀플렉스 유지).
      * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
-     * 폰 스피커 경로에서는 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고,
-     * 1초 진단 타이머도 다시 불러 상태를 맞춘다.
+     * 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고, 1초 진단 타이머도 다시 불러 상태를 맞춘다.
      */
     private void refreshUplinkMute() {
         AudioEngine engine = audio;
@@ -1312,15 +1312,16 @@ public class LiveSessionService extends Service {
         }
         AudioRouter activeRouter = router;
         boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
-        // 0.7.6 — 폰 경로에서 연결된 블루투스 이어폰으로 소리가 나가는지(폰 스피커 에코 아님).
+        // 0.7.6 — 폰 경로에서 연결된 블루투스 이어폰으로 소리가 나가는지(이때는 풀듀플렉스).
         boolean bluetoothEarphones = engine.isBluetoothOutputActive();
-        boolean phoneSpeakerOut = MicDiagnostics.isPhoneSpeakerOutput(
+        // 0.9.4 — 폰 스피커뿐 아니라 오픈이어 안경 스피커로 나갈 때도 모델 발화 중 업링크를 잠근다(에코 루프 수정).
+        boolean echoRiskOut = MicDiagnostics.isEchoRiskOutput(
                 routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart,
                 bluetoothEarphones);
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
-                modelSpeaking, echoTail, phoneSpeakerOut, guardBusy));
+                modelSpeaking, echoTail, echoRiskOut, guardBusy));
     }
 
     /**

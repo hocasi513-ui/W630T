@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.PixelCopy;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -230,7 +231,22 @@ public class GlassesLivePreviewActivity extends AppCompatActivity
         if (!GlassesLivePreview.start(this, this)) {
             starting = false;
             showError(getString(R.string.live_busy), "");
+        } else {
+            // 0.9.4 — 이미 만들어져 있는 SurfaceView Surface 도 곧바로 넘긴다(접기·화면 꺼짐 뒤 다시 시도할 때).
+            pushCurrentSurface();
         }
+    }
+
+    /** 0.9.4 — 지금 SurfaceView 가 가진 Surface 를 작업 스레드에 알린다. 없거나 사라졌으면 null. */
+    private void pushCurrentSurface() {
+        SurfaceHolder holder = surfaceView == null ? null : surfaceView.getHolder();
+        Surface s = holder == null ? null : holder.getSurface();
+        boolean valid = false;
+        try {
+            valid = s != null && s.isValid();
+        } catch (RuntimeException ignored) {
+        }
+        GlassesLivePreview.setSurface(valid ? s : null);
     }
 
     private void closePreview() {
@@ -347,21 +363,33 @@ public class GlassesLivePreviewActivity extends AppCompatActivity
 
     @Override
     public void surfaceCreated(@NonNull SurfaceHolder holder) {
-        if (GlassesLivePreview.isBusy()) {
-            GlassesLivePreview.setSurface(holder.getSurface());
-        }
+        // 0.9.4 — 접기/펼치기·화면 꺼짐 뒤 새로 만들어진 Surface 도 곧바로 알린다.
+        // (작업이 없으면 GlassesLivePreview.setSurface 가 아무 일도 하지 않는다)
+        GlassesLivePreview.setSurface(surfaceOf(holder));
     }
 
     @Override
     public void surfaceChanged(@NonNull SurfaceHolder holder, int format, int width, int height) {
-        if (GlassesLivePreview.isBusy()) {
-            GlassesLivePreview.setSurface(holder.getSurface());
-        }
+        GlassesLivePreview.setSurface(surfaceOf(holder));
     }
 
     @Override
     public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
+        // 0.9.4 — Surface 가 사라지면 null 을 알려 디코더가 죽은 Surface 로 계속 그리지 않게 한다.
         GlassesLivePreview.setSurface(null);
+    }
+
+    /** 0.9.4 — SurfaceHolder 가 준 Surface 중 지금 쓸 수 있는 것만 돌려준다. */
+    private static Surface surfaceOf(SurfaceHolder holder) {
+        if (holder == null) {
+            return null;
+        }
+        try {
+            Surface s = holder.getSurface();
+            return s != null && s.isValid() ? s : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     // ---- 이 장면 물어보기 ----

@@ -90,17 +90,45 @@ public final class MicDiagnostics {
     }
 
     /**
-     * 0.7.5 — 모든 모드에서 모델이 말하는 동안 폰 스피커 소리가 마이크로 되돌아가지 않게
-     * 업링크를 잠글지 정한다.
+     * 0.9.4 — 소리가 마이크로 되돌아올 수 있는 "에코 위험 출력"인지.
      *
-     * @param modelSpeaking   지금 모델 목소리를 재생하고 있는지
-     * @param echoTail        말이 끝난 뒤 잔향 꼬리 시간(약 350ms)이 남았는지
-     * @param phoneSpeakerOut 소리가 폰 스피커로 나가는지({@link #isPhoneSpeakerOutput})
-     * @param guardBusy       다른 앱 통화/녹음이 마이크를 쓰고 있는지
+     * <p>0.7.5 의 폰 스피커에 더해, 0.9.4 부터는 <b>안경의 오픈이어 스피커</b>도 에코 위험 출력으로 본다.
+     * W630T 같은 오픈이어 안경은 귀를 막지 않는 다리 스피커가 안경 마이크 바로 옆에 있어, 제니 목소리가
+     * 안경 마이크로 그대로 들어가 Gemini 가 자기 말을 다시 듣고 같은 문장을 반복하는 무한 루프
+     * ("잘 보살피면서 / 천천히 회복하시길" → "나: 몸과 마음" → 같은 문장)를 만든다.
+     *
+     * <ul>
+     *   <li>폰 스피커 강제(forceSpeaker) · 통역 상대방 발화(interpreterToCounterpart) → 폰 스피커 → 에코 위험</li>
+     *   <li>안경 라우팅(routedToGlasses) → 오픈이어 안경 스피커 → 에코 위험 (0.9.4)</li>
+     *   <li>폰 경로 + 블루투스 이어폰(bluetoothEarphonesOutput) → 귀에 꽂는 이어폰 → 풀듀플렉스 유지</li>
+     *   <li>폰 경로 + 이어폰 없음 → 폰 스피커 → 에코 위험</li>
+     * </ul>
+     */
+    public static boolean isEchoRiskOutput(boolean routedToGlasses, boolean forceSpeaker,
+                                           boolean interpreterToCounterpart,
+                                           boolean bluetoothEarphonesOutput) {
+        if (forceSpeaker || interpreterToCounterpart) {
+            return true;
+        }
+        if (routedToGlasses) {
+            // 0.9.4 — 오픈이어 안경 스피커는 마이크 바로 옆이라 모델 목소리가 그대로 되돌아온다.
+            return true;
+        }
+        return !bluetoothEarphonesOutput;
+    }
+
+    /**
+     * 0.7.5 — 모든 모드에서 모델이 말하는 동안 소리가 마이크로 되돌아가지 않게 업링크를 잠글지 정한다.
+     *
+     * @param modelSpeaking  지금 모델 목소리를 재생하고 있는지
+     * @param echoTail       말이 끝난 뒤 잔향 꼬리 시간(약 350ms)이 남았는지
+     * @param echoRiskOutput 소리가 마이크로 되돌아올 수 있는 출력으로 나가는지
+     *                       ({@link #isEchoRiskOutput} — 폰 스피커 또는 0.9.4 오픈이어 안경 스피커)
+     * @param guardBusy      다른 앱 통화/녹음이 마이크를 쓰고 있는지
      */
     public static boolean uplinkMuted(boolean modelSpeaking, boolean echoTail,
-                                      boolean phoneSpeakerOut, boolean guardBusy) {
-        return ((modelSpeaking || echoTail) && phoneSpeakerOut) || guardBusy;
+                                      boolean echoRiskOutput, boolean guardBusy) {
+        return ((modelSpeaking || echoTail) && echoRiskOutput) || guardBusy;
     }
 
     public static int evaluate(boolean muted, boolean ready, boolean heardRecently,
