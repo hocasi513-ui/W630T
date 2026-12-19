@@ -169,16 +169,28 @@ public final class WifiTransferProtocol {
         }
     }
 
+    /** 0x41 응답에서 전송 모드(핫스팟)를 가리키는 셋째 바이트. */
+    public static final int TRANSFER_COMMAND_TYPE = 0x04;
+
     /**
      * 0x41 지연 응답 {@code 02 01 04 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>} 에서
      * 핫스팟 정보를 꺼낸다. 그냥 확인 응답({@code 02 01 04 01} 등)이나 잘린 payload 면 null.
      */
     public static Hotspot parseHotspotAnnouncement(byte[] payload) {
+        return parseHotspotAnnouncement(payload, TRANSFER_COMMAND_TYPE);
+    }
+
+    /**
+     * 0.9.1 — 셋째 바이트가 [command] 인 0x41 핫스팟 안내
+     * ({@code 02 01 <command> <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>}) 에서
+     * 핫스팟 정보를 꺼낸다. 전송 모드는 0x04, 실시간 AP 모드는 0x14 다.
+     */
+    public static Hotspot parseHotspotAnnouncement(byte[] payload, int command) {
         if (payload == null || payload.length < 8) {
             return null;
         }
         if ((payload[0] & 0xFF) != 0x02 || (payload[1] & 0xFF) != 0x01
-                || (payload[2] & 0xFF) != 0x04) {
+                || (payload[2] & 0xFF) != (command & 0xFF)) {
             return null;
         }
         int ssidLength = (payload[4] & 0xFF) | ((payload[5] & 0xFF) << 8);

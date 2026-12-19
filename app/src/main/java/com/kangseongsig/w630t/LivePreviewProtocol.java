@@ -15,7 +15,10 @@ import java.util.Locale;
  * (HEYCYAN_LIVE_PREVIEW.md · LIVE_PREVIEW_TEST_MODE.md · LivePreviewManager.kt ·
  * GlassesWifiNotify.kt · HeyCyanP2pPeerMatching.kt · GlassesNetworkAddressing.kt).
  * <ul>
- *   <li>실시간 모드 시작: BLE 0x41 {@code 02 01 14 01}, 종료: {@code 02 01 15 01}</li>
+ *   <li>실시간 모드(Wi-Fi Direct) 시작: BLE 0x41 {@code 02 01 14 01}, 종료: {@code 02 01 15 01}</li>
+ *   <li>0.9.1 — 실시간 모드(AP 핫스팟) 시작: BLE 0x41 {@code 02 01 14 02}, 종료: {@code 02 01 15 02}.
+ *       안경이 0x41 응답 {@code 02 01 14 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>}
+ *       (또는 전송 모드 {@code 02 01 04 …})로 핫스팟 이름·비밀번호를 알려 준다.</li>
  *   <li>유지 하트비트: {@code syncHeartBeat(4)} = 0x45 {@code 04 01}, 5초마다</li>
  *   <li>Wi-Fi IP 요청: BLE 0x41 {@code 02 03}</li>
  *   <li>안경 IP 알림: BLE 0x73 type {@code 0x08}, payload[1..4]가 IPv4 (프레임 7~10바이트).
@@ -63,6 +66,72 @@ public final class LivePreviewProtocol {
     /** 실시간 모드 종료: 0x41 + {@code 02 01 15 01}. */
     public static byte[] stopLiveFrame() {
         return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL, new byte[] {0x02, 0x01, 0x15, 0x01});
+    }
+
+    /** 0.9.1 — 실시간 모드(AP 핫스팟) 시작: 0x41 + {@code 02 01 14 02}. */
+    public static byte[] startLiveApFrame() {
+        return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL, new byte[] {0x02, 0x01, 0x14, 0x02});
+    }
+
+    /** 0.9.1 — 실시간 모드(AP 핫스팟) 종료: 0x41 + {@code 02 01 15 02}. */
+    public static byte[] stopLiveApFrame() {
+        return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL, new byte[] {0x02, 0x01, 0x15, 0x02});
+    }
+
+    /** 0x41 제어 명령 payload 중 실시간 모드 시작/종료를 가리키는 셋째 바이트. */
+    public static final int LIVE_COMMAND_TYPE = 0x14;
+    public static final int LIVE_STOP_COMMAND_TYPE = 0x15;
+
+    /**
+     * 0.9.1 — 안경이 0x41 로 알려 주는 실시간 AP 핫스팟(이름·비밀번호)을 꺼낸다.
+     * {@code 02 01 14 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>} 와
+     * 전송 모드 형식 {@code 02 01 04 …} 를 모두 받는다. 확인 응답({@code 02 01 14 01} 등)이나
+     * 잘린 payload 면 null.
+     */
+    public static WifiTransferProtocol.Hotspot parseLiveHotspot(HeyCyanProtocol.Frame frame) {
+        if (frame == null || frame.opcode != CMD_GLASSES_CONTROL || frame.payload == null) {
+            return null;
+        }
+        return parseLiveHotspot(frame.payload);
+    }
+
+    /** 0x41 응답 payload 에서 실시간 AP 핫스팟 정보를 꺼낸다. 핫스팟 안내가 아니면 null. */
+    public static WifiTransferProtocol.Hotspot parseLiveHotspot(byte[] payload) {
+        if (payload == null || payload.length < 3) {
+            return null;
+        }
+        if ((payload[0] & 0xFF) != 0x02 || (payload[1] & 0xFF) != 0x01) {
+            return null;
+        }
+        int command = payload[2] & 0xFF;
+        if (command != LIVE_COMMAND_TYPE && command != WifiTransferProtocol.TRANSFER_COMMAND_TYPE) {
+            return null;
+        }
+        return WifiTransferProtocol.parseHotspotAnnouncement(payload, command);
+    }
+
+    /** 0x41 응답 payload 를 공백으로 구분한 대문자 16진수 문자열로. 비었으면 빈 문자열. */
+    public static String hex(byte[] data) {
+        return hex(data, Integer.MAX_VALUE);
+    }
+
+    /** 앞 [maxBytes] 바이트만 16진수로 보여 주고, 잘린 뒤에는 전체 길이를 덧붙인다. */
+    public static String hex(byte[] data, int maxBytes) {
+        if (data == null || data.length == 0) {
+            return "";
+        }
+        int limit = Math.min(data.length, Math.max(0, maxBytes));
+        StringBuilder sb = new StringBuilder(limit * 3 + 16);
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            sb.append(String.format(Locale.ROOT, "%02X", data[i] & 0xFF));
+        }
+        if (limit < data.length) {
+            sb.append(" …(").append(data.length).append("바이트)");
+        }
+        return sb.toString();
     }
 
     /** 안경 Wi-Fi IP 요청: 0x41 + {@code 02 03}. */
@@ -334,7 +403,7 @@ public final class LivePreviewProtocol {
 
     /**
      * 실시간 화면 세션이 지금까지 무엇을 시작했는지 기록해 두고, 종료·실패 시 반드시 해야 할
-     * 정리(네트워크 바인딩 원복 · 02 01 15 01 전송 · P2P 그룹 제거 · BLE 알림 해제)를
+     * 정리(네트워크 바인딩 원복 · 02 01 15 02/02 01 15 01 전송 · P2P 그룹 제거 · BLE 알림 해제)를
      * 한 번만 내주는 상태 기록.
      */
     public static final class SessionState {

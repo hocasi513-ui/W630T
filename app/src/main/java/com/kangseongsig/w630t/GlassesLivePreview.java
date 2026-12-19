@@ -6,10 +6,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
+import android.net.ConnectivityManager.NetworkCallback;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiManager;
+import android.net.wifi.WifiNetworkSpecifier;
 import android.net.wifi.WpsInfo;
 import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pDevice;
@@ -23,6 +26,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
+import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
 
 import java.io.IOException;
@@ -31,28 +35,41 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 0.9.0 — 📡 안경 실시간 화면(베타)을 한 번에 이끄는 작업 스레드.
+ * 0.9.1 — 📡 안경 실시간 화면(베타)을 한 번에 이끄는 작업 스레드.
  *
- * <p>HeyCyan 실시간 미리보기(CyanBridge·공식 앱에서 확인된 순서)를 그대로 따른다.
+ * <p>0.9.1 부터는 <b>AP 핫스팟 모드</b>({@code 02 01 14 02})를 먼저 시도한다. W630T_A3E2 처럼
+ * Wi-Fi Direct 대신 안경 자체 핫스팟(전송 모드 {@code 02 01 04 02} 와 같은 방식)으로 Wi-Fi 를 여는
+ * 기종을 위한 경로다.
  * <ol>
- *   <li>BLE 안경 연결 → 알림 수신 등록 → Wi-Fi Direct 검색 시작 → {@code 02 01 14 01} 전송,
- *       {@code 02 03} 로 IP 요청, 5초마다 하트비트 {@code syncHeartBeat(4)}</li>
- *   <li>등록한 안경과 맞는 Wi-Fi Direct 피어에 한 번만 연결 요청(WPS PBC) → 그룹 형성 대기</li>
- *   <li>BLE 0x73 알림 type 0x08 의 안경 IPv4 확인(폰 그룹주인 주소 192.168.49.1 은 제외)</li>
- *   <li>P2P 네트워크를 찾아 RTSP 소켓을 그 네트워크에만 묶고(가능하면 프로세스 바인딩 없이),
- *       {@code rtsp://<ip>:8554/ch0} → {@code rtsp://<ip>:554/testH264VideoStreamer} 순서로 연결해
- *       MediaCodec 으로 화면에 그린다</li>
+ *   <li>BLE 안경 연결 → 알림 수신 등록 → {@code 02 01 14 02} 전송, {@code 02 03} 로 IP 요청,
+ *       5초마다 하트비트 {@code syncHeartBeat(4)}</li>
+ *   <li>0x41 응답 {@code 02 01 14 <state> <ssidLen> <pskLen> <ssid> <psk>} (또는 {@code 02 01 04 …})
+ *       로 핫스팟 이름·비밀번호를 받는다. 알림이 없으면 벤더 규칙 이름
+ *       ({@link WifiTransferProtocol#derivedHotspotSsid}) + 기본 비밀번호로 시도한다.</li>
+ *   <li>Android 10+ 의 {@link WifiNetworkSpecifier} + {@code ConnectivityManager.requestNetwork()} 로
+ *       그 핫스팟에 붙고(사진 가져오기 {@link GlassesWifiImporter} 와 같은 방식), 5G/LTE 기본망은
+ *       건드리지 않고 {@code Network.getSocketFactory()} 로 만든 소켓만 핫스팟에 묶는다.</li>
+ *   <li>안경 IP 는 BLE 알림 0x73 type 0x08 → 핫스팟 게이트웨이 → 흔한 게이트웨이(192.168.4.1 등)
+ *       순서로 후보를 만들어, {@code rtsp://<ip>:8554/ch0} → {@code :554/testH264VideoStreamer}
+ *       순서로 연결해 MediaCodec 으로 화면에 그린다.</li>
+ *   <li>AP 모드가 시간 안에 핫스팟·RTSP 를 만들지 못하면 {@code 02 01 15 02}·{@code 02 01 09} 로
+ *       AP 모드를 닫고 Wi-Fi Direct({@code 02 01 14 01})로 한 번 더 시도한다. 그때는 아래 0.9.0 순서를
+ *       그대로 따른다: 등록한 안경과 맞는 Wi-Fi Direct 피어에 한 번만 연결 요청(WPS PBC) → 그룹 형성
+ *       대기 → BLE 0x73 알림 type 0x08 의 안경 IPv4 확인(폰 그룹주인 주소 192.168.49.1 은 제외) →
+ *       P2P 네트워크에만 묶은 RTSP 소켓.</li>
  * </ol>
  *
  * <p>종료·실패·화면 닫힘 어느 경우에도 정리({@link LivePreviewProtocol.SessionState#beginCleanup()})는
- * 반드시 한 번 실행한다: RTSP/디코더 정지 → 프로세스 네트워크 바인딩 원복 → {@code 02 01 15 01}
- * 전송 → P2P 그룹 제거 · 수신기 해제 → BLE 알림 해제.
+ * 반드시 한 번 실행한다: RTSP/디코더 정지 → 핫스팟 NetworkCallback 해제 → 프로세스 네트워크 바인딩 원복
+ * → {@code 02 01 15 02}·{@code 02 01 09}·{@code 02 01 15 01} 전송 → P2P 그룹 제거 · 수신기 해제 →
+ * BLE 알림 해제.
  */
 public final class GlassesLivePreview {
 
@@ -74,6 +91,11 @@ public final class GlassesLivePreview {
     private static final long LINK_TIMEOUT_MS = 18_000L;
     private static final long P2P_TIMEOUT_MS = 25_000L;
     private static final long BLE_IP_TIMEOUT_MS = 30_000L;
+    private static final long AP_ANNOUNCE_TIMEOUT_MS = 6_000L;
+    private static final long AP_JOIN_TIMEOUT_MS = 25_000L;
+    private static final long AP_IP_WAIT_MS = 4_000L;
+    private static final int MAX_HEX_FRAMES_LOGGED = 40;
+    private static final int MAX_HEX_BYTES = 48;
     private static final long ROUTE_TIMEOUT_MS = 15_000L;
     private static final long SURFACE_TIMEOUT_MS = 8_000L;
     private static final long RTSP_TOTAL_TIMEOUT_MS = 35_000L;
@@ -165,7 +187,21 @@ public final class GlassesLivePreview {
         private volatile boolean receiverRegistered;
         private volatile Socket rtspSocket;
         private volatile GlassesRtspPlayer player;
-        private volatile Network p2pNetwork;
+        private volatile Network dataNetwork;
+        private volatile boolean allowProcessBinding;
+        private volatile Network apNetwork;
+        private volatile NetworkCallback apCallback;
+        private volatile ConnectivityManager apCallbackManager;
+        private volatile boolean apCallbackRegistered;
+        private volatile boolean apLost;
+        private volatile boolean apLiveStarted;
+        private volatile boolean apStopSent;
+        private volatile boolean apExitSent;
+        private volatile boolean p2pLiveStarted;
+        private volatile boolean p2pStopSent;
+        private volatile WifiTransferProtocol.Hotspot announced;
+        private final Object hotspotSignal = new Object();
+        private int hexFramesLogged;
         private volatile String streamError;
         private volatile String playingUrl;
         private volatile boolean playing;
@@ -212,55 +248,46 @@ public final class GlassesLivePreview {
                 if (noName && noMac) {
                     throw new PreviewException(app.getString(R.string.live_no_glasses), null);
                 }
-                // 1) 안경 실시간 모드 요청
+                // 1) 안경 실시간 모드 요청 (BLE 연결 · 알림 등록 · 하트비트)
                 stage(1, app.getString(R.string.live_stage_request), "");
                 connectBle();
                 checkCancelled();
                 registerNotify();
-                if (!startP2p()) {
-                    throw new PreviewException(p2pFailure != null ? p2pFailure
-                            : app.getString(R.string.live_route_missing), null);
-                }
                 session.onStartCommandSent();
-                ble.write(LivePreviewProtocol.startLiveFrame());
-                diag("안경 실시간 모드 명령 전송: 02 01 14 01 (BLE 0x41)");
-                sleepFor(350);
-                requestWifiIp();
                 startHeartbeat();
 
-                // 2) Wi-Fi Direct 연결
-                stage(2, app.getString(R.string.live_stage_p2p), "안경 Wi-Fi Direct 피어를 찾는 중…");
-                waitForP2p();
-
-                // 3) 안경 IP 확인
-                String connectedInfo = p2pInfo != null && p2pInfo.groupOwnerAddress != null
-                        ? "Wi-Fi Direct 연결됨 (" + (p2pInfo.isGroupOwner ? "폰이 그룹주인" : "안경이 그룹주인")
-                        + ", " + p2pInfo.groupOwnerAddress.getHostAddress() + ")" : "";
-                stage(3, app.getString(R.string.live_stage_ip), connectedInfo);
-                String ip = waitForGlassesIp();
-                if (ip == null) {
-                    String extra = wifiErrorText != null ? " (" + wifiErrorText + ")" : "";
-                    throw new PreviewException(app.getString(R.string.live_ip_timeout) + extra,
-                            peersSummary());
+                // 0.9.1 — AP 핫스팟 모드(02 01 14 02) 먼저, 안 되면 Wi-Fi Direct(02 01 14 01)
+                PreviewException apError = null;
+                boolean streamingStarted = false;
+                if (canUseApMode()) {
+                    try {
+                        runApMode();
+                        streamingStarted = true;
+                    } catch (Cancelled c) {
+                        throw c;
+                    } catch (PreviewException e) {
+                        apError = e;
+                        diag("AP 모드 실패: " + e.getMessage());
+                        stopApMode();
+                    }
+                } else {
+                    diag("Android 10 미만이라 AP 핫스팟 모드(WifiNetworkSpecifier)를 쓸 수 없어 Wi-Fi Direct로 시도합니다");
                 }
-                if (LivePreviewProtocol.isPhoneGroupOwnerAddress(ip,
-                        p2pInfo != null && p2pInfo.isGroupOwner)) {
-                    throw new PreviewException(app.getString(R.string.live_ip_timeout),
-                            "안경이 알려 준 주소(" + ip + ")가 폰의 Wi-Fi Direct 그룹주인 주소입니다.");
+                if (!streamingStarted) {
+                    checkCancelled();
+                    if (refused) {
+                        throw new PreviewException(app.getString(R.string.live_auth_needed), null);
+                    }
+                    try {
+                        runP2pMode();
+                    } catch (PreviewException p2pError) {
+                        if (apError != null) {
+                            throw new PreviewException(app.getString(R.string.live_both_modes_failed,
+                                    apError.getMessage(), p2pError.getMessage()), p2pError.detail);
+                        }
+                        throw p2pError;
+                    }
                 }
-                diag("안경 IP 확인: " + ip + " (BLE 알림 0x08)");
-
-                // 4) 영상 연결
-                stage(4, app.getString(R.string.live_stage_connect), "안경 IP " + ip);
-                findRoute(ip);
-                Surface s = awaitSurface();
-                if (s == null) {
-                    throw new PreviewException(app.getString(R.string.live_surface_timeout), null);
-                }
-                if (refused) {
-                    throw new PreviewException(app.getString(R.string.live_auth_needed), null);
-                }
-                openRtsp(ip, s);
 
                 while (!cancelled) {
                     if (streamError != null) {
@@ -406,12 +433,25 @@ public final class GlassesLivePreview {
             }
             if (frame.isRefusal()) {
                 refused = true;
-                diag("안경이 제어 명령을 거절했습니다 (기기 인증 필요)");
+                diag("안경이 제어 명령을 거절했습니다 (기기 인증 필요)" + rawHexNote(frame));
+                return;
+            }
+            if (frame.opcode == LivePreviewProtocol.CMD_GLASSES_CONTROL) {
+                // 0.9.1 — 0x41 응답은 그대로 16진수로 남겨 펌웨어가 무엇을 답했는지 화면 진단에 보인다.
+                logRawHex("0x41", frame.payload);
+                WifiTransferProtocol.Hotspot hotspot = LivePreviewProtocol.parseLiveHotspot(frame);
+                if (hotspot != null) {
+                    announced = hotspot;
+                    synchronized (hotspotSignal) {
+                        hotspotSignal.notifyAll();
+                    }
+                }
                 return;
             }
             if (frame.opcode != LivePreviewProtocol.CMD_DEVICE_NOTIFY) {
                 return;
             }
+            logRawHex("0x73", frame.payload);
             LivePreviewProtocol.Notify notify = LivePreviewProtocol.parseNotify(frame);
             if (notify == null) {
                 return;
@@ -428,6 +468,26 @@ public final class GlassesLivePreview {
                 String reason = LivePreviewProtocol.wifiErrorReasonText(notify.errorReason);
                 wifiErrorText = reason != null ? reason : ("code " + notify.errorCode);
                 diag("안경 Wi-Fi 오류 알림(0x09): " + wifiErrorText);
+            }
+        }
+
+        private String rawHexNote(HeyCyanProtocol.Frame frame) {
+            if (frame == null || frame.payload == null || frame.payload.length == 0) {
+                return "";
+            }
+            return " — " + LivePreviewProtocol.hex(frame.payload, MAX_HEX_BYTES);
+        }
+
+        /** 0x41·0x73 BLE 알림 payload 를 진단에 16진수로 남긴다(너무 많으면 줄인다). */
+        private void logRawHex(String label, byte[] payload) {
+            if (payload == null || payload.length == 0 || hexFramesLogged >= MAX_HEX_FRAMES_LOGGED) {
+                return;
+            }
+            hexFramesLogged++;
+            String text = LivePreviewProtocol.hex(payload, MAX_HEX_BYTES);
+            diag("BLE " + label + " 수신: " + text);
+            if (hexFramesLogged == MAX_HEX_FRAMES_LOGGED) {
+                diag("BLE 0x41·0x73 원문 기록을 여기서 줄입니다 (" + MAX_HEX_FRAMES_LOGGED + "개까지)");
             }
         }
 
@@ -463,6 +523,364 @@ public final class GlassesLivePreview {
             }, "glasses-live-heartbeat");
             heartbeatThread.setDaemon(true);
             heartbeatThread.start();
+        }
+
+        // ---- 0.9.1: AP 핫스팟 모드 (02 01 14 02) ----
+
+        private boolean canUseApMode() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return false;
+            }
+            WifiManager wifi = (WifiManager) app.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null || !wifi.isWifiEnabled()) {
+                p2pFailure = app.getString(R.string.live_wifi_off);
+                diag("Wi-Fi 가 꺼져 있어 AP 핫스팟 모드를 쓸 수 없습니다");
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * AP 핫스팟 모드로 실시간 영상을 연다. 성공하면 RTSP 재생까지 시작한 뒤 돌아온다.
+         * 실패하면 PreviewException (호출한 쪽이 stopApMode() 뒤 Wi-Fi Direct 로 넘어간다).
+         */
+        private void runApMode() throws PreviewException, Cancelled {
+            apLiveStarted = true;
+            try {
+                ble.write(LivePreviewProtocol.startLiveApFrame());
+            } catch (Exception e) {
+                throw new PreviewException(app.getString(R.string.live_ap_join_failed),
+                        "02 01 14 02 전송 실패: " + e.getMessage());
+            }
+            diag("안경 실시간 모드(AP 핫스팟) 명령 전송: 02 01 14 02 (BLE 0x41)");
+            sleepFor(350);
+            requestWifiIp();
+
+            stage(2, app.getString(R.string.live_stage_ap), "안경 핫스팟 이름·비밀번호를 기다리는 중…");
+            WifiTransferProtocol.Hotspot hotspot = awaitHotspot(AP_ANNOUNCE_TIMEOUT_MS);
+            if (refused) {
+                throw new PreviewException(app.getString(R.string.live_auth_needed), null);
+            }
+            if (hotspot != null) {
+                diag("안경 핫스팟 알림 수신: " + hotspot.ssid + " (PSK " + hotspot.password.length() + "자)");
+            } else {
+                String ssid = WifiTransferProtocol.derivedHotspotSsid(pairedName, pairedMac);
+                if (ssid == null) {
+                    throw new PreviewException(app.getString(R.string.wifi_import_no_identity), null);
+                }
+                hotspot = new WifiTransferProtocol.Hotspot(ssid, WifiTransferProtocol.DEFAULT_HOTSPOT_PASSWORD);
+                diag("핫스팟 이름 알림이 없어 규칙으로 만든 이름으로 시도: " + ssid);
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                joinApHotspot(hotspot);
+            } else {
+                throw new PreviewException(app.getString(R.string.live_ap_join_failed),
+                        "Android 10 미만에서는 WifiNetworkSpecifier 를 쓸 수 없습니다");
+            }
+            diag("안경 핫스팟 연결됨: " + hotspot.ssid);
+            String gateway = gatewayAddress(apNetwork);
+            if (gateway != null) {
+                diag("핫스팟 게이트웨이: " + gateway);
+            }
+
+            // 3/4 안경 IP 확인: BLE 0x73 0x08 알림을 잠깐 기다리고, 없으면 게이트웨이·흔한 주소를 쓴다.
+            stage(3, app.getString(R.string.live_stage_ip), "안경 핫스팟 연결됨 (" + hotspot.ssid + ")");
+            long ipDeadline = SystemClock.uptimeMillis() + AP_IP_WAIT_MS;
+            while (glassesIp == null && SystemClock.uptimeMillis() < ipDeadline) {
+                checkCancelled();
+                if (refused) {
+                    throw new PreviewException(app.getString(R.string.live_auth_needed), null);
+                }
+                if (apLost) {
+                    throw new PreviewException(app.getString(R.string.live_ap_join_failed),
+                            "핫스팟 연결이 도중에 끊겼습니다");
+                }
+                sleepFor(120);
+            }
+            String notified = glassesIp;
+            List<String> ips = WifiTransferProtocol.ipCandidates(notified, gateway);
+            if (ips.isEmpty()) {
+                throw new PreviewException(app.getString(R.string.live_rtsp_failed),
+                        "안경 IP 후보를 찾지 못했습니다 (BLE IP 알림·핫스팟 게이트웨이 없음)");
+            }
+            diag("RTSP 대상 IP 후보: " + ips);
+
+            // 4/4 영상 연결 — 5G/LTE 기본망은 두고 핫스팟 네트워크에만 묶은 소켓을 쓴다.
+            stage(4, app.getString(R.string.live_stage_connect), "안경 IP " + ips.get(0));
+            Surface s = awaitSurface();
+            if (s == null) {
+                throw new PreviewException(app.getString(R.string.live_surface_timeout), null);
+            }
+            if (refused) {
+                throw new PreviewException(app.getString(R.string.live_auth_needed), null);
+            }
+            openRtsp(ips, s);
+        }
+
+        private WifiTransferProtocol.Hotspot awaitHotspot(long timeoutMs) throws Cancelled {
+            long deadline = SystemClock.uptimeMillis() + timeoutMs;
+            synchronized (hotspotSignal) {
+                while (true) {
+                    checkCancelled();
+                    WifiTransferProtocol.Hotspot hotspot = announced;
+                    if (hotspot != null) {
+                        return hotspot;
+                    }
+                    if (refused) {
+                        return null;
+                    }
+                    long remaining = deadline - SystemClock.uptimeMillis();
+                    if (remaining <= 0) {
+                        return null;
+                    }
+                    try {
+                        hotspotSignal.wait(Math.min(150L, remaining));
+                    } catch (InterruptedException e) {
+                        throw new Cancelled();
+                    }
+                }
+            }
+        }
+
+        @RequiresApi(Build.VERSION_CODES.Q)
+        private void joinApHotspot(WifiTransferProtocol.Hotspot hotspot)
+                throws PreviewException, Cancelled {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                throw new PreviewException(app.getString(R.string.live_ap_join_failed), "ConnectivityManager 없음");
+            }
+            WifiNetworkSpecifier specifier = new WifiNetworkSpecifier.Builder()
+                    .setSsid(hotspot.ssid)
+                    .setWpa2Passphrase(hotspot.password)
+                    .build();
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .setNetworkSpecifier(specifier)
+                    .build();
+
+            final Object lock = new Object();
+            final Network[] found = new Network[1];
+            final boolean[] done = new boolean[1];
+            final boolean[] unavailable = new boolean[1];
+            final NetworkCallback callback = new NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    synchronized (lock) {
+                        found[0] = network;
+                        done[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+
+                @Override
+                public void onUnavailable() {
+                    synchronized (lock) {
+                        unavailable[0] = true;
+                        done[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    synchronized (lock) {
+                        if (found[0] != null && found[0].equals(network)) {
+                            apLost = true;
+                            lock.notifyAll();
+                        }
+                    }
+                }
+            };
+            diag("폰에 뜨는 Wi-Fi 연결 창에서 안경 핫스팟 [" + hotspot.ssid + "] [연결]을 눌러 주세요");
+            try {
+                cm.requestNetwork(request, callback);
+            } catch (SecurityException e) {
+                throw new PreviewException(app.getString(R.string.live_need_permission), null);
+            } catch (IllegalArgumentException e) {
+                throw new PreviewException(app.getString(R.string.live_ap_join_failed), e.getMessage());
+            }
+            apCallback = callback;
+            apCallbackManager = cm;
+            apCallbackRegistered = true;
+
+            long deadline = SystemClock.uptimeMillis() + AP_JOIN_TIMEOUT_MS;
+            synchronized (lock) {
+                while (!done[0]) {
+                    checkCancelled();
+                    long remaining = deadline - SystemClock.uptimeMillis();
+                    if (remaining <= 0) {
+                        break;
+                    }
+                    try {
+                        lock.wait(Math.min(200L, remaining));
+                    } catch (InterruptedException e) {
+                        throw new Cancelled();
+                    }
+                }
+            }
+            if (!done[0] || found[0] == null) {
+                unregisterApCallback();
+                if (unavailable[0]) {
+                    throw new PreviewException(app.getString(R.string.live_ap_join_failed), null);
+                }
+                throw new PreviewException(app.getString(R.string.live_ap_join_timeout), null);
+            }
+            apNetwork = found[0];
+            dataNetwork = found[0];
+            allowProcessBinding = false; // AP 모드에서는 5G/LTE 기본망을 건드리지 않는다
+        }
+
+        private void unregisterApCallback() {
+            NetworkCallback callback = apCallback;
+            ConnectivityManager cm = apCallbackManager;
+            if (apCallbackRegistered && callback != null && cm != null) {
+                apCallbackRegistered = false;
+                try {
+                    cm.unregisterNetworkCallback(callback);
+                } catch (Exception e) {
+                    Log.w(TAG, "unregisterNetworkCallback failed", e);
+                }
+            }
+            apCallback = null;
+            apCallbackManager = null;
+        }
+
+        /** AP 모드를 닫는다: NetworkCallback 해제 → 02 01 15 02 · 02 01 09 전송. */
+        private void stopApMode() {
+            unregisterApCallback();
+            Network network = apNetwork;
+            apNetwork = null;
+            if (network != null && network.equals(dataNetwork)) {
+                dataNetwork = null;
+            }
+            sendApStopCommands();
+            try {
+                sleepFor(500);
+            } catch (Cancelled ignored) {
+            }
+        }
+
+        private void sendApStopCommands() {
+            if (apLiveStarted && !apStopSent) {
+                apStopSent = true;
+                try {
+                    ble.write(LivePreviewProtocol.stopLiveApFrame());
+                } catch (Exception ignored) {
+                }
+                try {
+                    Thread.sleep(120);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (apLiveStarted && !apExitSent) {
+                apExitSent = true;
+                try {
+                    // 핫스팟(AP)을 닫을 때는 전송 모드 종료(02 01 09)도 함께 보낸다.
+                    ble.write(WifiTransferProtocol.exitTransferModeFrame());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        private String gatewayAddress(Network network) {
+            if (network == null) {
+                return null;
+            }
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return null;
+            }
+            try {
+                LinkProperties lp = cm.getLinkProperties(network);
+                if (lp == null) {
+                    return null;
+                }
+                String gateway = null;
+                for (android.net.RouteInfo route : lp.getRoutes()) {
+                    if (route.isDefaultRoute() && route.getGateway() instanceof Inet4Address) {
+                        gateway = route.getGateway().getHostAddress();
+                        break;
+                    }
+                }
+                if (gateway == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (lp.getDhcpServerAddress() instanceof Inet4Address) {
+                        gateway = lp.getDhcpServerAddress().getHostAddress();
+                    }
+                }
+                if (gateway == null && lp.getLinkAddresses() != null) {
+                    // 기본 경로가 없으면 폰이 받은 /24 대역의 .1 을 게이트웨이로 추정한다.
+                    for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                        if (!(la.getAddress() instanceof Inet4Address)) {
+                            continue;
+                        }
+                        String host = la.getAddress().getHostAddress();
+                        String prefix = LivePreviewProtocol.prefix24(host);
+                        if (prefix != null && !host.startsWith("169.254.")) {
+                            String guess = prefix + "1";
+                            if (!guess.equals(host)) {
+                                gateway = guess;
+                            }
+                            break;
+                        }
+                    }
+                }
+                return gateway;
+            } catch (Exception e) {
+                Log.w(TAG, "gatewayAddress failed", e);
+                return null;
+            }
+        }
+
+        // ---- 2) Wi-Fi Direct (02 01 14 01 · 폴백) ----
+
+        private void runP2pMode() throws PreviewException, Cancelled {
+            if (!startP2p()) {
+                throw new PreviewException(p2pFailure != null ? p2pFailure
+                        : app.getString(R.string.live_route_missing), null);
+            }
+            p2pLiveStarted = true;
+            ble.write(LivePreviewProtocol.startLiveFrame());
+            diag("안경 실시간 모드 명령 전송: 02 01 14 01 (BLE 0x41)");
+            sleepFor(350);
+            requestWifiIp();
+
+            // 2) Wi-Fi Direct 연결
+            stage(2, app.getString(R.string.live_stage_p2p), "안경 Wi-Fi Direct 피어를 찾는 중…");
+            waitForP2p();
+
+            // 3) 안경 IP 확인
+            String connectedInfo = p2pInfo != null && p2pInfo.groupOwnerAddress != null
+                    ? "Wi-Fi Direct 연결됨 (" + (p2pInfo.isGroupOwner ? "폰이 그룹주인" : "안경이 그룹주인")
+                    + ", " + p2pInfo.groupOwnerAddress.getHostAddress() + ")" : "";
+            stage(3, app.getString(R.string.live_stage_ip), connectedInfo);
+            String ip = waitForGlassesIp();
+            if (ip == null) {
+                String extra = wifiErrorText != null ? " (" + wifiErrorText + ")" : "";
+                throw new PreviewException(app.getString(R.string.live_ip_timeout) + extra,
+                        peersSummary());
+            }
+            if (LivePreviewProtocol.isPhoneGroupOwnerAddress(ip,
+                    p2pInfo != null && p2pInfo.isGroupOwner)) {
+                throw new PreviewException(app.getString(R.string.live_ip_timeout),
+                        "안경이 알려 준 주소(" + ip + ")가 폰의 Wi-Fi Direct 그룹주인 주소입니다.");
+            }
+            diag("안경 IP 확인: " + ip + " (BLE 알림 0x08)");
+
+            // 4) 영상 연결
+            stage(4, app.getString(R.string.live_stage_connect), "안경 IP " + ip);
+            findRoute(ip);
+            Surface s = awaitSurface();
+            if (s == null) {
+                throw new PreviewException(app.getString(R.string.live_surface_timeout), null);
+            }
+            if (refused) {
+                throw new PreviewException(app.getString(R.string.live_auth_needed), null);
+            }
+            openRtsp(Collections.singletonList(ip), s);
         }
 
         // ---- 2) Wi-Fi Direct ----
@@ -816,7 +1234,8 @@ public final class GlassesLivePreview {
                         previousSnapshot = snapshot;
                         stableSince = now;
                     } else if (now - stableSince >= 250L) {
-                        p2pNetwork = network;
+                        dataNetwork = network;
+                        allowProcessBinding = true;
                         diag("Wi-Fi Direct 경로: " + lp.getInterfaceName() + " " + addresses);
                         return;
                     }
@@ -876,7 +1295,7 @@ public final class GlassesLivePreview {
          */
         private Socket openSocket(String ip, int port, int timeoutMs) throws IOException {
             IOException last = null;
-            Network network = p2pNetwork;
+            Network network = dataNetwork;
             if (network != null) {
                 try {
                     Socket s = network.getSocketFactory().createSocket();
@@ -898,27 +1317,30 @@ public final class GlassesLivePreview {
                         last = e;
                     }
                 }
-                ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null) {
-                    boolean bound = false;
-                    try {
-                        bound = cm.bindProcessToNetwork(network);
-                    } catch (Exception ignored) {
-                    }
-                    if (bound) {
-                        session.onProcessBound();
+                // AP 모드(핫스팟)에서는 5G/LTE 기본망을 건드리지 않도록 프로세스 바인딩을 하지 않는다.
+                if (allowProcessBinding) {
+                    ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    if (cm != null) {
+                        boolean bound = false;
                         try {
-                            Socket s = new Socket();
-                            s.connect(new InetSocketAddress(ip, port), timeoutMs);
-                            Log.i(TAG, "RTSP socket via process P2P binding");
-                            return s;
-                        } catch (IOException e) {
-                            last = e;
+                            bound = cm.bindProcessToNetwork(network);
+                        } catch (Exception ignored) {
+                        }
+                        if (bound) {
+                            session.onProcessBound();
                             try {
-                                cm.bindProcessToNetwork(null);
-                            } catch (Exception ignored) {
+                                Socket s = new Socket();
+                                s.connect(new InetSocketAddress(ip, port), timeoutMs);
+                                Log.i(TAG, "RTSP socket via process P2P binding");
+                                return s;
+                            } catch (IOException e) {
+                                last = e;
+                                try {
+                                    cm.bindProcessToNetwork(null);
+                                } catch (Exception ignored) {
+                                }
+                                session.onProcessUnbound();
                             }
-                            session.onProcessUnbound();
                         }
                     }
                 }
@@ -935,76 +1357,82 @@ public final class GlassesLivePreview {
 
         // ---- 4) RTSP ----
 
-        private void openRtsp(final String ip, Surface target) throws PreviewException, Cancelled {
-            List<String> urls = LivePreviewProtocol.candidateUrls(ip);
+        private void openRtsp(List<String> ips, Surface target) throws PreviewException, Cancelled {
             StringBuilder tried = new StringBuilder();
             long deadline = SystemClock.uptimeMillis() + RTSP_TOTAL_TIMEOUT_MS;
-            int failedPort = -1;
-            for (String url : urls) {
-                checkCancelled();
+            for (String ip : ips) {
                 if (SystemClock.uptimeMillis() > deadline) {
                     tried.append("(전체 시간 초과)\n");
                     break;
                 }
-                int port = LivePreviewProtocol.portOf(url);
-                if (port == failedPort) {
-                    continue;
-                }
-                Socket socket;
-                try {
-                    socket = openSocket(ip, port, SOCKET_CONNECT_TIMEOUT_MS);
-                } catch (IOException e) {
-                    failedPort = port;
-                    tried.append("rtsp://").append(ip).append(':').append(port)
-                            .append(" — 연결 실패 (").append(e.getMessage()).append(")\n");
-                    continue;
-                }
-                rtspSocket = socket;
-                stage(4, app.getString(R.string.live_stage_connect), "RTSP 시도: " + url);
-                GlassesRtspPlayer p = null;
-                try {
-                    playingUrl = url;
-                    p = new GlassesRtspPlayer(target, new GlassesRtspPlayer.Callback() {
-                        @Override
-                        public void onVideoSize(int width, int height) {
-                            videoWidth = width;
-                            videoHeight = height;
-                            listener.onVideoSize(width, height);
-                        }
-
-                        @Override
-                        public void onFirstFrame() {
-                            playing = true;
-                            listener.onPlaying(playingUrl, videoWidth, videoHeight);
-                        }
-
-                        @Override
-                        public void onStreamEnded(String reason) {
-                            streamError = reason;
-                        }
-                    });
-                    player = p;
-                    if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
-                        diag("RTSP 연결 성공: " + url);
-                        stage(4, app.getString(R.string.live_stage_playing), url);
-                        return;
+                List<String> urls = LivePreviewProtocol.candidateUrls(ip);
+                int failedPort = -1;
+                for (String url : urls) {
+                    checkCancelled();
+                    if (SystemClock.uptimeMillis() > deadline) {
+                        tried.append("(전체 시간 초과)\n");
+                        break;
                     }
-                } catch (Exception e) {
-                    Log.w(TAG, "RTSP failed " + url + ": " + e.getMessage());
-                    tried.append(url).append(" — ")
-                            .append(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
-                            .append('\n');
-                    player = null;
-                    rtspSocket = null;
-                    if (p != null) {
-                        try {
-                            p.stop();
-                        } catch (Exception ignored) {
-                        }
+                    int port = LivePreviewProtocol.portOf(url);
+                    if (port == failedPort) {
+                        continue;
                     }
+                    Socket socket;
                     try {
-                        socket.close();
-                    } catch (IOException ignored) {
+                        socket = openSocket(ip, port, SOCKET_CONNECT_TIMEOUT_MS);
+                    } catch (IOException e) {
+                        failedPort = port;
+                        tried.append("rtsp://").append(ip).append(':').append(port)
+                                .append(" — 연결 실패 (").append(e.getMessage()).append(")\n");
+                        continue;
+                    }
+                    rtspSocket = socket;
+                    stage(4, app.getString(R.string.live_stage_connect), "RTSP 시도: " + url);
+                    GlassesRtspPlayer p = null;
+                    try {
+                        playingUrl = url;
+                        p = new GlassesRtspPlayer(target, new GlassesRtspPlayer.Callback() {
+                            @Override
+                            public void onVideoSize(int width, int height) {
+                                videoWidth = width;
+                                videoHeight = height;
+                                listener.onVideoSize(width, height);
+                            }
+
+                            @Override
+                            public void onFirstFrame() {
+                                playing = true;
+                                listener.onPlaying(playingUrl, videoWidth, videoHeight);
+                            }
+
+                            @Override
+                            public void onStreamEnded(String reason) {
+                                streamError = reason;
+                            }
+                        });
+                        player = p;
+                        if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
+                            diag("RTSP 연결 성공: " + url);
+                            stage(4, app.getString(R.string.live_stage_playing), url);
+                            return;
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "RTSP failed " + url + ": " + e.getMessage());
+                        tried.append(url).append(" — ")
+                                .append(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                                .append('\n');
+                        player = null;
+                        rtspSocket = null;
+                        if (p != null) {
+                            try {
+                                p.stop();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        try {
+                            socket.close();
+                        } catch (IOException ignored) {
+                        }
                     }
                 }
             }
@@ -1038,7 +1466,9 @@ public final class GlassesLivePreview {
                 } catch (IOException ignored) {
                 }
             }
-            // 2) 프로세스 네트워크 바인딩 원복 (폰 인터넷 먼저 되돌린다)
+            // 2) 핫스팟 NetworkCallback 해제 (폰을 5G/LTE 기본망으로 되돌린다) + 프로세스 바인딩 원복
+            unregisterApCallback();
+            apNetwork = null;
             if (plan.restoreNetworkBinding) {
                 try {
                     ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -1050,11 +1480,15 @@ public final class GlassesLivePreview {
                 }
                 session.onProcessUnbound();
             }
-            // 3) 안경 실시간 모드 종료 명령
+            // 3) 안경 실시간 모드 종료 명령: AP 는 02 01 15 02(+ 02 01 09), P2P 는 02 01 15 01
             if (plan.sendStopCommand) {
-                try {
-                    ble.write(LivePreviewProtocol.stopLiveFrame());
-                } catch (Exception ignored) {
+                sendApStopCommands();
+                if (p2pLiveStarted && !p2pStopSent) {
+                    p2pStopSent = true;
+                    try {
+                        ble.write(LivePreviewProtocol.stopLiveFrame());
+                    } catch (Exception ignored) {
+                    }
                 }
                 session.onStopCommandSent();
                 try {

@@ -34,10 +34,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 0.9.0 — 📡 안경 실시간 화면(베타) 규약 시험.
+ * 0.9.0~0.9.1 — 📡 안경 실시간 화면(베타) 규약 시험.
  *
  * <ul>
- *   <li>BLE 명령 프레임: {@code 02 01 14 01} · {@code 02 01 15 01} · {@code 02 03} · 하트비트 {@code 04 01}</li>
+ *   <li>BLE 명령 프레임: {@code 02 01 14 01} · {@code 02 01 15 01} · 0.9.1 AP 모드
+ *       {@code 02 01 14 02} · {@code 02 01 15 02} · {@code 02 03} · 하트비트 {@code 04 01}</li>
+ *   <li>0.9.1 0x41 실시간 AP 핫스팟 안내({@code 02 01 14 <state> <ssidLen> <pskLen> <ssid> <psk>} /
+ *       {@code 02 01 04 …}) 해석 · 원문 hex 진단 형식</li>
  *   <li>기기 알림 0x73 type 0x08 의 안경 IP(부호 없는 바이트)·0x09 Wi-Fi 오류 해석</li>
  *   <li>Wi-Fi Direct 피어 이름 맞추기(전체 MAC 포함 이름 · 끝 4자리) · 연결 상태 기계 · 정리 계획</li>
  *   <li>SDP(영상 트랙·SPS/PPS) · RTSP 후보 주소 · H.264 RTP depacketizer(단일 NAL · STAP-A · FU-A)</li>
@@ -109,6 +112,106 @@ public class GlassesLivePreviewTest {
         assertArrayEquals("실시간 모드 종료 = 0x41 + 02 01 15 01",
                 HeyCyanProtocol.frame(0x41, new byte[] {0x02, 0x01, 0x15, 0x01}), frame);
         assertTrue(hex(frame).endsWith("02 01 15 01"));
+    }
+
+    @Test
+    public void startLiveApFrameIsBc41With02011402() {
+        byte[] frame = LivePreviewProtocol.startLiveApFrame();
+        assertArrayEquals("AP 모드 실시간 시작 = 0x41 + 02 01 14 02",
+                HeyCyanProtocol.frame(0x41, new byte[] {0x02, 0x01, 0x14, 0x02}), frame);
+        assertTrue("헤더 BC 41 04 00", hex(frame).startsWith("BC 41 04 00"));
+        assertTrue("payload 02 01 14 02", hex(frame).endsWith("02 01 14 02"));
+    }
+
+    @Test
+    public void stopLiveApFrameIsBc41With02011502() {
+        byte[] frame = LivePreviewProtocol.stopLiveApFrame();
+        assertArrayEquals("AP 모드 실시간 종료 = 0x41 + 02 01 15 02",
+                HeyCyanProtocol.frame(0x41, new byte[] {0x02, 0x01, 0x15, 0x02}), frame);
+        assertTrue(hex(frame).endsWith("02 01 15 02"));
+    }
+
+    // ---- 0.9.1: 0x41 실시간 AP 핫스팟 안내 ----
+
+    private static byte[] liveHotspotPayload(int command, String ssid, String psk) {
+        byte[] ssidBytes = ssid.getBytes(StandardCharsets.UTF_8);
+        byte[] pskBytes = psk.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0x02);
+        out.write(0x01);
+        out.write(command);
+        out.write(0x01); // state
+        out.write(ssidBytes.length & 0xFF);
+        out.write((ssidBytes.length >> 8) & 0xFF);
+        out.write(pskBytes.length & 0xFF);
+        out.write((pskBytes.length >> 8) & 0xFF);
+        out.write(ssidBytes, 0, ssidBytes.length);
+        out.write(pskBytes, 0, pskBytes.length);
+        return out.toByteArray();
+    }
+
+    @Test
+    public void parsesLiveApHotspotAnnouncement0214() {
+        byte[] payload = liveHotspotPayload(0x14, "W630T_AABBCCDDA3E2", "123456789");
+        WifiTransferProtocol.Hotspot hotspot = LivePreviewProtocol.parseLiveHotspot(payload);
+        assertNotNull("02 01 14 <state> … 핫스팟 안내를 해석한다", hotspot);
+        assertEquals("W630T_AABBCCDDA3E2", hotspot.ssid);
+        assertEquals("123456789", hotspot.password);
+        // 0x41 프레임으로 감싸서도 같은 결과
+        HeyCyanProtocol.Frame frame = new HeyCyanProtocol.Frame(0x41, payload);
+        assertEquals(hotspot, LivePreviewProtocol.parseLiveHotspot(frame));
+    }
+
+    @Test
+    public void parsesTransferStyleHotspotAnnouncement0204() {
+        byte[] payload = liveHotspotPayload(0x04, "M08T_AABBCCDDA95F", "876543210");
+        WifiTransferProtocol.Hotspot hotspot = LivePreviewProtocol.parseLiveHotspot(payload);
+        assertNotNull("전송 모드 형식(02 01 04 …)도 받는다", hotspot);
+        assertEquals("M08T_AABBCCDDA95F", hotspot.ssid);
+        assertEquals("876543210", hotspot.password);
+        assertEquals(hotspot, WifiTransferProtocol.parseHotspotAnnouncement(payload, 0x04));
+        assertEquals(hotspot, WifiTransferProtocol.parseHotspotAnnouncement(payload));
+        assertNull("명령 바이트가 다르면 받지 않는다",
+                WifiTransferProtocol.parseHotspotAnnouncement(payload, 0x14));
+    }
+
+    @Test
+    public void liveApHotspotAnnouncementArrivesThroughFrameReader() {
+        byte[] wire = HeyCyanProtocol.frame(0x41, liveHotspotPayload(0x14, "W630T_A3E2", "123456789"));
+        HeyCyanProtocol.FrameReader reader = new HeyCyanProtocol.FrameReader();
+        List<HeyCyanProtocol.Frame> frames = reader.feed(wire);
+        assertEquals(1, frames.size());
+        WifiTransferProtocol.Hotspot hotspot = LivePreviewProtocol.parseLiveHotspot(frames.get(0));
+        assertNotNull(hotspot);
+        assertEquals("W630T_A3E2", hotspot.ssid);
+    }
+
+    @Test
+    public void liveHotspotParserRejectsAcksStopRepliesAndTruncated() {
+        assertNull("02 01 14 01 확인 응답은 핫스팟 안내가 아니다",
+                LivePreviewProtocol.parseLiveHotspot(new byte[] {0x02, 0x01, 0x14, 0x01}));
+        assertNull("02 01 15 02 종료 응답",
+                LivePreviewProtocol.parseLiveHotspot(new byte[] {0x02, 0x01, 0x15, 0x02}));
+        assertNull("0x73 알림은 0x41 핫스팟 안내가 아니다",
+                LivePreviewProtocol.parseLiveHotspot(new HeyCyanProtocol.Frame(0x73,
+                        liveHotspotPayload(0x14, "W630T_A3E2", "123456789"))));
+        byte[] full = liveHotspotPayload(0x14, "W630T_A3E2", "123456789");
+        assertNull("잘린 payload",
+                LivePreviewProtocol.parseLiveHotspot(Arrays.copyOf(full, full.length - 3)));
+        byte[] tooShortPsk = liveHotspotPayload(0x14, "W630T_A3E2", "1234567");
+        assertNull("PSK 가 8자 미만이면 받지 않는다", LivePreviewProtocol.parseLiveHotspot(tooShortPsk));
+        assertNull(LivePreviewProtocol.parseLiveHotspot((byte[]) null));
+        assertNull(LivePreviewProtocol.parseLiveHotspot((HeyCyanProtocol.Frame) null));
+    }
+
+    @Test
+    public void hexFormatterShowsRawFramesForDiagnostics() {
+        assertEquals("02 01 14 02", LivePreviewProtocol.hex(new byte[] {0x02, 0x01, 0x14, 0x02}));
+        assertEquals("02 01 …(4바이트)",
+                LivePreviewProtocol.hex(new byte[] {0x02, 0x01, 0x14, 0x02}, 2));
+        assertEquals("", LivePreviewProtocol.hex(null));
+        assertEquals("", LivePreviewProtocol.hex(new byte[0]));
+        assertEquals("FF 80", LivePreviewProtocol.hex(new byte[] {(byte) 0xFF, (byte) 0x80}));
     }
 
     @Test
@@ -545,10 +648,22 @@ public class GlassesLivePreviewTest {
     public void stageStringsMatchStepOrder() {
         assertTrue(app.getString(R.string.live_stage_request).startsWith("1/4 안경 실시간 모드 요청"));
         assertTrue(app.getString(R.string.live_stage_p2p).startsWith("2/4 Wi-Fi Direct 연결"));
+        assertTrue(app.getString(R.string.live_stage_ap).startsWith("2/4 안경 핫스팟 연결"));
         assertTrue(app.getString(R.string.live_stage_ip).startsWith("3/4 안경 IP 확인"));
         assertTrue(app.getString(R.string.live_stage_playing).startsWith("4/4 실시간 영상 수신 중"));
         assertTrue(app.getString(R.string.main_live_preview).contains("안경 실시간 화면"));
         assertEquals("■ 종료", app.getString(R.string.live_stop));
+    }
+
+    @Test
+    public void apModeMessagesExplainBothPaths() {
+        String apFailed = app.getString(R.string.live_ap_join_failed);
+        assertTrue("AP 연결 실패 안내", apFailed.contains("핫스팟"));
+        assertTrue(app.getString(R.string.live_ap_join_timeout).contains("시간이 초과"));
+        String both = app.getString(R.string.live_both_modes_failed, "AP 실패", "P2P 실패");
+        assertTrue("두 경로 모두 실패하면 둘 다 보여 준다",
+                both.contains("AP 실패") && both.contains("P2P 실패"));
+        assertTrue(app.getString(R.string.live_need_permission).contains("Wi-Fi"));
     }
 
     @Test
