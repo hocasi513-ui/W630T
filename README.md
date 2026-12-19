@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.1)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.2)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **📡 안경 실시간 화면 RTSP 연결·진단 수정 (0.9.2)** | 0.9.1 실기기 스크린샷에서 `02 01 14 02` → 핫스팟 `W630T_B9658943A3E2` → `192.168.31.1` 연결까지 성공했는데 RTSP 시도 오류가 진단에 하나도 안 보이고 25초 Wi-Fi Direct 대기까지 겹쳐 실패했습니다. ① `GlassesRtspPlayer` — OPTIONS 실패로 중단하지 않고, `Range: npt=0.000-` 추가, SETUP 응답 Transport 검사, 핸드셰이크 3초→7초·첫 패킷 6초→8초, `RTSP DESCRIBE 404 (Not Found)`처럼 응답 이유를 그대로 표시. ② `LivePreviewProtocol.parseSdp` — live555/Allwinner SDP의 `a=control:track1` 을 `rtsp://…/ch0/track1` 로 붙이도록 수정(기존 `URI.resolve` 는 `ch0` 를 떼어 버려 `…/track1` 이 됐음), 트랙 control 이 없으면 공통 주소로 대체. ③ RTSP 후보 확장(8554 `ch0`·`live`·`stream`·`h264`·`testH264VideoStreamer`, 554 `testH264VideoStreamer`·`ch0`·`live`·`stream`·`h264`·`video`·`/`). ④ 소켓 바인딩 — `Network.getSocketFactory()`·`Network.bindSocket()` 에 더해, 사진 가져오기에서 실기기로 검증된 **`bindProcessToNetwork()`** 경로를 추가하고 재생 시작·정리 때 반드시 원복. ⑤ 안경 IP 후보를 핫스팟 대역(192.168.31.x)으로 한정하고, 붙은 직후 IPv4가 올라올 때까지 잠깐 대기. ⑥ 모든 RTSP 주소가 실패하면 **TCP 포트(80·443·554·1935·5000·8000·8080·8081·8554·8888·9000)를 600ms 병렬 검사**해 열린 포트를 진단에 남기고 열린 새 포트에서도 RTSP 경로 시도. ⑦ 시도한 모든 RTSP 주소와 정확한 오류(`ECONNREFUSED`·`ETIMEDOUT`·`RTSP DESCRIBE 404` 등)를 진단과 오류 상세에 남기고, 오류 상세를 화면 진단 **맨 위**에 두며 진단 칸을 12줄 안에서 스크롤되게 함. ⑧ 핫스팟에 붙어 안경 IP까지 확인했으면 25초 Wi-Fi Direct 폴백을 건너뜀. ⑨ 3초마다 오는 `0x73 0x0B` 온도 알림(30→44°C)은 종류별로 처음 한 번만 기록하고 반복은 생략 |
 | **📡 안경 실시간 화면 AP 모드 (0.9.1)** | W630T_A3E2 실기기에서 0.9.0 의 Wi-Fi Direct(`02 01 14 01`) 피어가 25초 동안 나타나지 않아, 실시간 화면을 **AP 핫스팟 모드(`02 01 14 02`)** 로 먼저 엽니다. ① BLE `0x41` 로 `02 01 14 02` 전송 + 5초마다 `syncHeartBeat(4)` ② 안경이 `0x41` 로 알려 주는 핫스팟 이름·비밀번호(`02 01 14 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>`, 전송 모드 형식 `02 01 04 …` 도 허용)를 받고, 알림이 없으면 벤더 규칙 이름(`<이름>_<MAC>`) + 기본 비밀번호 `123456789` 로 시도 ③ 사진 가져오기와 같은 `WifiNetworkSpecifier` + `ConnectivityManager.requestNetwork()` 로 핫스팟에 붙되 **5G/LTE 기본망은 건드리지 않고** `Network.getSocketFactory()` 로 만든 소켓만 핫스팟에 묶음 ④ 안경 IP 는 BLE `0x73 0x08` 알림 → 핫스팟 게이트웨이 → `192.168.31.1`·`192.168.43.1`·`192.168.4.1` 순서로 후보를 만들어 `rtsp://<ip>:8554/ch0` → `:554/testH264VideoStreamer` 순서로 연결 ⑤ 실패하면 `02 01 15 02`·`02 01 09` 로 AP 모드를 닫고 Wi-Fi Direct(`02 01 14 01`)로 자동 폴백 ⑥ 시작 중 받은 `0x41`·`0x73` BLE 알림 원문을 16진수로 화면 진단에 기록(최대 40개·각 48바이트까지). **[■ 종료]**·화면 닫힘 시 `02 01 15 02` + `02 01 09` + `02 01 15 01` 전송 · `NetworkCallback` 해제 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다 |
 | **📡 안경 실시간 화면 (베타) (0.9.0)** | 메인 화면 **[📡 안경 실시간 화면 (베타)]** 를 누르면 안경 카메라의 **실시간 영상**을 폰 화면에 보여 줍니다(Prism Pro 의 실시간 미리보기와 같은 HeyCyan 방식). ① BLE 로 안경 실시간 모드(`02 01 14 01`) 요청 + 5초마다 `syncHeartBeat(4)` ② 등록한 안경과 맞는 **Wi-Fi Direct** 피어에 연결 ③ 안경이 BLE 알림(`0x73 type 0x08`)으로 알려 주는 **안경 IP** 확인 ④ `rtsp://<안경IP>:8554/ch0`(폴백 `:554/testH264VideoStreamer`)을 TCP 로 받아 Android 기본 `MediaCodec` 으로 디코딩해 `SurfaceView` 에 표시. 진행 단계(`1/4`~`4/4`)와 실패 진단 문구를 보여 주고, **[■ 종료]**·화면 닫힘 시 `02 01 15 01` 전송 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다. 영상이 나온 뒤 **[📸 이 장면 물어보기]** 로 지금 화면을 캡처해 Gemini 에게 묻습니다. 외부 디코더 라이브러리 없이 순수 자바 RTSP+RTP(H.264)+MediaCodec 으로 구현하고, Vosk 네이티브 라이브러리를 압축해 넣어 APK 를 64MiB 제한 아래(약 53.5MiB)로 줄였습니다 |
 | **🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)** | 대화가 꺼져(대기 중) 있을 때 **[📸 찍어서 물어보기]** 를 누르면 안경 사진을 찍은 뒤 **Gemini Live 대화를 자동으로 열어** 그 대화에 사진을 묻습니다. 답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있습니다. Live 연결이 안 되면(연결 실패·끊김·시간 초과) 찍은 사진을 버리지 않고 기존처럼 Gemini REST 답변 + 안경 TTS 로 폴백합니다 |
@@ -216,7 +217,23 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정)
+
+### 0.9.2 — 192.168.31.1 RTSP 연결·진단 수정
+
+성식 님의 `v0.9.1` 실기기 스크린샷(`W630T_A3E2`)에서 `02 01 14 02` → `BLE 0x41 02 03` → `192.168.31.1` → 핫스팟 `W630T_B9658943A3E2` 연결 → `핫스팟 게이트웨이: 192.168.31.1` → `BLE 0x73 08 C0 A8 1F 01` → `안경 IP 알림: 192.168.31.1` → `RTSP 대상 IP 후보: [192.168.31.1, 192.168.43.1, 192.168.4.1]` 까지 모두 성공했습니다. 그러나 그 뒤 RTSP 시도/오류 줄이 **하나도** 보이지 않았고, `0x73 0B 1E → 0B 2C`(안경 온도, 3초마다) 알림만 화면을 채운 끝에 실패 문구가 떴습니다.
+
+원인과 수정:
+
+1. **진단이 보이지 않던 문제** — `openRtsp` 는 시도 결과를 `tried` 문자열에만 쌓고 `diag()` 로 내보내지 않았고, AP 실패의 상세(`apError.detail`)는 Wi-Fi Direct 폴백이 실패할 때 버려졌습니다. 이제 **시도한 모든 RTSP 주소와 정확한 오류를 한 줄씩 `diag()` 에 기록**하고, 실패 상위 상세(`시도한 RTSP 주소:` + 열린 포트)를 오류 화면 진단의 **맨 위**에 둡니다. 상세 칸은 최대 12줄 안에서 스크롤되므로 카드가 화면을 넘지 않고, 실패 이유가 바로 보입니다.
+2. **RTSP 핸드셰이크 보강** (`GlassesRtspPlayer`) — OPTIONS 가 200 이 아니어도 DESCRIBE 부터 계속, PLAY 에 `Range: npt=0.000-` 추가, SETUP 응답 `Transport` 가 interleaved 가 아니면 명확한 오류, 핸드셰이크 타임아웃 3초 → **7초**, 첫 영상 패킷 대기 6초 → **8초**, 오류 메시지에 응답 이유까지(`RTSP DESCRIBE 404 (Not Found)`).
+3. **SDP 상대 control 버그** (`LivePreviewProtocol.parseSdp`) — live555/Allwinner 서버는 `Content-Base` 없이 `a=control:track1` 만 보내는데, Java `URI.resolve("rtsp://…:8554/ch0", "track1")` 은 `ch0` 를 떼어 버려 `rtsp://…:8554/track1` 이 되었습니다. 이제 기준 주소 뒤에 붙여 **`rtsp://…:8554/ch0/track1`** 로 SETUP 합니다. 트랙 control 이 없는 SDP 는 공통 주소로 대체합니다.
+4. **RTSP 후보 확장** — 8554: `ch0` → `live` → `stream` → `h264` → `testH264VideoStreamer` → `video` → `/`, 554: `testH264VideoStreamer` → `ch0` → `live` → `stream` → `h264` → `video` → `/` (전부 8554 먼저, 554 는 `testH264VideoStreamer` 먼저).
+5. **소켓 바인딩** — 0.9.1 은 AP 모드에서 `bindProcessToNetwork()` 를 막아 `Network.getSocketFactory()`·로컬 주소 바인딩만 썼습니다. 0.9.2 는 ① 이미 프로세스에 묶여 있으면 그대로 ② `getSocketFactory()` ③ `Network.bindSocket()` ④ **`bindProcessToNetwork()`**(사진 가져오기 `GlassesWifiImporter` 가 이 폰에서 성공한 방식) ⑤ 로컬 주소 바인딩 ⑥ 기본 경로 순으로 시도하고, **재생이 시작되면 즉시 `bindProcessToNetwork(null)` 로 기본망(5G/LTE)을 되돌려** [이 장면 물어보기](Gemini)도 그대로 쓸 수 있게 합니다(정리·AP 종료 때도 반드시 원복). 어느 방식으로 붙었는지도 `TCP 연결됨: … (프로세스 네트워크 바인딩(bindProcessToNetwork))` 처럼 진단에 남깁니다.
+6. **핫스팟 대역·준비 대기** — 핫스팟 게이트웨이가 `192.168.31.1` 이면 후보를 같은 `/24` 대역으로 한정해 갈 수 없는 `192.168.43.1`·`192.168.4.1` 을 시도하지 않습니다. `onAvailable` 직후에는 DHCP IPv4 주소가 올라올 때까지 잠깐(최대 3초) 기다립니다.
+7. **병렬 TCP 포트 검사** — 안경 IP 의 모든 RTSP 주소가 실패하면 `80, 443, 554, 1935, 5000, 8000, 8080, 8081, 8554, 8888, 9000` 포트를 **600ms 병렬**로 검사해 열린 포트를 진단에 남기고, 새로 열린 포트에서도 RTSP 경로를 시도합니다. 열린 포트가 없으면 그 사실도 남깁니다.
+8. **빠른 실패** — 핫스팟에 붙어 안경 IP 까지 확인한 뒤 RTSP 단계에서 실패하면 **25초 Wi-Fi Direct 폴백을 건너뛰고** AP 모드의 실패 이유를 바로 보여 줍니다. 핫스팟 연결 자체가 안 됐을 때만 Wi-Fi Direct 로 폴백하며, 둘 다 실패하면 두 경로의 상세를 합쳐 보여 줍니다.
+9. **반복 알림 거름** — `0x73 0x0B`(안경 온도, 3초마다) 같은 반복 텔레메트리는 종류별로 처음 한 번만(`BLE 0x73 수신: 0B 1E — 안경 온도 알림: 30°C`) 기록하고 횟수를 마지막에 요약합니다.
 
 ### 0.9.1 — AP 핫스팟 모드 (`02 01 14 02`) 우선 연결
 
@@ -269,6 +286,13 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건, 0.9.0과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.1`, `versionCode 28`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.1.apk` — **56,114,723바이트**(64MiB 상한보다 10,994,141바이트 아래), SHA-256 `5dfc493c0916912e00f02e548c64997d7ad526ecdf8501df7bc8e49c4ed888a4`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `02 01 14 02` 에 대한 펌웨어 응답(핫스팟 안내 `0x41` 또는 `0x73 0x08` IP)과 폰의 Wi-Fi 연결 확인 창, ② 핫스팟 안에서 RTSP(`8554/ch0` 또는 `554/testH264VideoStreamer`) 응답·MediaCodec 재생, ③ AP 실패 시 Wi-Fi Direct 폴백은 설치 후 확인이 필요합니다. 실패하면 화면 진단에 남는 `BLE 0x41 수신: …` / `BLE 0x73 수신: …` 16진수로 펌웨어가 실제로 무엇을 답하는지 볼 수 있습니다.
+
+### 검증 (0.9.2)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **299개 전부 통과** (0.9.1의 291개 + `GlassesLivePreviewTest` 8개 추가: RTSP 후보 확장(554 `ch0`·8554/554 `live`·`stream`·`h264`·8554 `testH264VideoStreamer` 포함 14개·중복 없음), SDP 상대 `a=control:track1` → `…/ch0/track1` 붙임(Content-Base 유무·슬래시 유무), 트랙 control 없을 때 공통 주소 대체, `0x73 0x0B` 온도(30·44°C) 해석과 반복 필터, 로컬 `ServerSocket` 을 쓴 병렬 포트 검사(`probeOpenPorts`), `describeError` 의 `ECONNREFUSED`·`ETIMEDOUT`·`ENETUNREACH`·RTSP 상태 오류 분류, 핫스팟 연결 후 P2P 폴백 생략, 핫스팟 대역 밖 후보 제거), 실패 0·건너뜀 0
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건, 0.9.1과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.2`, `versionCode 29`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.2.apk` — **56,121,515바이트**(64MiB 상한보다 10,987,349바이트 아래), SHA-256 `23cd45a0d3dcf79e18c6d29605e2c1566aede82d386c75d04ede018554a59c68`
+- **실기기 미검증**: 실제 W630T_A3E2 에서 ① `192.168.31.1` RTSP 응답과 MediaCodec 재생, ② 새 소켓 바인딩(`bindProcessToNetwork`) 경로, ③ 포트 검사 결과는 설치 후 확인이 필요합니다. 이번 실패 화면에는 시도한 RTSP 주소·정확한 오류·열린 TCP 포트가 맨 위에 보입니다.
 
 
 ## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)

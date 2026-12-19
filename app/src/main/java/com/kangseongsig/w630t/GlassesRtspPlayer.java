@@ -45,7 +45,8 @@ public final class GlassesRtspPlayer {
     }
 
     private static final String TAG = "GlassesRtsp";
-    private static final int HANDSHAKE_TIMEOUT_MS = 3_000;
+    /** 0.9.2 — 임베디드 RTSP 서버가 첫 응답을 보내기까지 수 초 걸릴 수 있어 3초 → 7초로 늘렸다. */
+    private static final int HANDSHAKE_TIMEOUT_MS = 7_000;
     private static final int KEEPALIVE_INTERVAL_MS = 4_000;
     private static final long PACKET_STALL_NS = 12_000_000_000L;
     private static final int QUEUE_CAPACITY = 24;
@@ -131,30 +132,42 @@ public final class GlassesRtspPlayer {
         connected.setTcpNoDelay(true);
         active.set(true);
         try {
+            // 0.9.2 — OPTIONS 는 참고만 한다(4xx/5xx 를 주는 서버도 있어 DESCRIBE 부터는 계속 진행).
             Response options = request("OPTIONS", rtspUrl);
-            if (options.status != 200) {
-                throw new IOException("OPTIONS " + options.status);
-            }
-            String publicHeader = options.header("Public");
-            if (publicHeader != null && publicHeader.toUpperCase(Locale.ROOT).contains("GET_PARAMETER")) {
-                keepaliveMethod = "GET_PARAMETER";
+            if (options.status == 200) {
+                String publicHeader = options.header("Public");
+                if (publicHeader != null && publicHeader.toUpperCase(Locale.ROOT).contains("GET_PARAMETER")) {
+                    keepaliveMethod = "GET_PARAMETER";
+                }
             }
             Response describe = request("DESCRIBE", rtspUrl, "Accept: application/sdp");
             if (describe.status != 200) {
-                throw new IOException("DESCRIBE " + describe.status);
+                throw new IOException("RTSP DESCRIBE " + describe.status + statusReason(describe));
             }
             String base = describe.header("Content-Base");
             if (base == null) {
                 base = describe.header("Content-Location");
             }
-            LivePreviewProtocol.Sdp sdp = LivePreviewProtocol.parseSdp(describe.body, rtspUrl, base);
+            LivePreviewProtocol.Sdp sdp;
+            try {
+                sdp = LivePreviewProtocol.parseSdp(describe.body, rtspUrl, base);
+            } catch (IllegalArgumentException e) {
+                throw new IOException("SDP 해석 실패: " + e.getMessage());
+            }
             aggregateUrl = sdp.aggregateUrl;
             spsNal = sdp.sps;
             ppsNal = sdp.pps;
+            List<String> setupHeaders = new ArrayList<>();
+            setupHeaders.add("Transport: RTP/AVP/TCP;unicast;interleaved=0-1");
             Response setup = request("SETUP", sdp.videoControlUrl,
-                    "Transport: RTP/AVP/TCP;unicast;interleaved=0-1");
+                    setupHeaders.toArray(new String[0]));
             if (setup.status != 200) {
-                throw new IOException("SETUP " + setup.status);
+                throw new IOException("RTSP SETUP " + setup.status + statusReason(setup));
+            }
+            String transport = setup.header("Transport");
+            if (transport != null && !transport.toUpperCase(Locale.ROOT).contains("INTERLEAVED")) {
+                // TCP interleaved 를 요청했는데 UDP 등 다른 전송을 골랐으면 이 소켓으로는 RTP 가 오지 않는다.
+                throw new IOException("RTSP SETUP Transport: " + transport);
             }
             String sess = setup.header("Session");
             session = sess == null ? null : sess.split(";")[0].trim();
@@ -163,10 +176,12 @@ public final class GlassesRtspPlayer {
             if (session != null) {
                 playHeaders.add("Session: " + session);
             }
+            // 0.9.2 — LibVLC(official app)와 같이 Range: npt=0.000- 를 붙인다.
+            playHeaders.add("Range: npt=0.000-");
             Response play = request("PLAY", sdp.aggregateUrl,
                     playHeaders.toArray(new String[0]));
             if (play.status != 200) {
-                throw new IOException("PLAY " + play.status);
+                throw new IOException("RTSP PLAY " + play.status + statusReason(play));
             }
             connected.setSoTimeout(0);
             lastPacketAt = System.nanoTime();
@@ -256,6 +271,22 @@ public final class GlassesRtspPlayer {
     }
 
     // ---- RTSP 협상 ----
+
+    /** "RTSP/1.0 404 Not Found" → " (Not Found)". 없으면 빈 문자열. */
+    private static String statusReason(Response response) {
+        String line = response.firstLine == null ? "" : response.firstLine.trim();
+        int first = line.indexOf(' ');
+        if (first < 0) {
+            return "";
+        }
+        String rest = line.substring(first + 1).trim();
+        int second = rest.indexOf(' ');
+        if (second < 0) {
+            return "";
+        }
+        String reason = rest.substring(second + 1).trim();
+        return reason.isEmpty() ? "" : " (" + reason + ")";
+    }
 
     private static final class Response {
         int status;

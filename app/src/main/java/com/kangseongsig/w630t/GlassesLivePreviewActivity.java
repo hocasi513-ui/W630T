@@ -13,6 +13,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
+import android.text.method.ScrollingMovementMethod;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -62,6 +63,8 @@ public class GlassesLivePreviewActivity extends AppCompatActivity
         retryButton = findViewById(R.id.liveRetryButton);
         stopButton = findViewById(R.id.liveStopButton);
         surfaceView = findViewById(R.id.liveSurfaceView);
+        // 0.9.2 — 오류 진단이 길어도 카드가 화면을 넘지 않게 12줄 안에서 위아래로 스크롤한다.
+        detailText.setMovementMethod(new ScrollingMovementMethod());
         surfaceView.getHolder().addCallback(this);
 
         stopButton.setOnClickListener(new View.OnClickListener() {
@@ -257,6 +260,8 @@ public class GlassesLivePreviewActivity extends AppCompatActivity
         statusText.setTextColor(ContextCompat.getColor(this, R.color.coral));
         statusText.setText(message == null ? "" : message);
         detailText.setText(detail == null ? "" : detail);
+        // 0.9.2 — 실패 이유 요약이 진단 맨 위에 있으므로 맨 위부터 보여 준다(나머지는 스크롤).
+        detailText.scrollTo(0, 0);
     }
 
     // ---- SurfaceView ----

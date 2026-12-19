@@ -35,14 +35,17 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 0.9.1 — 📡 안경 실시간 화면(베타)을 한 번에 이끄는 작업 스레드.
+ * 📡 안경 실시간 화면(베타)을 한 번에 이끄는 작업 스레드(0.9.1 AP 모드 → 0.9.2 RTSP 진단·소켓 수정).
  *
  * <p>0.9.1 부터는 <b>AP 핫스팟 모드</b>({@code 02 01 14 02})를 먼저 시도한다. W630T_A3E2 처럼
  * Wi-Fi Direct 대신 안경 자체 핫스팟(전송 모드 {@code 02 01 04 02} 와 같은 방식)으로 Wi-Fi 를 여는
@@ -54,16 +57,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       로 핫스팟 이름·비밀번호를 받는다. 알림이 없으면 벤더 규칙 이름
  *       ({@link WifiTransferProtocol#derivedHotspotSsid}) + 기본 비밀번호로 시도한다.</li>
  *   <li>Android 10+ 의 {@link WifiNetworkSpecifier} + {@code ConnectivityManager.requestNetwork()} 로
- *       그 핫스팟에 붙고(사진 가져오기 {@link GlassesWifiImporter} 와 같은 방식), 5G/LTE 기본망은
- *       건드리지 않고 {@code Network.getSocketFactory()} 로 만든 소켓만 핫스팟에 묶는다.</li>
- *   <li>안경 IP 는 BLE 알림 0x73 type 0x08 → 핫스팟 게이트웨이 → 흔한 게이트웨이(192.168.4.1 등)
- *       순서로 후보를 만들어, {@code rtsp://<ip>:8554/ch0} → {@code :554/testH264VideoStreamer}
- *       순서로 연결해 MediaCodec 으로 화면에 그린다.</li>
- *   <li>AP 모드가 시간 안에 핫스팟·RTSP 를 만들지 못하면 {@code 02 01 15 02}·{@code 02 01 09} 로
- *       AP 모드를 닫고 Wi-Fi Direct({@code 02 01 14 01})로 한 번 더 시도한다. 그때는 아래 0.9.0 순서를
- *       그대로 따른다: 등록한 안경과 맞는 Wi-Fi Direct 피어에 한 번만 연결 요청(WPS PBC) → 그룹 형성
- *       대기 → BLE 0x73 알림 type 0x08 의 안경 IPv4 확인(폰 그룹주인 주소 192.168.49.1 은 제외) →
- *       P2P 네트워크에만 묶은 RTSP 소켓.</li>
+ *       그 핫스팟에 붙고(사진 가져오기 {@link GlassesWifiImporter} 와 같은 방식) IPv4 주소가 올라올 때까지
+ *       잠깐 기다린다. 0.9.2 는 RTSP 소켓을 ① 프로세스 바인딩(이미 묶였으면) ② {@code Network.getSocketFactory()}
+ *       ③ {@code Network.bindSocket()} ④ {@code bindProcessToNetwork()} — 사진 가져오기에서 실기기로 검증된
+ *       방식 — ⑤ 로컬 주소 바인딩 ⑥ 기본 경로 순으로 열고, 재생이 시작되거나 정리될 때 프로세스 바인딩을
+ *       반드시 푼다.</li>
+ *   <li>안경 IP 는 BLE 알림 0x73 type 0x08 → 핫스팟 게이트웨이 → 흔한 게이트웨이(192.168.31.1 등)
+ *       순서로 후보를 만들되 0.9.2 부터는 핫스팟 대역(예: 192.168.31.x) 밖의 추측 주소는 건너뛴다.
+ *       {@code rtsp://<ip>:8554/ch0} → {@code :554/testH264VideoStreamer} 를 포함해 8554·554 의 흔한 경로를
+ *       차례로 시도하고, 시도한 모든 주소와 정확한 오류를 진단에 남긴다.</li>
+ *   <li>0.9.2 — 안경 IP 의 모든 RTSP 주소가 실패하면 TCP 포트(80·443·554·1935·5000·8000·8080·8081·8554·8888·9000)
+ *       를 600ms 병렬로 찔러 열린 포트를 진단에 남기고, 열린 새 포트에서도 RTSP 경로를 시도한다.</li>
+ *   <li>0.9.2 — 핫스팟에 붙어 안경 IP 까지 확인한 뒤 RTSP 단계에서 실패하면 Wi-Fi Direct(02 01 14 01)로 25초를
+ *       더 기다리지 않고 AP 모드의 실패 이유를 바로 보여 준다. 핫스팟 연결 자체가 안 됐을 때만 P2P 로 폴백한다.</li>
  * </ol>
  *
  * <p>종료·실패·화면 닫힘 어느 경우에도 정리({@link LivePreviewProtocol.SessionState#beginCleanup()})는
@@ -99,9 +105,12 @@ public final class GlassesLivePreview {
     private static final long ROUTE_TIMEOUT_MS = 15_000L;
     private static final long SURFACE_TIMEOUT_MS = 8_000L;
     private static final long RTSP_TOTAL_TIMEOUT_MS = 35_000L;
-    private static final long FIRST_PACKET_TIMEOUT_MS = 6_000L;
-    private static final int SOCKET_CONNECT_TIMEOUT_MS = 2_500;
+    /** 0.9.2 — 첫 영상 패킷(IDR)이 PLAY 뒤 조금 늦게 올 수 있어 6초 → 8초. */
+    private static final long FIRST_PACKET_TIMEOUT_MS = 8_000L;
+    private static final int SOCKET_CONNECT_TIMEOUT_MS = 4_000;
     private static final long DISCOVER_RETRY_MS = 6_000L;
+    /** 0.9.2 — 안경이 늦게 RTSP 서버를 열거나 응답이 느릴 때 이 포트를 건너뛰기까지의 타임아웃 횟수. */
+    private static final int PORT_TIMEOUT_LIMIT = 2;
 
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
     @SuppressLint("StaticFieldLeak")
@@ -188,7 +197,15 @@ public final class GlassesLivePreview {
         private volatile Socket rtspSocket;
         private volatile GlassesRtspPlayer player;
         private volatile Network dataNetwork;
-        private volatile boolean allowProcessBinding;
+        /** 0.9.2 — AP 모드에서 안경 핫스팟에 실제로 붙었는지(Wi-Fi Direct 폴백 판단). */
+        private volatile boolean apJoinedHotspot;
+        /** 0.9.2 — 마지막으로 화면 진단에 남긴 줄(오류 화면에는 실패 이유 요약이 맨 위에 온다). */
+        private volatile String lastDetail = "";
+        /** 0.9.2 — 반복되는 0x73 텔레메트리(0x0B 온도 등)를 처음 한 번만 기록하는 필터. */
+        private final LivePreviewProtocol.RepeatFilter repeatFilter =
+                new LivePreviewProtocol.RepeatFilter();
+        /** 0.9.2 — 방금 openSocket 이 어떤 방식으로 붙었는지(진단용). */
+        private volatile String lastSocketVia = "";
         private volatile Network apNetwork;
         private volatile NetworkCallback apCallback;
         private volatile ConnectivityManager apCallbackManager;
@@ -278,12 +295,21 @@ public final class GlassesLivePreview {
                     if (refused) {
                         throw new PreviewException(app.getString(R.string.live_auth_needed), null);
                     }
+                    // 0.9.2 — 안경 핫스팟에 붙어 안경 IP 까지 확인했으면(실패가 RTSP 단계라면)
+                    // Wi-Fi Direct(02 01 14 01)로 25초를 더 기다리지 않고 AP 모드의 실패 이유를 바로 보여 준다.
+                    boolean tryP2p = apError == null
+                            || LivePreviewProtocol.shouldFallbackToP2p(apJoinedHotspot);
+                    if (!tryP2p) {
+                        diag("안경 핫스팟 연결·안경 IP 확인까지 됐으므로 Wi-Fi Direct 폴백(최대 25초 대기)은 건너뜁니다");
+                        throw apError;
+                    }
                     try {
                         runP2pMode();
                     } catch (PreviewException p2pError) {
                         if (apError != null) {
                             throw new PreviewException(app.getString(R.string.live_both_modes_failed,
-                                    apError.getMessage(), p2pError.getMessage()), p2pError.detail);
+                                    apError.getMessage(), p2pError.getMessage()),
+                                    combineDetail(apError.detail, p2pError.detail));
                         }
                         throw p2pError;
                     }
@@ -315,8 +341,15 @@ public final class GlassesLivePreview {
                 current = null;
                 if (!cancelled && error != null) {
                     String detail = diagnostics.toString();
+                    if (repeatFilter.suppressedCount() > 0) {
+                        detail = detail + (detail.isEmpty() ? "" : "\n")
+                                + "(같은 종류의 반복 BLE 알림 " + repeatFilter.suppressedCount()
+                                + "개는 기록하지 않았습니다 — 0x73 0x0B 온도 알림 등)";
+                    }
                     if (errorDetail != null && !errorDetail.isEmpty()) {
-                        detail = detail.isEmpty() ? errorDetail : detail + "\n" + errorDetail;
+                        // 0.9.2 — 실패 이유(시도한 RTSP 주소·정확한 오류·열린 포트)를 화면 진단 맨 위에 둔다.
+                        detail = detail.isEmpty() ? errorDetail
+                                : errorDetail + "\n— 진단 기록 —\n" + detail;
                     }
                     listener.onError(error, detail);
                 } else {
@@ -341,7 +374,22 @@ public final class GlassesLivePreview {
                 diagnostics.append('\n');
             }
             diagnostics.append(line);
-            listener.onStage(step, statusText, line);
+            lastDetail = line;
+            listener.onStage(step, statusText, lastDetail);
+        }
+
+        private static String combineDetail(String first, String second) {
+            StringBuilder sb = new StringBuilder();
+            if (first != null && !first.isEmpty()) {
+                sb.append(first);
+            }
+            if (second != null && !second.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append(second);
+            }
+            return sb.toString();
         }
 
         private String peersSummary() {
@@ -451,12 +499,12 @@ public final class GlassesLivePreview {
             if (frame.opcode != LivePreviewProtocol.CMD_DEVICE_NOTIFY) {
                 return;
             }
-            logRawHex("0x73", frame.payload);
             LivePreviewProtocol.Notify notify = LivePreviewProtocol.parseNotify(frame);
             if (notify == null) {
                 return;
             }
             if (notify.isGlassesIp()) {
+                logRawHex("0x73", frame.payload);
                 if (notify.ip != null) {
                     glassesIp = notify.ip;
                     diag("안경 IP 알림 수신: " + notify.ip);
@@ -464,10 +512,20 @@ public final class GlassesLivePreview {
                     diag("안경 IP 알림이 짧습니다 (" + notify.payloadLength + "바이트)");
                 }
             } else if (notify.isWifiError()) {
+                logRawHex("0x73", frame.payload);
                 wifiErrorReason = notify.errorReason;
                 String reason = LivePreviewProtocol.wifiErrorReasonText(notify.errorReason);
                 wifiErrorText = reason != null ? reason : ("code " + notify.errorCode);
                 diag("안경 Wi-Fi 오류 알림(0x09): " + wifiErrorText);
+            } else {
+                // 0.9.2 — 0x73 0x0B(안경 온도, 3초마다) 같은 반복 텔레메트리는 종류별로 처음 한 번만 남긴다.
+                if (repeatFilter.firstTime(notify.type)) {
+                    String note = notify.isTemperature()
+                            ? "안경 온도 알림: " + notify.temperature + "°C (같은 종류의 반복 알림은 진단에서 생략)"
+                            : "기타 알림 type 0x" + String.format(java.util.Locale.ROOT, "%02X", notify.type)
+                            + " (같은 종류의 반복 알림은 진단에서 생략)";
+                    diag("BLE 0x73 수신: " + LivePreviewProtocol.hex(frame.payload, MAX_HEX_BYTES) + " — " + note);
+                }
             }
         }
 
@@ -579,6 +637,7 @@ public final class GlassesLivePreview {
                 throw new PreviewException(app.getString(R.string.live_ap_join_failed),
                         "Android 10 미만에서는 WifiNetworkSpecifier 를 쓸 수 없습니다");
             }
+            apJoinedHotspot = true;
             diag("안경 핫스팟 연결됨: " + hotspot.ssid);
             String gateway = gatewayAddress(apNetwork);
             if (gateway != null) {
@@ -600,10 +659,16 @@ public final class GlassesLivePreview {
                 sleepFor(120);
             }
             String notified = glassesIp;
-            List<String> ips = WifiTransferProtocol.ipCandidates(notified, gateway);
-            if (ips.isEmpty()) {
+            List<String> allIps = WifiTransferProtocol.ipCandidates(notified, gateway);
+            if (allIps.isEmpty()) {
                 throw new PreviewException(app.getString(R.string.live_rtsp_failed),
                         "안경 IP 후보를 찾지 못했습니다 (BLE IP 알림·핫스팟 게이트웨이 없음)");
+            }
+            // 0.9.2 — 핫스팟 대역(예: 192.168.31.x) 밖의 추측 주소(192.168.43.1·192.168.4.1)는 갈 수 없으므로 건너뜬다.
+            List<String> ips = LivePreviewProtocol.sameSubnetCandidates(allIps,
+                    gateway != null ? gateway : notified);
+            if (ips.size() < allIps.size()) {
+                diag("핫스팟 대역 밖의 추측 주소는 건너뜁니다: " + allIps);
             }
             diag("RTSP 대상 IP 후보: " + ips);
 
@@ -730,7 +795,39 @@ public final class GlassesLivePreview {
             }
             apNetwork = found[0];
             dataNetwork = found[0];
-            allowProcessBinding = false; // AP 모드에서는 5G/LTE 기본망을 건드리지 않는다
+            // 0.9.2 — onAvailable 직후에는 DHCP 주소·경로가 아직 안 올라왔을 수 있어 잠깐 기다린다.
+            waitForIpv4(found[0], 3_000L);
+            sleepFor(300);
+        }
+
+        /** 0.9.2 — WifiNetworkSpecifier 로 붙은 네트워크에 IPv4 주소(169.254.x 제외)가 올라올 때까지 기다린다. */
+        private void waitForIpv4(Network network, long timeoutMs) throws Cancelled {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || network == null) {
+                return;
+            }
+            long deadline = SystemClock.uptimeMillis() + timeoutMs;
+            while (SystemClock.uptimeMillis() < deadline) {
+                checkCancelled();
+                try {
+                    LinkProperties lp = cm.getLinkProperties(network);
+                    if (lp != null && lp.getLinkAddresses() != null) {
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            if (la.getAddress() instanceof Inet4Address) {
+                                String host = la.getAddress().getHostAddress();
+                                if (host != null && !host.startsWith("169.254.")) {
+                                    diag("핫스팟에서 폰이 받은 IP: " + host);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "getLinkProperties failed", e);
+                }
+                sleepFor(100);
+            }
+            diag("핫스팟에서 폰의 IPv4 주소를 아직 못 봤습니다 (계속 진행)");
         }
 
         private void unregisterApCallback() {
@@ -748,8 +845,9 @@ public final class GlassesLivePreview {
             apCallbackManager = null;
         }
 
-        /** AP 모드를 닫는다: NetworkCallback 해제 → 02 01 15 02 · 02 01 09 전송. */
+        /** AP 모드를 닫는다: 프로세스 바인딩 원복 → NetworkCallback 해제 → 02 01 15 02 · 02 01 09 전송. */
         private void stopApMode() {
+            restoreProcessBinding();
             unregisterApCallback();
             Network network = apNetwork;
             apNetwork = null;
@@ -761,6 +859,22 @@ public final class GlassesLivePreview {
                 sleepFor(500);
             } catch (Cancelled ignored) {
             }
+        }
+
+        /** 0.9.2 — 프로세스 네트워크 바인딩(bindProcessToNetwork)을 원래 기본망으로 되돌린다. */
+        private void restoreProcessBinding() {
+            if (!session.isProcessBound()) {
+                return;
+            }
+            try {
+                ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.bindProcessToNetwork(null);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "bindProcessToNetwork(null) failed", e);
+            }
+            session.onProcessUnbound();
         }
 
         private void sendApStopCommands() {
@@ -1235,7 +1349,6 @@ public final class GlassesLivePreview {
                         stableSince = now;
                     } else if (now - stableSince >= 250L) {
                         dataNetwork = network;
-                        allowProcessBinding = true;
                         diag("Wi-Fi Direct 경로: " + lp.getInterfaceName() + " " + addresses);
                         return;
                     }
@@ -1289,65 +1402,99 @@ public final class GlassesLivePreview {
         }
 
         /**
-         * 안경 IP 로 TCP 소켓을 연다. ① P2P 네트워크에만 묶인 소켓(프로세스 기본망= LTE/Wi-Fi 유지)
-         * → ② P2P 인터페이스의 로컬 주소 바인딩 → ③ 프로세스 바인딩(되면 정리 때 반드시 원복)
-         * → ④ 기본 경로 순서.
+         * 안경 IP 로 TCP 소켓을 연다(0.9.2 개정).
+         * <ol>
+         *   <li>이미 프로세스가 안경 네트워크에 묶여 있으면 그대로 연다.</li>
+         *   <li>{@code Network.getSocketFactory()} — 프로세스 기본망(5G/LTE)을 건드리지 않는 소켓.</li>
+         *   <li>{@code Network.bindSocket()} — 같은 네트워크에 소켓만 묶는다.</li>
+         *   <li>{@code bindProcessToNetwork()} — 사진 가져오기(GlassesWifiImporter)에서 삼성 Android 15 실기기로
+         *       검증된 방식. 재생이 시작되거나 정리될 때 반드시 원래 기본망으로 되돌린다.</li>
+         *   <li>안경 네트워크의 로컬 IP 주소에 소켓을 묶어 연결.</li>
+         *   <li>기본 경로.</li>
+         * </ol>
+         * 실패하면 마지막 IOException 을 던진다.
          */
         private Socket openSocket(String ip, int port, int timeoutMs) throws IOException {
+            lastSocketVia = "";
             IOException last = null;
+            // 첫 방식은 온전한 시간을, 뒤따르는 대체 방식은 짧게(최대 2초) 기다려 합계 시간을 줄인다.
+            int extraTimeout = Math.min(timeoutMs, 2_000);
             Network network = dataNetwork;
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (network != null && session.isProcessBound()) {
+                try {
+                    Socket s = new Socket();
+                    s.connect(new InetSocketAddress(ip, port), timeoutMs);
+                    lastSocketVia = "프로세스 네트워크 바인딩";
+                    Log.i(TAG, "RTSP socket via process binding (already bound)");
+                    return s;
+                } catch (IOException e) {
+                    last = e;
+                }
+            }
             if (network != null) {
                 try {
                     Socket s = network.getSocketFactory().createSocket();
                     s.connect(new InetSocketAddress(ip, port), timeoutMs);
+                    lastSocketVia = "네트워크 전용 소켓(Network.getSocketFactory)";
                     Log.i(TAG, "RTSP socket via network-bound socket");
                     return s;
                 } catch (IOException e) {
                     last = e;
+                }
+                try {
+                    Socket s = new Socket();
+                    network.bindSocket(s);
+                    s.connect(new InetSocketAddress(ip, port), extraTimeout);
+                    lastSocketVia = "network.bindSocket";
+                    Log.i(TAG, "RTSP socket via Network.bindSocket");
+                    return s;
+                } catch (IOException e) {
+                    last = e;
+                } catch (RuntimeException e) {
+                    last = new IOException(e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage());
+                }
+                if (cm != null && !session.isProcessBound()) {
+                    boolean bound = false;
+                    try {
+                        bound = cm.bindProcessToNetwork(network);
+                    } catch (Exception ignored) {
+                    }
+                    if (bound) {
+                        session.onProcessBound();
+                        try {
+                            Socket s = new Socket();
+                            s.connect(new InetSocketAddress(ip, port), extraTimeout);
+                            lastSocketVia = "프로세스 네트워크 바인딩(bindProcessToNetwork)";
+                            Log.i(TAG, "RTSP socket via process binding");
+                            return s;
+                        } catch (IOException e) {
+                            last = e;
+                            restoreProcessBinding();
+                        }
+                    } else {
+                        Log.w(TAG, "bindProcessToNetwork was refused");
+                    }
                 }
                 String local = localAddressFor(network, ip);
                 if (local != null) {
                     try {
                         Socket s = new Socket();
                         s.bind(new InetSocketAddress(local, 0));
-                        s.connect(new InetSocketAddress(ip, port), timeoutMs);
+                        s.connect(new InetSocketAddress(ip, port), extraTimeout);
+                        lastSocketVia = "로컬 주소 " + local + " 바인딩";
                         Log.i(TAG, "RTSP socket via local address " + local);
                         return s;
                     } catch (IOException e) {
                         last = e;
                     }
                 }
-                // AP 모드(핫스팟)에서는 5G/LTE 기본망을 건드리지 않도록 프로세스 바인딩을 하지 않는다.
-                if (allowProcessBinding) {
-                    ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-                    if (cm != null) {
-                        boolean bound = false;
-                        try {
-                            bound = cm.bindProcessToNetwork(network);
-                        } catch (Exception ignored) {
-                        }
-                        if (bound) {
-                            session.onProcessBound();
-                            try {
-                                Socket s = new Socket();
-                                s.connect(new InetSocketAddress(ip, port), timeoutMs);
-                                Log.i(TAG, "RTSP socket via process P2P binding");
-                                return s;
-                            } catch (IOException e) {
-                                last = e;
-                                try {
-                                    cm.bindProcessToNetwork(null);
-                                } catch (Exception ignored) {
-                                }
-                                session.onProcessUnbound();
-                            }
-                        }
-                    }
-                }
             }
             try {
                 Socket s = new Socket();
-                s.connect(new InetSocketAddress(ip, port), timeoutMs);
+                s.connect(new InetSocketAddress(ip, port), extraTimeout);
+                lastSocketVia = "기본 경로";
                 return s;
             } catch (IOException e) {
                 last = e;
@@ -1357,87 +1504,235 @@ public final class GlassesLivePreview {
 
         // ---- 4) RTSP ----
 
+        /**
+         * 0.9.2 — 안경 IP 들에서 RTSP 를 시도한다. 시도한 모든 주소와 정확한 오류를 diag() 와
+         * 실패 상세(errorDetail)에 남기고, 모든 RTSP 주소가 실패하면 병렬 TCP 포트 검사를 돌린다.
+         */
         private void openRtsp(List<String> ips, Surface target) throws PreviewException, Cancelled {
             StringBuilder tried = new StringBuilder();
+            StringBuilder probeSummary = new StringBuilder();
             long deadline = SystemClock.uptimeMillis() + RTSP_TOTAL_TIMEOUT_MS;
             for (String ip : ips) {
                 if (SystemClock.uptimeMillis() > deadline) {
                     tried.append("(전체 시간 초과)\n");
+                    diag("RTSP 전체 시간 초과 — 남은 IP 는 시도하지 않았습니다");
                     break;
                 }
                 List<String> urls = LivePreviewProtocol.candidateUrls(ip);
-                int failedPort = -1;
+                if (tryRtspUrls(ip, urls, target, tried, deadline)) {
+                    return;
+                }
+                if (SystemClock.uptimeMillis() > deadline) {
+                    tried.append("(전체 시간 초과)\n");
+                    break;
+                }
+                // 0.9.2 — 안경 IP 의 모든 RTSP 주소가 실패했다. 실제로 열린 TCP 포트를 병렬로 찔러 본다.
+                Set<Integer> triedPorts = new HashSet<>();
                 for (String url : urls) {
+                    triedPorts.add(LivePreviewProtocol.portOf(url));
+                }
+                List<Integer> open = probePorts(ip);
+                probeSummary.append("열린 TCP 포트 (").append(ip).append("): ")
+                        .append(open.isEmpty() ? "없음" : open).append('\n');
+                for (Integer port : open) {
+                    if (triedPorts.contains(port)) {
+                        continue;
+                    }
                     checkCancelled();
                     if (SystemClock.uptimeMillis() > deadline) {
-                        tried.append("(전체 시간 초과)\n");
                         break;
                     }
-                    int port = LivePreviewProtocol.portOf(url);
-                    if (port == failedPort) {
-                        continue;
+                    diag("열린 포트 " + port + " 에서 RTSP 경로를 시도합니다");
+                    List<String> extra = LivePreviewProtocol.candidateUrlsOnPort(ip, port);
+                    if (tryRtspUrls(ip, extra, target, tried, deadline)) {
+                        return;
                     }
-                    Socket socket;
-                    try {
-                        socket = openSocket(ip, port, SOCKET_CONNECT_TIMEOUT_MS);
-                    } catch (IOException e) {
-                        failedPort = port;
-                        tried.append("rtsp://").append(ip).append(':').append(port)
-                                .append(" — 연결 실패 (").append(e.getMessage()).append(")\n");
-                        continue;
+                }
+                // 열린 포트(554·8554)가 있었거나 아무 포트도 없었으면 대표 주소를 한 번 더 시도한다
+                // (안경 RTSP 서버가 핫스팟 연결 직후 늦게 뜨는 경우를 잡는다).
+                if (SystemClock.uptimeMillis() + 2_000L < deadline) {
+                    List<String> again = new ArrayList<>();
+                    for (String url : urls) {
+                        if (open.contains(LivePreviewProtocol.portOf(url)) && again.size() < 2) {
+                            again.add(url);
+                        }
                     }
-                    rtspSocket = socket;
-                    stage(4, app.getString(R.string.live_stage_connect), "RTSP 시도: " + url);
-                    GlassesRtspPlayer p = null;
-                    try {
-                        playingUrl = url;
-                        p = new GlassesRtspPlayer(target, new GlassesRtspPlayer.Callback() {
-                            @Override
-                            public void onVideoSize(int width, int height) {
-                                videoWidth = width;
-                                videoHeight = height;
-                                listener.onVideoSize(width, height);
-                            }
-
-                            @Override
-                            public void onFirstFrame() {
-                                playing = true;
-                                listener.onPlaying(playingUrl, videoWidth, videoHeight);
-                            }
-
-                            @Override
-                            public void onStreamEnded(String reason) {
-                                streamError = reason;
-                            }
-                        });
-                        player = p;
-                        if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
-                            diag("RTSP 연결 성공: " + url);
-                            stage(4, app.getString(R.string.live_stage_playing), url);
+                    if (again.isEmpty() && open.isEmpty()) {
+                        again.add(LivePreviewProtocol.rtspUrl(ip, LivePreviewProtocol.RTSP_PRIMARY_PORT, "ch0"));
+                        again.add(LivePreviewProtocol.rtspUrl(ip, LivePreviewProtocol.RTSP_FALLBACK_PORT,
+                                "testH264VideoStreamer"));
+                    }
+                    if (!again.isEmpty()) {
+                        diag("한 번 더 시도: " + again);
+                        if (tryRtspUrls(ip, again, target, tried, deadline)) {
                             return;
-                        }
-                    } catch (Exception e) {
-                        Log.w(TAG, "RTSP failed " + url + ": " + e.getMessage());
-                        tried.append(url).append(" — ")
-                                .append(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
-                                .append('\n');
-                        player = null;
-                        rtspSocket = null;
-                        if (p != null) {
-                            try {
-                                p.stop();
-                            } catch (Exception ignored) {
-                            }
-                        }
-                        try {
-                            socket.close();
-                        } catch (IOException ignored) {
                         }
                     }
                 }
             }
             throw new PreviewException(app.getString(R.string.live_rtsp_failed),
-                    "시도한 RTSP 주소:\n" + tried);
+                    "시도한 RTSP 주소:\n" + tried + probeSummary);
+        }
+
+        /**
+         * 0.9.2 — 주소 목록을 차례로 시도한다. 성공하면 true. 시도한 주소와 오류는
+         * diag() 와 [tried] 에 그대로 남긴다. 연결이 안 되는 포트는 같은 포트의 나머지 경로를 건너뛰고,
+         * 두 번 연속 시간 초과인 포트도 건너뛴다.
+         */
+        private boolean tryRtspUrls(String ip, List<String> urls, Surface target, StringBuilder tried,
+                                    long deadline) throws Cancelled {
+            int currentPort = -1;
+            int failedPort = -1;
+            int timeoutsOnPort = 0;
+            for (String url : urls) {
+                checkCancelled();
+                int port = LivePreviewProtocol.portOf(url);
+                if (port != currentPort) {
+                    currentPort = port;
+                    failedPort = -1;
+                    timeoutsOnPort = 0;
+                }
+                if (port == failedPort) {
+                    continue;
+                }
+                if (SystemClock.uptimeMillis() > deadline) {
+                    tried.append("(전체 시간 초과)\n");
+                    diag("RTSP 전체 시간 초과 — 남은 주소는 시도하지 않았습니다");
+                    return false;
+                }
+                stage(4, app.getString(R.string.live_stage_connect), "RTSP 시도: " + url);
+                Socket socket;
+                try {
+                    socket = openSocket(ip, port, SOCKET_CONNECT_TIMEOUT_MS);
+                } catch (IOException e) {
+                    failedPort = port;
+                    String reason = LivePreviewProtocol.describeError(e);
+                    diag("RTSP 실패: " + url + " — TCP 연결 실패: " + reason);
+                    tried.append(url).append(" — TCP 연결 실패: ").append(reason).append('\n');
+                    continue;
+                }
+                rtspSocket = socket;
+                diag("TCP 연결됨: " + ip + ":" + port
+                        + (lastSocketVia == null || lastSocketVia.isEmpty() ? "" : " (" + lastSocketVia + ")"));
+                GlassesRtspPlayer p = null;
+                try {
+                    playingUrl = url;
+                    p = new GlassesRtspPlayer(target, new GlassesRtspPlayer.Callback() {
+                        @Override
+                        public void onVideoSize(int width, int height) {
+                            videoWidth = width;
+                            videoHeight = height;
+                            listener.onVideoSize(width, height);
+                        }
+
+                        @Override
+                        public void onFirstFrame() {
+                            playing = true;
+                            listener.onPlaying(playingUrl, videoWidth, videoHeight);
+                        }
+
+                        @Override
+                        public void onStreamEnded(String reason) {
+                            streamError = reason;
+                        }
+                    });
+                    player = p;
+                    if (p.open(socket, url, FIRST_PACKET_TIMEOUT_MS)) {
+                        diag("RTSP 연결 성공: " + url);
+                        stage(4, app.getString(R.string.live_stage_playing), url);
+                        // 0.9.2 — 재생이 시작됐으면 프로세스 바인딩을 풀어 5G/LTE 로 Gemini 도 쓸 수 있게 한다.
+                        // 이미 연결된 RTSP 소켓은 그대로 안경 핫스팟에 묶여 있다.
+                        restoreProcessBinding();
+                        return true;
+                    }
+                } catch (Exception e) {
+                    String reason = LivePreviewProtocol.describeError(e);
+                    if (isTimeout(e)) {
+                        timeoutsOnPort++;
+                    }
+                    Log.w(TAG, "RTSP failed " + url + ": " + e.getMessage());
+                    diag("RTSP 실패: " + url + " — " + reason);
+                    tried.append(url).append(" — ").append(reason).append('\n');
+                    player = null;
+                    rtspSocket = null;
+                    if (p != null) {
+                        try {
+                            p.stop();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                    }
+                    if (timeoutsOnPort >= PORT_TIMEOUT_LIMIT) {
+                        failedPort = port;
+                        diag(port + " 포트에서 응답이 없어 남은 경로는 건너뜁니다");
+                        tried.append("(").append(port).append(" 포트: 응답 없음 ")
+                                .append(PORT_TIMEOUT_LIMIT).append("회 — 남은 경로 건너뜀)\n");
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static boolean isTimeout(Throwable error) {
+            if (error == null) {
+                return false;
+            }
+            if (error instanceof java.net.SocketTimeoutException) {
+                return true;
+            }
+            String message = error.getMessage() == null ? "" : error.getMessage().toUpperCase(java.util.Locale.ROOT);
+            return message.contains("ETIMEDOUT") || message.contains("TIMED OUT") || message.contains("TIMEOUT");
+        }
+
+        /** 0.9.2 — 안경 IP 에서 열린 TCP 포트를 병렬(600ms)로 검사해 진단에 남긴다. */
+        private List<Integer> probePorts(final String ip) throws Cancelled {
+            diag("열린 TCP 포트 검사: " + ip + " → " + Arrays.toString(LivePreviewProtocol.PORT_PROBE_PORTS)
+                    + " (" + LivePreviewProtocol.PORT_PROBE_TIMEOUT_MS + "ms 병렬)");
+            LivePreviewProtocol.PortConnector connector = new LivePreviewProtocol.PortConnector() {
+                @Override
+                public Socket connect(String host, int port, int timeoutMs) throws IOException {
+                    Network network = dataNetwork;
+                    if (network == null) {
+                        Socket s = new Socket();
+                        s.connect(new InetSocketAddress(host, port), timeoutMs);
+                        return s;
+                    }
+                    if (session.isProcessBound()) {
+                        Socket s = new Socket();
+                        s.connect(new InetSocketAddress(host, port), timeoutMs);
+                        return s;
+                    }
+                    ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    if (cm != null) {
+                        boolean bound = false;
+                        try {
+                            bound = cm.bindProcessToNetwork(network);
+                        } catch (Exception ignored) {
+                        }
+                        if (bound) {
+                            session.onProcessBound();
+                            Socket s = new Socket();
+                            s.connect(new InetSocketAddress(host, port), timeoutMs);
+                            return s;
+                        }
+                    }
+                    Socket s = network.getSocketFactory().createSocket();
+                    s.connect(new InetSocketAddress(host, port), timeoutMs);
+                    return s;
+                }
+            };
+            List<Integer> open = LivePreviewProtocol.probeOpenPorts(ip, LivePreviewProtocol.PORT_PROBE_PORTS,
+                    LivePreviewProtocol.PORT_PROBE_TIMEOUT_MS, connector);
+            checkCancelled();
+            if (open.isEmpty()) {
+                diag("열린 TCP 포트 없음 (" + ip + ") — 안경 RTSP 서버가 아직 안 열렸거나 다른 포트·방화벽일 수 있습니다");
+            } else {
+                diag("열린 TCP 포트 (" + ip + "): " + open);
+            }
+            return open;
         }
 
         // ---- 정리 ----
@@ -1470,15 +1765,7 @@ public final class GlassesLivePreview {
             unregisterApCallback();
             apNetwork = null;
             if (plan.restoreNetworkBinding) {
-                try {
-                    ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-                    if (cm != null) {
-                        cm.bindProcessToNetwork(null);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "bindProcessToNetwork(null) failed", e);
-                }
-                session.onProcessUnbound();
+                restoreProcessBinding();
             }
             // 3) 안경 실시간 모드 종료 명령: AP 는 02 01 15 02(+ 02 01 09), P2P 는 02 01 15 01
             if (plan.sendStopCommand) {

@@ -501,6 +501,168 @@ public class GlassesLivePreviewTest {
         return last;
     }
 
+    // ---- 0.9.2: RTSP 경로 확장 · SDP 상대 control · 진단/포트 검사 ----
+
+    @Test
+    public void candidateUrlsIncludeCommonHeycyanAndLive555Paths() {
+        List<String> urls = LivePreviewProtocol.candidateUrls("192.168.31.1");
+        assertEquals("첫 주소는 공식 앱의 8554/ch0", "rtsp://192.168.31.1:8554/ch0", urls.get(0));
+        assertEquals("554 첫 주소는 V821/live555 testH264VideoStreamer",
+                "rtsp://192.168.31.1:554/testH264VideoStreamer",
+                LivePreviewProtocol.candidateUrlsOnPort("192.168.31.1", 554).get(0));
+        String[] expected = {
+                "rtsp://192.168.31.1:554/ch0",
+                "rtsp://192.168.31.1:8554/live",
+                "rtsp://192.168.31.1:554/live",
+                "rtsp://192.168.31.1:8554/stream",
+                "rtsp://192.168.31.1:554/stream",
+                "rtsp://192.168.31.1:8554/h264",
+                "rtsp://192.168.31.1:554/h264",
+                "rtsp://192.168.31.1:8554/testH264VideoStreamer",
+        };
+        for (String url : expected) {
+            assertTrue("후보에 포함: " + url, urls.contains(url));
+        }
+        assertEquals("중복 없음", urls.size(), new java.util.HashSet<>(urls).size());
+        assertEquals(14, urls.size());
+    }
+
+    @Test
+    public void sdpRelativeTrackControlIsAppendedToStreamUrl() {
+        // 0.9.2 — Content-Base 없는 live555/Allwinner SDP: a=control:track1 → .../ch0/track1
+        String body = "v=0\r\n"
+                + "s=testH264VideoStreamer\r\n"
+                + "a=control:*\r\n"
+                + "m=video 0 RTP/AVP 96\r\n"
+                + "a=rtpmap:96 H264/90000\r\n"
+                + "a=control:track1\r\n";
+        LivePreviewProtocol.Sdp sdp = LivePreviewProtocol.parseSdp(
+                body.getBytes(StandardCharsets.US_ASCII), "rtsp://192.168.31.1:8554/ch0", null);
+        assertEquals("rtsp://192.168.31.1:8554/ch0", sdp.aggregateUrl);
+        assertEquals("마지막 경로(ch0)를 떼지 않고 뒤에 붙인다",
+                "rtsp://192.168.31.1:8554/ch0/track1", sdp.videoControlUrl);
+        // Content-Base 가 슬래시로 끝나도, 슬래시가 없어도 같은 결과
+        LivePreviewProtocol.Sdp withBase = LivePreviewProtocol.parseSdp(
+                body.getBytes(StandardCharsets.US_ASCII), "rtsp://192.168.31.1:554/testH264VideoStreamer",
+                "rtsp://192.168.31.1:554/testH264VideoStreamer");
+        assertEquals("rtsp://192.168.31.1:554/testH264VideoStreamer/track1", withBase.videoControlUrl);
+        LivePreviewProtocol.Sdp withSlash = LivePreviewProtocol.parseSdp(
+                body.getBytes(StandardCharsets.US_ASCII), "rtsp://192.168.31.1:8554/ch0",
+                "rtsp://192.168.31.1:8554/ch0/");
+        assertEquals("rtsp://192.168.31.1:8554/ch0/track1", withSlash.videoControlUrl);
+    }
+
+    @Test
+    public void sdpWithoutTrackControlFallsBackToAggregate() {
+        String body = "v=0\r\n"
+                + "m=video 0 RTP/AVP 96\r\n"
+                + "a=rtpmap:96 H264/90000\r\n";
+        LivePreviewProtocol.Sdp sdp = LivePreviewProtocol.parseSdp(
+                body.getBytes(StandardCharsets.US_ASCII), "rtsp://192.168.31.1:8554/ch0", null);
+        assertEquals("트랙 control 이 없으면 공통 주소로 SETUP",
+                "rtsp://192.168.31.1:8554/ch0", sdp.videoControlUrl);
+    }
+
+    @Test
+    public void temperatureNotify0bParsesCelsiusAndRepeatsAreFiltered() {
+        HeyCyanProtocol.Frame frame = new HeyCyanProtocol.Frame(0x73, new byte[] {0x0B, 0x1E});
+        LivePreviewProtocol.Notify notify = LivePreviewProtocol.parseNotify(frame);
+        assertTrue("0x0B 는 온도 알림", notify.isTemperature());
+        assertFalse(notify.isGlassesIp());
+        assertFalse(notify.isWifiError());
+        assertEquals(30, notify.temperature);
+        assertEquals(44, LivePreviewProtocol.parseNotify(
+                new HeyCyanProtocol.Frame(0x73, new byte[] {0x0B, 0x2C})).temperature);
+        assertEquals("값이 없으면 -1", -1,
+                LivePreviewProtocol.parseNotify(new HeyCyanProtocol.Frame(0x73, new byte[] {0x0B}))
+                        .temperature);
+        assertFalse("일반 알림은 온도가 아니다",
+                LivePreviewProtocol.parseNotify(new HeyCyanProtocol.Frame(0x73, new byte[] {0x08, 1, 2, 3, 4}))
+                        .isTemperature());
+
+        LivePreviewProtocol.RepeatFilter filter = new LivePreviewProtocol.RepeatFilter();
+        assertTrue("첫 0B 는 기록", filter.firstTime(0x0B));
+        assertFalse("두 번째 0B 부터는 거름", filter.firstTime(0x0B));
+        assertFalse(filter.firstTime(0x0B));
+        assertTrue("다른 종류는 따로 한 번 기록", filter.firstTime(0x0C));
+        assertEquals(3, filter.count(0x0B));
+        assertEquals(2, filter.loggedTypes());
+        assertEquals(2, filter.suppressedCount());
+    }
+
+    @Test
+    public void probeOpenPortsFindsListeningPortInParallel() throws Exception {
+        java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+        int openPort = server.getLocalPort();
+        // 바로 닫은 포트 하나를 '닫힌 포트'로 쓴다.
+        java.net.ServerSocket temp = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+        int closedPort = temp.getLocalPort();
+        temp.close();
+        try {
+            final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+            LivePreviewProtocol.PortConnector connector = new LivePreviewProtocol.PortConnector() {
+                @Override
+                public java.net.Socket connect(String host, int port, int timeoutMs) throws java.io.IOException {
+                    calls.incrementAndGet();
+                    return LivePreviewProtocol.PLAIN_CONNECTOR.connect(host, port, timeoutMs);
+                }
+            };
+            List<Integer> open = LivePreviewProtocol.probeOpenPorts("127.0.0.1",
+                    new int[] {closedPort, openPort}, 500, connector);
+            assertEquals("열린 포트만 돌려준다", Arrays.asList(openPort), open);
+            assertEquals("모든 포트를 검사했다", 2, calls.get());
+            // 커넥터가 모두 실패해도 빈 목록
+            List<Integer> none = LivePreviewProtocol.probeOpenPorts("127.0.0.1", new int[] {80, 443}, 100,
+                    new LivePreviewProtocol.PortConnector() {
+                        @Override
+                        public java.net.Socket connect(String host, int port, int timeoutMs) throws java.io.IOException {
+                            throw new java.io.IOException("refused");
+                        }
+                    });
+            assertTrue(none.isEmpty());
+            assertTrue(LivePreviewProtocol.probeOpenPorts(null, new int[] {80}, 100, null).isEmpty());
+            assertTrue(LivePreviewProtocol.probeOpenPorts("127.0.0.1", new int[0], 100, null).isEmpty());
+        } finally {
+            server.close();
+        }
+    }
+
+    @Test
+    public void describeErrorNamesCommonSocketFailures() {
+        assertTrue(LivePreviewProtocol.describeError(new java.io.IOException(
+                "failed to connect to /192.168.31.1 (port 8554) from /192.168.31.5 (port 40000) "
+                        + "after 4000ms: isConnected failed: ECONNREFUSED (Connection refused)"))
+                .startsWith("연결 거부 (ECONNREFUSED)"));
+        assertTrue(LivePreviewProtocol.describeError(new java.net.SocketTimeoutException(
+                "failed to connect: ETIMEDOUT (Connection timed out)"))
+                .startsWith("시간 초과 (ETIMEDOUT)"));
+        assertTrue(LivePreviewProtocol.describeError(new java.io.IOException(
+                "connect failed: ENETUNREACH (Network is unreachable)"))
+                .startsWith("경로 없음 (ENETUNREACH)"));
+        assertEquals("RTSP DESCRIBE 404 (Not Found)",
+                LivePreviewProtocol.describeError(new java.io.IOException("RTSP DESCRIBE 404 (Not Found)")));
+        assertEquals("알 수 없는 오류", LivePreviewProtocol.describeError(null));
+        assertEquals("IOException", LivePreviewProtocol.describeError(new java.io.IOException()));
+    }
+
+    @Test
+    public void p2pFallbackIsSkippedOnceApHotspotJoined() {
+        assertFalse("핫스팟에 붙었으면 25초 Wi-Fi Direct 폴백을 건너뛴다",
+                LivePreviewProtocol.shouldFallbackToP2p(true));
+        assertTrue("핫스팟 연결 전에 실패하면 Wi-Fi Direct 로 폴백한다",
+                LivePreviewProtocol.shouldFallbackToP2p(false));
+    }
+
+    @Test
+    public void sameSubnetCandidatesDropUnreachableGuessAddresses() {
+        List<String> all = Arrays.asList("192.168.31.1", "192.168.43.1", "192.168.4.1");
+        assertEquals(Arrays.asList("192.168.31.1"),
+                LivePreviewProtocol.sameSubnetCandidates(all, "192.168.31.1"));
+        assertEquals("대역을 모르면 그대로 둔다", all, LivePreviewProtocol.sameSubnetCandidates(all, null));
+        assertEquals("같은 대역 후보가 없으면 그대로 둔다", all,
+                LivePreviewProtocol.sameSubnetCandidates(all, "10.0.0.1"));
+    }
+
     @Test
     public void rtspStatusAndHeaderValue() {
         assertEquals(200, LivePreviewProtocol.statusCode("RTSP/1.0 200 OK"));

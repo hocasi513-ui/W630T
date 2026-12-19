@@ -1,12 +1,20 @@
 package com.kangseongsig.w630t;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 0.9.0 — 안경 실시간 화면(베타)의 HeyCyan 규약을 안드로이드에 의존하지 않는 순수 자바로 모은 것.
@@ -41,17 +49,29 @@ public final class LivePreviewProtocol {
 
     public static final int NOTIFY_TYPE_GLASSES_IP = 0x08;
     public static final int NOTIFY_TYPE_WIFI_ERROR = 0x09;
+    /** 0.9.2 — 0x73 type 0x0B: 안경 온도(섭씨, payload[1]). 실시간 모드 동안 3초마다 온다. */
+    public static final int NOTIFY_TYPE_TEMPERATURE = 0x0B;
 
     public static final int RTSP_PRIMARY_PORT = 8554;
     public static final int RTSP_FALLBACK_PORT = 554;
+
+    /** 0.9.2 — 모든 RTSP 주소가 실패했을 때 병렬로 열어 볼 TCP 포트(600ms). */
+    public static final int[] PORT_PROBE_PORTS = {
+            80, 443, 554, 1935, 5000, 8000, 8080, 8081, 8554, 8888, 9000};
+    public static final int PORT_PROBE_TIMEOUT_MS = 600;
 
     /** Android Wi-Fi Direct 그룹 대표 대역. */
     public static final String WIFI_DIRECT_SUBNET_PREFIX = "192.168.49.";
     public static final String WIFI_DIRECT_GROUP_OWNER_IP = "192.168.49.1";
 
-    private static final String[] PRIMARY_PATHS = {"ch0", "live", "stream", "video", "h264", ""};
+    /**
+     * 0.9.2 — 8554 포트 경로: 공식 앱의 ch0 먼저, 그 뒤 흔한 경로.
+     * 554 포트 경로: V821/live555 계열 testH264VideoStreamer 먼저.
+     */
+    private static final String[] PRIMARY_PATHS = {
+            "ch0", "live", "stream", "h264", "testH264VideoStreamer", "video", ""};
     private static final String[] FALLBACK_PATHS = {
-            "testH264VideoStreamer", "ch0", "live", "stream", "video", "h264", ""};
+            "testH264VideoStreamer", "ch0", "live", "stream", "h264", "video", ""};
 
     private LivePreviewProtocol() {
     }
@@ -139,6 +159,45 @@ public final class LivePreviewProtocol {
         return HeyCyanProtocol.frame(CMD_GLASSES_CONTROL, new byte[] {0x02, 0x03});
     }
 
+    /**
+     * 0.9.2 — 0x73 텔레메트리(0x0B 온도 알림 등)처럼 반복되는 알림을 진단에 처음 한 번만 남기도록
+     * 거르는 필터. 0x08(안경 IP)·0x09(Wi-Fi 오류)는 이 필터를 거치지 않는다.
+     */
+    public static final class RepeatFilter {
+        private final Map<Integer, Integer> seen = new HashMap<>();
+        private int logged;
+        private int suppressed;
+
+        /** 이 종류(type)를 진단에 새로 기록해야 하면 true. 같은 종류의 두 번째부터는 false. */
+        public boolean firstTime(int type) {
+            Integer count = seen.get(type);
+            if (count == null) {
+                seen.put(type, 1);
+                logged++;
+                return true;
+            }
+            seen.put(type, count + 1);
+            suppressed++;
+            return false;
+        }
+
+        /** 이 종류를 지금까지 몇 번 봤는지. */
+        public int count(int type) {
+            Integer count = seen.get(type);
+            return count == null ? 0 : count;
+        }
+
+        /** 진단에 남긴 종류 수. */
+        public int loggedTypes() {
+            return logged;
+        }
+
+        /** 거른 횟수. */
+        public int suppressedCount() {
+            return suppressed;
+        }
+    }
+
     /** 실시간 화면 유지 하트비트 {@code syncHeartBeat(4)}. */
     public static byte[] heartbeatFrame() {
         return heartbeatFrame(HEARTBEAT_MODE_LIVE);
@@ -159,14 +218,18 @@ public final class LivePreviewProtocol {
         public final int errorReason;
         public final int payloadLength;
         public final boolean ipTooShort;
+        /** 0x0B 온도 알림이면 섭씨 값, 아니면 -1. */
+        public final int temperature;
 
-        Notify(int type, String ip, int errorCode, int errorReason, int payloadLength, boolean ipTooShort) {
+        Notify(int type, String ip, int errorCode, int errorReason, int payloadLength,
+               boolean ipTooShort, int temperature) {
             this.type = type;
             this.ip = ip;
             this.errorCode = errorCode;
             this.errorReason = errorReason;
             this.payloadLength = payloadLength;
             this.ipTooShort = ipTooShort;
+            this.temperature = temperature;
         }
 
         public boolean isGlassesIp() {
@@ -175,6 +238,10 @@ public final class LivePreviewProtocol {
 
         public boolean isWifiError() {
             return type == NOTIFY_TYPE_WIFI_ERROR;
+        }
+
+        public boolean isTemperature() {
+            return type == NOTIFY_TYPE_TEMPERATURE;
         }
     }
 
@@ -188,17 +255,21 @@ public final class LivePreviewProtocol {
         int type = p[0] & 0xFF;
         if (type == NOTIFY_TYPE_GLASSES_IP) {
             if (p.length < 5) {
-                return new Notify(type, null, 0, -1, p.length, true);
+                return new Notify(type, null, 0, -1, p.length, true, -1);
             }
             String ip = (p[1] & 0xFF) + "." + (p[2] & 0xFF) + "." + (p[3] & 0xFF) + "." + (p[4] & 0xFF);
-            return new Notify(type, ip, 0, -1, p.length, false);
+            return new Notify(type, ip, 0, -1, p.length, false, -1);
         }
         if (type == NOTIFY_TYPE_WIFI_ERROR) {
             int code = p.length >= 2 ? (p[1] & 0xFF) : 0;
             int reason = p.length >= 3 ? (p[2] & 0xFF) : -1;
-            return new Notify(type, null, code, reason, p.length, false);
+            return new Notify(type, null, code, reason, p.length, false, -1);
         }
-        return new Notify(type, null, 0, -1, p.length, false);
+        if (type == NOTIFY_TYPE_TEMPERATURE) {
+            int celsius = p.length >= 2 ? (p[1] & 0xFF) : -1;
+            return new Notify(type, null, 0, -1, p.length, false, celsius);
+        }
+        return new Notify(type, null, 0, -1, p.length, false, -1);
     }
 
     /** 안경 Wi-Fi 오류 이유(0x09 의 payload[2]) 설명. 모르면 null. */
@@ -500,13 +571,165 @@ public final class LivePreviewProtocol {
     /** 시도할 RTSP 주소 목록: 8554/ch0 먼저, 554/testH264VideoStreamer 를 포함한 폴백. */
     public static List<String> candidateUrls(String glassesIp) {
         List<String> out = new ArrayList<>();
-        for (String path : PRIMARY_PATHS) {
-            out.add(rtspUrl(glassesIp, RTSP_PRIMARY_PORT, path));
-        }
-        for (String path : FALLBACK_PATHS) {
-            out.add(rtspUrl(glassesIp, RTSP_FALLBACK_PORT, path));
+        out.addAll(candidateUrlsOnPort(glassesIp, RTSP_PRIMARY_PORT));
+        out.addAll(candidateUrlsOnPort(glassesIp, RTSP_FALLBACK_PORT));
+        return out;
+    }
+
+    /**
+     * 0.9.2 — 지정한 포트에서 시도할 RTSP 주소 목록. 554 는 live555 계열
+     * {@code testH264VideoStreamer} 를 먼저, 그 밖의 포트는 공식 앱의 {@code ch0} 를 먼저 둔다.
+     */
+    public static List<String> candidateUrlsOnPort(String glassesIp, int port) {
+        String[] paths = port == RTSP_FALLBACK_PORT ? FALLBACK_PATHS : PRIMARY_PATHS;
+        List<String> out = new ArrayList<>();
+        for (String path : paths) {
+            out.add(rtspUrl(glassesIp, port, path));
         }
         return out;
+    }
+
+    /**
+     * 0.9.2 — 핫스팟 대역(prefix24) 밖의 추측 주소를 뗀 후보 목록.
+     * 예: 핫스팟이 192.168.31.x 이면 [192.168.31.1, 192.168.43.1, 192.168.4.1] 에서 192.168.31.1 만 남긴다.
+     * 대역을 알 수 없거나 같은 대역 후보가 없으면 들어온 후보를 그대로 둔다.
+     */
+    public static List<String> sameSubnetCandidates(List<String> candidates, String gatewayOrLocalIp) {
+        List<String> out = new ArrayList<>();
+        if (candidates == null) {
+            return out;
+        }
+        String prefix = prefix24(gatewayOrLocalIp);
+        if (prefix != null) {
+            for (String ip : candidates) {
+                if (ip != null && ip.startsWith(prefix) && !out.contains(ip)) {
+                    out.add(ip);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            for (String ip : candidates) {
+                if (ip != null && !out.contains(ip)) {
+                    out.add(ip);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 0.9.2 — AP 모드가 안경 핫스팟에 붙고 안경 IP 까지 확인했으면 Wi-Fi Direct(02 01 14 01)로
+     * 25초를 더 기다리지 않는다. 핫스팟 연결 자체가 안 됐을 때(또는 AP 모드를 못 쓸 때)만 폴백한다.
+     */
+    public static boolean shouldFallbackToP2p(boolean apJoinedHotspot) {
+        return !apJoinedHotspot;
+    }
+
+    /** 소켓을 열어 주는 함수(0.9.2 포트 검사용 — 안드로이드 네트워크 바인딩을 갈아 끼운다). */
+    public interface PortConnector {
+        Socket connect(String host, int port, int timeoutMs) throws IOException;
+    }
+
+    /** 안드로이드에 바로 붙지 않는 기본 커넥터(기본 네트워크로 접속). */
+    public static final PortConnector PLAIN_CONNECTOR = new PortConnector() {
+        @Override
+        public Socket connect(String host, int port, int timeoutMs) throws IOException {
+            Socket socket = new Socket();
+            try {
+                socket.connect(new InetSocketAddress(host, port), timeoutMs);
+                return socket;
+            } catch (IOException e) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+                throw e;
+            }
+        }
+    };
+
+    /**
+     * 0.9.2 — 여러 TCP 포트를 병렬로 열어 보고 열린 포트만 [ports] 순서대로 돌려준다.
+     * 실패·시간 초과는 무시한다.
+     */
+    public static List<Integer> probeOpenPorts(final String host, int[] ports, final int timeoutMs,
+                                               final PortConnector connector) {
+        final List<Integer> open = new ArrayList<>();
+        if (host == null || host.isEmpty() || ports == null || ports.length == 0) {
+            return open;
+        }
+        final PortConnector use = connector != null ? connector : PLAIN_CONNECTOR;
+        final CountDownLatch latch = new CountDownLatch(ports.length);
+        final boolean[] isOpen = new boolean[ports.length];
+        for (int i = 0; i < ports.length; i++) {
+            final int index = i;
+            final int port = ports[i];
+            Thread thread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    Socket socket = null;
+                    try {
+                        socket = use.connect(host, port, timeoutMs);
+                        isOpen[index] = socket != null;
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (socket != null) {
+                            try {
+                                socket.close();
+                            } catch (IOException ignored) {
+                            }
+                        }
+                        latch.countDown();
+                    }
+                }
+            }, "port-probe-" + port);
+            thread.setDaemon(true);
+            thread.start();
+        }
+        try {
+            latch.await(timeoutMs + 1_500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        for (int i = 0; i < ports.length; i++) {
+            if (isOpen[i]) {
+                open.add(ports[i]);
+            }
+        }
+        return open;
+    }
+
+    /**
+     * 0.9.2 — 소켓·RTSP 오류를 화면에 짧게 보여 줄 말로 바꾼다. 종류를 알아보기 쉬운 코드
+     * (ETIMEDOUT·ECONNREFUSED·ENETUNREACH…)와 원문 메시지를 함께 남긴다.
+     */
+    public static String describeError(Throwable error) {
+        if (error == null) {
+            return "알 수 없는 오류";
+        }
+        String message = error.getMessage() == null ? "" : error.getMessage().trim();
+        String upper = message.toUpperCase(Locale.ROOT);
+        String label = null;
+        if (upper.contains("ECONNREFUSED") || upper.contains("CONNECTION REFUSED")) {
+            label = "연결 거부 (ECONNREFUSED)";
+        } else if (error instanceof SocketTimeoutException || upper.contains("ETIMEDOUT")
+                || upper.contains("TIMED OUT") || upper.contains("TIMEOUT")) {
+            label = "시간 초과 (ETIMEDOUT)";
+        } else if (upper.contains("ENETUNREACH") || upper.contains("NETWORK IS UNREACHABLE")
+                || upper.contains("NO ROUTE TO HOST")) {
+            label = "경로 없음 (ENETUNREACH)";
+        } else if (upper.contains("EHOSTUNREACH") || upper.contains("HOST IS UNREACHABLE")) {
+            label = "호스트 도달 불가 (EHOSTUNREACH)";
+        } else if (upper.contains("EPERM") || upper.contains("EACCES")
+                || upper.contains("PERMISSION DENIED")) {
+            label = "권한 거부 (EACCES)";
+        } else if (upper.contains("ECONNRESET") || upper.contains("CONNECTION RESET")) {
+            label = "연결 끊김 (ECONNRESET)";
+        }
+        if (label == null) {
+            return message.isEmpty() ? error.getClass().getSimpleName() : message;
+        }
+        return message.isEmpty() ? label : label + " — " + message;
     }
 
     public static String rtspUrl(String ip, int port, String path) {
@@ -553,6 +776,11 @@ public final class LivePreviewProtocol {
     /**
      * DESCRIBE 응답 SDP 본문에서 영상 트랙의 SETUP 주소와 H.264 파라미터(SPS·PPS)를 꺼낸다.
      * 영상 트랙이 없거나 SDP 가 비면 IllegalArgumentException.
+     *
+     * <p>0.9.2 — live555/Allwinner 서버는 Content-Base 없이 {@code a=control:track1} 처럼 트랙 이름만
+     * 보낸다. 이를 {@code URI.resolve} 로 풀면 {@code rtsp://host:8554/ch0} 의 마지막 경로가 떨어져
+     * {@code rtsp://host:8554/track1} 이 되므로, RTSP 규약대로 기준 주소 뒤에 붙인다
+     * ({@code rtsp://host:8554/ch0/track1}). 트랙에 control 줄이 없으면 세션(공통) 주소를 그대로 쓴다.
      */
     public static Sdp parseSdp(byte[] body, String requestedUrl, String contentBase) {
         if (body == null || body.length == 0) {
@@ -567,6 +795,7 @@ public final class LivePreviewProtocol {
         String sprop = null;
         int trackCount = 0;
         boolean inVideo = false;
+        boolean sawVideo = false;
         for (String raw : text.split("\r?\n")) {
             String line = raw.trim();
             if (line.isEmpty()) {
@@ -580,6 +809,9 @@ public final class LivePreviewProtocol {
                     media = media.substring(0, space);
                 }
                 inVideo = "video".equalsIgnoreCase(media);
+                if (inVideo) {
+                    sawVideo = true;
+                }
                 continue;
             }
             if (!line.startsWith("a=")) {
@@ -604,7 +836,7 @@ public final class LivePreviewProtocol {
                 }
             }
         }
-        if (trackCount == 0 || videoControl == null) {
+        if (trackCount == 0 || !sawVideo) {
             throw new IllegalArgumentException("SDP에 video 트랙이 없습니다");
         }
         if (sessionControl != null && !"*".equals(sessionControl)) {
@@ -626,22 +858,29 @@ public final class LivePreviewProtocol {
                 pps = null;
             }
         }
-        return new Sdp(aggregate, resolveControl(base, videoControl), sps, pps, trackCount);
+        String videoUrl = videoControl == null ? aggregate : resolveControl(base, videoControl);
+        return new Sdp(aggregate, videoUrl, sps, pps, trackCount);
     }
 
+    /** 상대 control 경로를 RTSP 규약대로 기준 주소 뒤에 붙인다(기준 주소 끝의 슬래시는 하나로). */
     private static String resolveControl(String base, String control) {
+        String b = base == null ? "" : base.trim();
         String c = control == null ? "" : control.trim();
         if (c.startsWith("rtsp://") || c.startsWith("rtsps://")) {
             return c;
         }
         if (c.isEmpty() || "*".equals(c)) {
-            return base;
+            return b;
         }
-        try {
-            return java.net.URI.create(base).resolve(c).toString();
-        } catch (Exception e) {
-            return base.endsWith("/") ? base + c : base + "/" + c;
+        String cleanBase = b.split("\\?", 2)[0];
+        while (cleanBase.endsWith("/")) {
+            cleanBase = cleanBase.substring(0, cleanBase.length() - 1);
         }
+        String cleanControl = c;
+        while (cleanControl.startsWith("/")) {
+            cleanControl = cleanControl.substring(1);
+        }
+        return cleanBase + "/" + cleanControl;
     }
 
     /** "RTSP/1.0 200 OK" → 200. RTSP 응답이 아니면 -1. */
