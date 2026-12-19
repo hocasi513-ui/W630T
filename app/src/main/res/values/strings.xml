@@ -303,4 +303,37 @@
     <string name="camera_open_app">폰 카메라를 켜려면 앱을 열어 주세요 — 눌러서 열기</string>
 
     <string name="tts_prefix">%1$s 알림. %2$s</string>
+
+    <!-- 0.9.0 — 📡 안경 실시간 화면 (베타) -->
+    <string name="main_live_preview">📡 안경 실시간 화면 (베타)</string>
+    <string name="live_title">📡 안경 실시간 화면</string>
+    <string name="live_stage_request">1/4 안경 실시간 모드 요청 중…</string>
+    <string name="live_stage_p2p">2/4 Wi-Fi Direct 연결 중…</string>
+    <string name="live_stage_ip">3/4 안경 IP 확인 중…</string>
+    <string name="live_stage_connect">4/4 실시간 영상 연결 중…</string>
+    <string name="live_stage_playing">4/4 실시간 영상 수신 중</string>
+    <string name="live_placeholder_waiting">안경 영상 대기 중…</string>
+    <string name="live_placeholder_off">영상 없음</string>
+    <string name="live_stop">■ 종료</string>
+    <string name="live_retry">🔄 다시 시도</string>
+    <string name="live_ask_frame">📸 이 장면 물어보기</string>
+    <string name="live_busy">다른 안경 작업(사진 촬영·가져오기)이 끝난 뒤 다시 시도해 주세요.</string>
+    <string name="live_need_permission">안경 실시간 화면에는 Wi-Fi Direct·블루투스 권한이 필요합니다. 권한을 허용한 뒤 다시 시도해 주세요.</string>
+    <string name="live_no_glasses">안경이 아직 등록되지 않았습니다. 메인 화면의 [안경 확인]이나 설정의 [안경 찾기]를 먼저 해 주세요.</string>
+    <string name="live_auth_needed">안경이 실시간 화면 명령을 거절했습니다(기기 인증 필요). 안경 앱(Prism Pro)으로 한 번 연결해 인증한 뒤 다시 시도해 주세요.</string>
+    <string name="live_ble_timeout">안경 블루투스 연결 시간이 초과되었습니다. 안경 전원을 켜고 가까이 둔 뒤 다시 시도해 주세요.</string>
+    <string name="live_p2p_timeout">Wi-Fi Direct 연결 시간이 초과되었습니다. 안경 펌웨어가 실시간 화면(Wi-Fi Direct)을 지원하지 않거나 다른 앱(Prism Pro)이 안경을 잡고 있을 수 있습니다.</string>
+    <string name="live_p2p_failed">Wi-Fi Direct 연결 요청에 실패했습니다 (%1$s).</string>
+    <string name="live_ip_timeout">안경이 Wi-Fi Direct IP를 알려 주지 않았습니다. 안경 펌웨어의 실시간 화면 지원 여부를 확인해 주세요.</string>
+    <string name="live_route_missing">Wi-Fi Direct를 시작하지 못했습니다. Wi-Fi를 켜고 다시 시도해 주세요.</string>
+    <string name="live_wifi_off">Wi-Fi가 꺼져 있어 Wi-Fi Direct를 쓸 수 없습니다. Wi-Fi를 켜고 다시 시도해 주세요.</string>
+    <string name="live_rtsp_failed">안경에 연결됐지만 RTSP 영상 주소를 찾지 못했습니다. 안경 펌웨어가 실시간 RTSP 영상을 지원하지 않을 수 있습니다.</string>
+    <string name="live_surface_timeout">화면을 준비하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="live_stream_ended">안경 영상이 끊어졌습니다.</string>
+    <string name="live_preview_error">실시간 화면 오류: %1$s</string>
+    <string name="live_ask_pending">Gemini에게 이 장면을 묻는 중…</string>
+    <string name="live_ask_answer">AI: %1$s</string>
+    <string name="live_ask_error">이 장면을 묻지 못했습니다: %1$s</string>
+    <string name="live_ask_no_frame">영상이 나온 뒤에 눌러 주세요.</string>
+    <string name="live_capture_failed">화면을 캡처하지 못했습니다.</string>
 </resources>

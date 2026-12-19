@@ -63,6 +63,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button wifiImportButton;
     /** 0.8.2 — 안경 내부 메모리 비우기. */
     private Button wifiClearButton;
+    /** 0.9.0 — 📡 안경 실시간 화면 (베타). */
+    private Button livePreviewButton;
     private TextView wifiImportStatusText;
     private boolean pendingWifiImport = false;
     private boolean pendingWifiClear = false;
@@ -102,6 +104,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         exitButton = findViewById(R.id.exitButton);
         wifiImportButton = findViewById(R.id.wifiImportButton);
         wifiClearButton = findViewById(R.id.wifiClearButton);
+        livePreviewButton = findViewById(R.id.livePreviewButton);
         wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
 
         // 0.8.3 — 메인 화면 스크롤과 안쪽 대화 로그 스크롤이 서로 엇갈리지 않게 한다.
@@ -147,6 +150,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 @Override
                 public void onClick(View v) {
                     confirmClearGlasses();
+                }
+            });
+        }
+        if (livePreviewButton != null) {
+            livePreviewButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openLivePreview();
                 }
             });
         }
@@ -919,6 +930,18 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             });
         }
     };
+
+    // ---- 0.9.0: 📡 안경 실시간 화면 (베타) ----
+
+    private void openLivePreview() {
+        if (GlassesCamera.isBusy() || GlassesWifiImporter.isBusy() || GlassesLivePreview.isBusy()) {
+            if (wifiImportStatusText != null) {
+                wifiImportStatusText.setText(R.string.live_busy);
+            }
+            return;
+        }
+        startActivity(new Intent(MainActivity.this, GlassesLivePreviewActivity.class));
+    }
 
     // ---- 0.8.0: 안경 Wi-Fi 사진·영상 가져오기 ----
 

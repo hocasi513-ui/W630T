@@ -30,12 +30,13 @@
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
+    <!-- 0.9.0 — Android 12(API 31~32)의 Wi-Fi Direct 는 ACCESS_FINE_LOCATION 이 필요해 상한을 32 로 올렸다 -->
     <uses-permission
         android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="30" />
+        android:maxSdkVersion="32" />
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
+        android:maxSdkVersion="32" />
     <!-- Android 12 이상 -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
@@ -70,6 +71,10 @@
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="true" />
+    <!-- 0.9.0 — 안경 실시간 화면(베타)의 Wi-Fi Direct. 없으면 Wi-Fi Direct 로만 열린다 -->
+    <uses-feature
+        android:name="android.hardware.wifi.direct"
+        android:required="false" />
 
     <!-- 0.8.1 — 안경 Wi-Fi 사진 가져오기는 안경의 로컬 HTTP 서버(http://192.168.4.1 등)와
          평문 HTTP로 통신한다. Android 9+ 는 기본적으로 평문 HTTP를 막으므로 허용한다. -->
@@ -102,6 +107,13 @@
             android:name=".InterpreterActivity"
             android:exported="false"
             android:label="@string/interp_title"
+            android:theme="@style/Theme.W630T" />
+
+        <!-- 0.9.0 — 📡 안경 실시간 화면 (베타) -->
+        <activity
+            android:name=".GlassesLivePreviewActivity"
+            android:exported="false"
+            android:label="@string/live_title"
             android:theme="@style/Theme.W630T" />
 
         <activity

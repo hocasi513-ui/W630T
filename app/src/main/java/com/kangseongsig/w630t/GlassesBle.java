@@ -804,7 +804,8 @@ public class GlassesBle {
         handler.removeCallbacks(connectTimeout);
         pendingLink = null;
         listeners.clear();
-        if (!GlassesCamera.isBusy() && !GlassesWifiImporter.isBusy()) {
+        if (!GlassesCamera.isBusy() && !GlassesWifiImporter.isBusy()
+                && !GlassesLivePreview.isBusy()) {
             notifyListener = null;
             closeGatt();
         }

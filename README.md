@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.8)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.0)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **📡 안경 실시간 화면 (베타) (0.9.0)** | 메인 화면 **[📡 안경 실시간 화면 (베타)]** 를 누르면 안경 카메라의 **실시간 영상**을 폰 화면에 보여 줍니다(Prism Pro 의 실시간 미리보기와 같은 HeyCyan 방식). ① BLE 로 안경 실시간 모드(`02 01 14 01`) 요청 + 5초마다 `syncHeartBeat(4)` ② 등록한 안경과 맞는 **Wi-Fi Direct** 피어에 연결 ③ 안경이 BLE 알림(`0x73 type 0x08`)으로 알려 주는 **안경 IP** 확인 ④ `rtsp://<안경IP>:8554/ch0`(폴백 `:554/testH264VideoStreamer`)을 TCP 로 받아 Android 기본 `MediaCodec` 으로 디코딩해 `SurfaceView` 에 표시. 진행 단계(`1/4`~`4/4`)와 실패 진단 문구를 보여 주고, **[■ 종료]**·화면 닫힘 시 `02 01 15 01` 전송 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다. 영상이 나온 뒤 **[📸 이 장면 물어보기]** 로 지금 화면을 캡처해 Gemini 에게 묻습니다. 외부 디코더 라이브러리 없이 순수 자바 RTSP+RTP(H.264)+MediaCodec 으로 구현하고, Vosk 네이티브 라이브러리를 압축해 넣어 APK 를 64MiB 제한 아래(약 53.5MiB)로 줄였습니다 |
 | **🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)** | 대화가 꺼져(대기 중) 있을 때 **[📸 찍어서 물어보기]** 를 누르면 안경 사진을 찍은 뒤 **Gemini Live 대화를 자동으로 열어** 그 대화에 사진을 묻습니다. 답을 들은 뒤에도 말로 계속 이어서 물어볼 수 있습니다. Live 연결이 안 되면(연결 실패·끊김·시간 초과) 찍은 사진을 버리지 않고 기존처럼 Gemini REST 답변 + 안경 TTS 로 폴백합니다 |
 | **🩹 사진 마지막 조각 재요청 보강 (0.8.7)** | [📸 찍어서 물어보기]에서 `사진 전송이 끝나지 않았습니다 (32/33조각)` 오류가 나던 문제를 보강했습니다. ① 전송이 3초 멈추면(`stall`) 이미 지나간 번호는 `requestWindow`가 다시 요청하지 않으므로, 못 받은 조각을 `assembler.missingIndices(4)`로 골라 `pictureRequestFrame(idx)`를 **직접 최대 4개까지 재요청**(재시도 상한 8 → 12회) ② 안경이 전송 세션을 닫았다고(`total == 0`) 알려 올 때도 일부라도 받은 상태면 `firstMissing()`을 바로 재요청 ③ 모든 재시도 뒤에도 조각이 다 안 왔어도, 받은 것만 이어 붙인 `normalizeJpeg(assemble())`이 이미 `FF D8 ... FF D9`로 닫힌 JPEG이고 `BitmapFactory`로 정상 디코딩되면(마지막 조각이 패딩뿐이던 경우 등) 오류 대신 그 사진을 그대로 사용 |
 | **🧮 수학 문제 사진 오류 수정 (0.8.6)** | W630T로 수학 문제 사진을 찍어 물으면 Gemini가 자주 에러를 내던 문제를 고쳤습니다. ① `maxOutputTokens`를 800 → **4096**으로 늘려 `gemini-2.5-flash`의 thinking 토큰이 한도를 다 써 본문이 비던 문제(빈 답변·MAX_TOKENS) 해결 ② `listModels()` 결과가 기본 모델 앞에 끼어들던 순서 역전 수정 — 검증된 기본 목록(`gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest`)을 항상 앞에 두고 image·preview·exp·robotics·computer-use·tts·live·embedding·imagen·veo·aqa 모델은 제외 ③ 429/500/503이나 빈 응답이면 다음 모델로 넘어가 재시도하고, 최종 실패 메시지에 Gemini 오류 `error.message`를 함께 표시 |
@@ -213,6 +214,43 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 📡 안경 실시간 화면 (베타) (0.9.0)
+
+성식 님이 Prism Pro 의 안경 실시간 카메라 미리보기를 보고 "음, 한번 해 보자." 라고 해, `에어 보이스 AI` 에 안경 실시간 화면을 넣었습니다. HeyCyan 실시간 미리보기의 규약은 `tmp/alt-heycyan`(CyanBridge)의 `HEYCYAN_LIVE_PREVIEW.md`·`LIVE_PREVIEW_TEST_MODE.md`·`LivePreviewManager.kt`·`GlassesWifiNotify.kt`·`HeyCyanP2pPeerMatching.kt`·`GlassesNetworkAddressing.kt` 와 공개된 실기기 보고(vortex1024, M02S / Galaxy A10 · CyanBridge, Galaxy Z Fold 6)를 따랐습니다.
+
+### 순서
+
+1. **안경 실시간 모드 요청 (1/4)** — BLE 안경 제어 채널(`0x41`)로 `02 01 14 01` 을 보냅니다. 동시에 Wi-Fi Direct 검색을 시작하고, `02 03` 으로 Wi-Fi IP 를 묻고, 살아 있는 동안 5초마다 `syncHeartBeat(4)`(0x45 `04 01`)를 보냅니다. 실시간 모드 종료 명령은 `02 01 15 01` 입니다.
+2. **Wi-Fi Direct 연결 (2/4)** — BLE 이름/주소(`AIMB-G3_A402` + `C4:E3:BF:C3:A4:02`)로 피어 이름 `AIMB-G3_C4E3BFC3A402`(전체 BLE MAC 포함)나 끝 `_A402`·주소가 같은 피어를 찾아 **한 번만** 연결 요청(WPS PBC)을 보냅니다. 시작 직후의 끊김 브로드캐스트가 접수한 요청을 지우지 않도록 상태 기계(`LivePreviewProtocol.ConnectionState`)로 막고, `BUSY` 면 그룹을 지우고 다시 찾습니다.
+3. **안경 IP 확인 (3/4)** — BLE 알림 `0x73` 의 type `0x08` 에서 payload 1~4번째(프레임 7~10번째) 바이트를 IPv4 로 읽습니다. 폰이 그룹주인일 때의 `192.168.49.1` 은 안경 IP 로 쓰지 않습니다. `0x09` Wi-Fi 오류 알림은 이유(1=세션 종료, 2=32초 무응답 종료, 3=붙었다가 끊김)를 진단에 남깁니다.
+4. **실시간 영상 수신 (4/4)** — Wi-Fi Direct 네트워크를 찾아(인터페이스 `p2p…/wfd…`, `192.168.49.x`, 안경과 같은 `/24` 대역) RTSP 소켓을 **그 네트워크에만** 묶습니다(① `Network.getSocketFactory()` ② P2P 로컬 주소 바인딩 ③ 그래도 안 되면 프로세스 바인딩 → 정리 때 반드시 원복). ①·② 로 붙으면 LTE/일반 Wi-Fi 인터넷은 그대로라 Gemini 도 같이 쓸 수 있습니다. `rtsp://<안경IP>:8554/ch0` 을 먼저, `rtsp://<안경IP>:554/testH264VideoStreamer` 를 포함한 폴백 주소를 RTSP-over-TCP(interleaved 0-1)로 시도합니다. OPTIONS → DESCRIBE(SDP 에서 영상 트랙·SPS/PPS) → SETUP → PLAY 후, H.264 RTP(단일 NAL · STAP-A · FU-A)를 Annex-B 액세스 유닛으로 이어 붙여 `MediaCodec`(`video/avc`)으로 디코딩하고 `SurfaceView` 에 그립니다. 키프레임에 SPS/PPS 가 빠지면 저장해 둔 것을 앞에 붙입니다. 4초마다 RTSP keepalive, 12초 넘게 영상 패킷이 없으면 끊김으로 처리합니다.
+5. **정리(항상)** — [■ 종료]·오류·화면 닫힘(뒤로 가기·`onDestroy`) 어느 경우에도 `LivePreviewProtocol.SessionState.beginCleanup()` 이 알려 주는 일을 **한 번만** 합니다: RTSP/디코더 정지 → 프로세스 네트워크 바인딩 원복 → `02 01 15 01` 전송 → Wi-Fi Direct 그룹 제거·브로드캐스트 수신기 해제 → BLE 알림 해제.
+6. **📸 이 장면 물어보기** — 영상이 나온 뒤 누르면 `PixelCopy` 로 `SurfaceView` 의 지금 화면을 JPEG 로 캡처해 Gemini REST(`PhotoAsk.askRest`)로 묻고, 답을 화면에 보여 주며 TTS 로 읽어 줍니다.
+
+### 진단 문구
+
+- 화면 위 카드는 `1/4 안경 실시간 모드 요청 중…` → `2/4 Wi-Fi Direct 연결 중…` → `3/4 안경 IP 확인 중…` → `4/4 실시간 영상 연결 중…` → `4/4 실시간 영상 수신 중 (W×H)` 로 바뀌고, 아래 줄에 안경 IP · P2P 피어 · Wi-Fi 오류 알림 · 시도한 RTSP 주소가 남습니다.
+- 실패하면 붉은 글씨로 원인(안경 미등록 · 권한 · 기기 인증 거절 · BLE 시간 초과 · P2P 시간 초과 · IP 없음 · RTSP 없음 · 끊김)을 보여 주고, 그 아래에 지금까지의 진단과 시도한 RTSP 주소 목록을 남기며 **[🔄 다시 시도]** 버튼이 나타납니다.
+
+### 구현 파일
+
+- **`app/src/main/java/com/kangseongsig/w630t/LivePreviewProtocol.java`** (신규, 순수 자바): BLE 프레임(`02 01 14 01`·`02 01 15 01`·`02 03`·하트비트 `0x45`), 기기 알림 `0x73`(0x08 IP · 0x09 오류) 해석, Wi-Fi Direct 피어 이름 맞추기, 주소·`/24` 검사, 연결 상태 기계, 정리 계획(`SessionState`), SDP 파서(영상 트랙·`sprop-parameter-sets`), RTSP 후보 주소, RTP H.264 depacketizer(단일 NAL · STAP-A · FU-A).
+- **`app/src/main/java/com/kangseongsig/w630t/GlassesRtspPlayer.java`** (신규): RTSP-over-TCP 협상(OPTIONS/DESCRIBE/SETUP/PLAY), 인터리브 RTP 수신, keepalive, `MediaCodec` H.264 디코더 → Surface. 네이티브 라이브러리 없음.
+- **`app/src/main/java/com/kangseongsig/w630t/GlassesLivePreview.java`** (신규): BLE 연결·명령·하트비트, Wi-Fi Direct 검색·연결·그룹 제거, 안경 IP 대기, P2P 경로 선택·소켓 바인딩, RTSP 후보 순회, 정리. `GlassesBle.destroy()` 는 실시간 화면 중에는 BLE 연결을 닫지 않습니다.
+- **`app/src/main/java/com/kangseongsig/w630t/GlassesLivePreviewActivity.java`** + `res/layout/activity_glasses_live.xml` (신규): 진행 카드 · `SurfaceView` · [📸 이 장면 물어보기] · [■ 종료] · [🔄 다시 시도]. 권한(Android 13+ `NEARBY_WIFI_DEVICES`, 12 이하 `ACCESS_FINE_LOCATION`, 블루투스)을 화면에서 요청합니다.
+- **`MainActivity.java`** + `activity_main.xml`: 안경 Wi-Fi 카드 아래 **[📡 안경 실시간 화면 (베타)]** 버튼 추가(다른 안경 작업이 바쁘면 안내만 표시).
+- **`AndroidManifest.xml`**: `GlassesLivePreviewActivity` 등록, `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 상한 30 → 32(Android 12 의 Wi-Fi Direct), `uses-feature android.hardware.wifi.direct required=false`.
+- **`app/build.gradle`**: `versionName "0.9.0"`, `versionCode 27`, `packaging.jniLibs.useLegacyPackaging true` — Vosk 네이티브 라이브러리(`libvosk.so` 약 17MB)를 APK 안에서 압축해 **67.0MB → 56.1MB(약 53.5MiB)** 로 줄여 GitHub 릴리스 상한(64MiB = 67,108,864바이트)에 11MB 여유를 두었습니다. (기존 0.8.8 은 67,034,413바이트로 여유가 74KB 뿐이라 증분 빌드에서 64MiB 를 넘어 HTTP 413 이 났었습니다)
+- **`app/src/test/java/com/kangseongsig/w630t/GlassesLivePreviewTest.java`** (신규 30개, Robolectric): 시작/종료/IP요청/하트비트 프레임(모드 4 = `BC 45 02 00 C2 B0 04 01`, 모드 7 = 벤더 문서값 `BC 45 02 00 C2 40 07 01`), 0x08 IP 해석(부호 없는 바이트·짧은 알림), 0x09 오류 코드·이유, 알림 아닌 프레임 무시, BLE 조각으로 온 0x73 프레임 해석, 전체 MAC 포함 피어 이름·끝 4자리·주소 맞추기, 연결 요청 중복 방지·시작 직후 끊김·그룹 후 끊김 상태 기계, `/24` 힌트·P2P 네트워크 판별·폰 그룹주인 주소 배제, 정리 계획(네 가지 정리 항목·한 번만·시작한 것만), SDP(영상 트랙·SPS/PPS·절대 control·영상 없음 오류), RTSP 후보 순서(8554/ch0 먼저 → 554/testH264VideoStreamer 폴백), 상태 코드·헤더 파서, H.264 depacketizer(단일 NAL + SPS/PPS 앞붙임, 대역 내 SPS/PPS, FU-A, STAP-A, 타임스탬프 변경·마커, 잘못된 패킷 무시), 1/4~4/4 문구, 메인 화면 버튼 → 실시간 화면 열기, 안경 미등록 오류와 BUSY 해제.
+- **`app/src/test/java/com/kangseongsig/w630t/GlassesLivePreviewUiTest.java`** (신규 1개, Robolectric): 안경 미등록 상태로 화면을 열면 1/4 문구 → 오류 안내(붉은색) → [🔄 다시 시도] 표시, [■ 종료] 로 닫으면 작업 정리.
+
+### 검증 (0.9.0)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **283개 전부 통과** (0.8.8의 252개 + `GlassesLivePreviewTest` 30개 + `GlassesLivePreviewUiTest` 1개), 실패 0·건너뜀 0
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건 — 기존 43건 + 새 레이아웃 overdraw 1건 등), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.0`, `versionCode 27`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.0.apk` — **56,107,943바이트**(64MiB 상한보다 11,000,921바이트 아래), SHA-256 `c12b49ccb96dc758329196f60cd0c46082eeaa351f12e8aee3b1764c7454c31b`
+- **실기기 미검증**: 실제 W630T 안경에서 ① 실시간 모드 명령 수락·Wi-Fi Direct 피어 형성·BLE IP 알림, ② RTSP 주소(`8554/ch0` 또는 `554/testH264VideoStreamer`) 응답과 MediaCodec 재생, ③ [📸 이 장면 물어보기] 캡처·답변은 실기기 설치 후 확인이 필요합니다. 특히 W630T 펌웨어가 실시간 화면을 지원하지 않으면 `2/4`·`3/4` 단계의 진단 문구로 원인이 표시됩니다.
 
 ## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)
 

@@ -275,6 +275,16 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
+        <!-- 0.9.0 — 📡 안경 실시간 화면 (베타): HeyCyan 실시간 카메라 미리보기(선택) -->
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/livePreviewButton"
+            style="@style/W630T.Button"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
+            android:text="@string/main_live_preview"
+            android:textSize="13sp" />
+
         <TextView
             android:id="@+id/wifiImportStatusText"
             android:layout_width="match_parent"
