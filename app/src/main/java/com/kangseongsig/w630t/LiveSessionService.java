@@ -1058,6 +1058,60 @@ public class LiveSessionService extends Service {
         }
     }
 
+    // ---- 0.9.3: 📡 안경 실시간 화면 → Gemini Live (🎙️ 라이브 대화) ----
+
+    /** 0.9.3 시험용 갈아 끼우기(실제 실행에서는 null). */
+    static GeminiLiveClient testClient;
+
+    /** 지금 라이브 세션의 클라이언트(실행 중에는 client, 시험에서는 testClient). */
+    private GeminiLiveClient activeClient() {
+        GeminiLiveClient injected = testClient;
+        return injected != null ? injected : client;
+    }
+
+    /**
+     * 0.9.3 — [🎙️ 라이브 대화] 가 지금 영상 프레임을 보낼 수 있는지.
+     * 대화 클라이언트가 살아 있고 Gemini Live 초기화(setupComplete)가 끝났을 때만 참이다.
+     * (client 는 대화 세션이 열려 있는 동안에만 있으므로 세션이 끝나면 false 가 된다)
+     */
+    public boolean isLiveReady() {
+        GeminiLiveClient active = activeClient();
+        return active != null && active.isReady();
+    }
+
+    /**
+     * 0.9.3 — 📡 안경 실시간 화면(GlassesLivePreviewActivity)이 캡처한 한 장을 라이브 세션에 보낸다.
+     * 📷 폰 카메라의 {@link #sendCameraFrame(byte[])} 와 같은 realtimeInput.video 경로를 쓰되,
+     * 폰 카메라 설정(Prefs.phoneCamera)과는 무관하다(이 버튼을 켠 동안에만 화면이 프레임을 보낸다).
+     *
+     * @return 라이브 클라이언트가 준비돼 프레임을 보냈으면 true
+     */
+    public boolean sendGlassesFrame(byte[] jpeg) {
+        if (jpeg == null || jpeg.length == 0) {
+            return false;
+        }
+        GeminiLiveClient active = activeClient();
+        if (active == null || !active.isReady()) {
+            return false;
+        }
+        return active.sendVideoFrame(jpeg);
+    }
+
+    /**
+     * 0.9.3 — 안경 실시간 화면을 보며 대화한다는 것을 모델에 알린다(준비된 뒤 한 번).
+     * 통역 모드에서는 말을 더하지 않는다.
+     */
+    public void announceGlassesStream() {
+        if (interpreterMode) {
+            return;
+        }
+        GeminiLiveClient active = activeClient();
+        if (active != null && active.isReady()) {
+            active.sendText("시스템 알림: 지금부터 안경 카메라 실시간 화면이 1.8초마다 들어옵니다. "
+                    + "사진에 보이는 것을 근거로 사용자가 말을 걸면 답하세요.");
+        }
+    }
+
     /**
      * 폰 카메라 실시간 보기를 켜고 끈다. 켜는 것은 화면(MainActivity)이 실제 카메라를 다룬다.
      * 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한으로 카메라를 열 수 없으므로

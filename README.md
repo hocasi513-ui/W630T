@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.2)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.3)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🎙️ 안경 실시간 화면 + Gemini 라이브 대화 (0.9.3)** | 📡 안경 실시간 화면에서 **[🎙️ 라이브 대화]** 토글을 누르면 안경 RTSP 화면을 보면서 Gemini 와 말로 대화합니다. ① 영상이 나온 뒤 버튼이 [🛑 라이브 종료] 로 바뀌고, 1.8초마다 `SurfaceView` 를 `PixelCopy` 로 캡처(이전 캡처가 끝나지 않았거나 Live 미준비면 건너뜀)해 최대 **640px 폭**(비율 유지) · **JPEG 품질 75** 로 압축, `LiveSessionService.sendGlassesFrame()` → `GeminiLiveClient.sendVideoFrame()` 으로 📷 폰 카메라와 같은 `realtimeInput.video` 경로로 보냄 ② 화면 아래 한 줄에 `🎙️ 라이브 연결 중...` → `🎙️ 라이브 대화 중 · (최신 답변)` / `듣는 중…` / 오류 표시 ③ API 키가 없으면 안내, `RECORD_AUDIO` 권한이 없으면 요청 후 허용되면 이어서 시작 ④ 라이브 전 `bindProcessToNetwork(null)` 로 기본망(5G/LTE)을 되돌려 WebSocket 이 5G/LTE 로 나가고 RTSP 소켓은 안경 핫스팟에 그대로 ⑤ `LiveSessionService` 는 `GlassesBle.destroy()`·`GlassesLivePreview.stop()` 를 부르지 않고, 이 화면에서 연 라이브 세션만 종료 ⑥ [🛑 라이브 종료] · [■ 종료] · 오류 · `onDestroy()` 에서 프레임 타이머 정지 + (이 화면에서 연) `ACTION_STOP` + `GlassesLivePreview.stop()` |
 | **📡 안경 실시간 화면 RTSP 연결·진단 수정 (0.9.2)** | 0.9.1 실기기 스크린샷에서 `02 01 14 02` → 핫스팟 `W630T_B9658943A3E2` → `192.168.31.1` 연결까지 성공했는데 RTSP 시도 오류가 진단에 하나도 안 보이고 25초 Wi-Fi Direct 대기까지 겹쳐 실패했습니다. ① `GlassesRtspPlayer` — OPTIONS 실패로 중단하지 않고, `Range: npt=0.000-` 추가, SETUP 응답 Transport 검사, 핸드셰이크 3초→7초·첫 패킷 6초→8초, `RTSP DESCRIBE 404 (Not Found)`처럼 응답 이유를 그대로 표시. ② `LivePreviewProtocol.parseSdp` — live555/Allwinner SDP의 `a=control:track1` 을 `rtsp://…/ch0/track1` 로 붙이도록 수정(기존 `URI.resolve` 는 `ch0` 를 떼어 버려 `…/track1` 이 됐음), 트랙 control 이 없으면 공통 주소로 대체. ③ RTSP 후보 확장(8554 `ch0`·`live`·`stream`·`h264`·`testH264VideoStreamer`, 554 `testH264VideoStreamer`·`ch0`·`live`·`stream`·`h264`·`video`·`/`). ④ 소켓 바인딩 — `Network.getSocketFactory()`·`Network.bindSocket()` 에 더해, 사진 가져오기에서 실기기로 검증된 **`bindProcessToNetwork()`** 경로를 추가하고 재생 시작·정리 때 반드시 원복. ⑤ 안경 IP 후보를 핫스팟 대역(192.168.31.x)으로 한정하고, 붙은 직후 IPv4가 올라올 때까지 잠깐 대기. ⑥ 모든 RTSP 주소가 실패하면 **TCP 포트(80·443·554·1935·5000·8000·8080·8081·8554·8888·9000)를 600ms 병렬 검사**해 열린 포트를 진단에 남기고 열린 새 포트에서도 RTSP 경로 시도. ⑦ 시도한 모든 RTSP 주소와 정확한 오류(`ECONNREFUSED`·`ETIMEDOUT`·`RTSP DESCRIBE 404` 등)를 진단과 오류 상세에 남기고, 오류 상세를 화면 진단 **맨 위**에 두며 진단 칸을 12줄 안에서 스크롤되게 함. ⑧ 핫스팟에 붙어 안경 IP까지 확인했으면 25초 Wi-Fi Direct 폴백을 건너뜀. ⑨ 3초마다 오는 `0x73 0x0B` 온도 알림(30→44°C)은 종류별로 처음 한 번만 기록하고 반복은 생략 |
 | **📡 안경 실시간 화면 AP 모드 (0.9.1)** | W630T_A3E2 실기기에서 0.9.0 의 Wi-Fi Direct(`02 01 14 01`) 피어가 25초 동안 나타나지 않아, 실시간 화면을 **AP 핫스팟 모드(`02 01 14 02`)** 로 먼저 엽니다. ① BLE `0x41` 로 `02 01 14 02` 전송 + 5초마다 `syncHeartBeat(4)` ② 안경이 `0x41` 로 알려 주는 핫스팟 이름·비밀번호(`02 01 14 <state> <ssidLen u16 LE> <pskLen u16 LE> <ssid> <psk>`, 전송 모드 형식 `02 01 04 …` 도 허용)를 받고, 알림이 없으면 벤더 규칙 이름(`<이름>_<MAC>`) + 기본 비밀번호 `123456789` 로 시도 ③ 사진 가져오기와 같은 `WifiNetworkSpecifier` + `ConnectivityManager.requestNetwork()` 로 핫스팟에 붙되 **5G/LTE 기본망은 건드리지 않고** `Network.getSocketFactory()` 로 만든 소켓만 핫스팟에 묶음 ④ 안경 IP 는 BLE `0x73 0x08` 알림 → 핫스팟 게이트웨이 → `192.168.31.1`·`192.168.43.1`·`192.168.4.1` 순서로 후보를 만들어 `rtsp://<ip>:8554/ch0` → `:554/testH264VideoStreamer` 순서로 연결 ⑤ 실패하면 `02 01 15 02`·`02 01 09` 로 AP 모드를 닫고 Wi-Fi Direct(`02 01 14 01`)로 자동 폴백 ⑥ 시작 중 받은 `0x41`·`0x73` BLE 알림 원문을 16진수로 화면 진단에 기록(최대 40개·각 48바이트까지). **[■ 종료]**·화면 닫힘 시 `02 01 15 02` + `02 01 09` + `02 01 15 01` 전송 · `NetworkCallback` 해제 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다 |
 | **📡 안경 실시간 화면 (베타) (0.9.0)** | 메인 화면 **[📡 안경 실시간 화면 (베타)]** 를 누르면 안경 카메라의 **실시간 영상**을 폰 화면에 보여 줍니다(Prism Pro 의 실시간 미리보기와 같은 HeyCyan 방식). ① BLE 로 안경 실시간 모드(`02 01 14 01`) 요청 + 5초마다 `syncHeartBeat(4)` ② 등록한 안경과 맞는 **Wi-Fi Direct** 피어에 연결 ③ 안경이 BLE 알림(`0x73 type 0x08`)으로 알려 주는 **안경 IP** 확인 ④ `rtsp://<안경IP>:8554/ch0`(폴백 `:554/testH264VideoStreamer`)을 TCP 로 받아 Android 기본 `MediaCodec` 으로 디코딩해 `SurfaceView` 에 표시. 진행 단계(`1/4`~`4/4`)와 실패 진단 문구를 보여 주고, **[■ 종료]**·화면 닫힘 시 `02 01 15 01` 전송 · 네트워크 바인딩 원복 · P2P 그룹 제거를 반드시 합니다. 영상이 나온 뒤 **[📸 이 장면 물어보기]** 로 지금 화면을 캡처해 Gemini 에게 묻습니다. 외부 디코더 라이브러리 없이 순수 자바 RTSP+RTP(H.264)+MediaCodec 으로 구현하고, Vosk 네이티브 라이브러리를 압축해 넣어 APK 를 64MiB 제한 아래(약 53.5MiB)로 줄였습니다 |
@@ -217,7 +218,18 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화)
+
+### 0.9.3 — 안경 실시간 화면 + 🎙️ Gemini Live (안경 화면을 보며 음성 대화)
+
+0.9.2 로 `W630T_A3E2` 에서 `02 01 14 02` AP 모드 + `WifiNetworkSpecifier`(`192.168.31.1`) + `rtsp://192.168.31.1:8554/ch0`(1600×1200 H.264 MediaCodec)가 `5G` 를 켠 채 부드럽게 나오는 것을 확인한 뒤, 그 화면을 보면서 Gemini 와 바로 말로 묻고 답할 수 있게 했습니다.
+
+1. **[🎙️ 라이브 대화] 토글 버튼** — [📸 이 장면 물어보기] 옆에 추가. 영상이 나오기 전에 누르면 "영상이 나온 뒤에 눌러 주세요." 안내만 하고 서비스를 부르지 않습니다. 누르면 **[🛑 라이브 종료]** 로 바뀌고, 다시 누르면 종료합니다. API 키(`Prefs.apiKey`)가 없으면 설정에서 입력하라는 안내를 보여 주고, `RECORD_AUDIO` 마이크 권한이 없으면 권한을 요청한 뒤 허용되면 이어서 시작합니다(MainActivity 와 같은 흐름).
+2. **상태·자막 한 줄** — 라이브 중 화면 아래 카드에 `🎙️ 라이브 연결 중...` → Gemini Live 준비(`setupComplete`) 뒤 `🎙️ 라이브 대화 중` 으로 바뀌고, 최신 Gemini 답변이 오면 `🎙️ 라이브 대화 중 · (답변 앞 80자)` 로 붙습니다. 내가 말하면 `🎙️ 라이브 대화 중 · 듣는 중…`, 오류면 `🎙️ 라이브 오류: …` 를 보여 줍니다. 라이브 세션이 밖에서(알림 중지·연결 끊김 등) 끝나면 버튼이 돌아오고 `🎙️ 라이브가 종료되었습니다` 가 남습니다.
+3. **안경 RTSP 화면 → Gemini Live 연속 영상** — 라이브 중 **1.8초마다** `PixelCopy` 로 `SurfaceView` 를 캡처해(이전 캡처가 아직 끝나지 않았거나 라이브가 준비되지 않았으면 건너뜀) 최대 **640px 폭**(비율 유지) · **JPEG 품질 75** 로 압축한 뒤 `LiveSessionService.sendGlassesFrame(jpeg)` → `GeminiLiveClient.sendVideoFrame(jpeg)` 으로 📷 폰 카메라와 **같은 `realtimeInput.video` 경로**로 보냅니다. 준비되면 모델에 "지금부터 안경 카메라 실시간 화면이 1.8초마다 들어옵니다" 안내를 한 번 보냅니다(`announceGlassesStream`, 통역 모드에서는 생략).
+4. **안경 세션 보호·5G 유지** — 라이브를 열기 전에 `bindProcessToNetwork(null)` 로 프로세스 네트워크 바인딩을 기본망(5G/LTE)으로 되돌려 Gemini Live WebSocket 이 5G/LTE 로 나가게 하고, RTSP 소켓은 안경 핫스팟에만 묶인 채 그대로 둡니다. `LiveSessionService` 는 `GlassesBle.destroy()` 나 `GlassesLivePreview.stop()` 를 부르지 않습니다. 이 화면에서 시작한 라이브 세션만 종료하며, 이미 메인 화면에서 대화 중이었다면 그 세션에 안경 화면만 얹고 화면을 닫아도 대화는 유지합니다.
+5. **정리** — [🛑 라이브 종료] · [■ 종료] · 영상 오류/끊김 · `onDestroy()` 어느 경우에도 프레임 캡처 타이머를 멈추고, 이 화면에서 연 라이브 세션이면 `ACTION_STOP` 을 보낸 뒤 `GlassesLivePreview.stop()` 으로 안경 실시간 모드(AP 핫스팟·BLE·RTSP)를 정리합니다.
+6. **구현 파일** — `GlassesLivePreviewActivity.java` + `res/layout/activity_glasses_live.xml`([🎙️ 라이브 대화] 버튼 · `liveConversationText` 상태 줄 · PixelCopy 캡처·축소·JPEG 압축·상태 콜백), `LiveSessionService.java`(`isLiveReady()` · `sendGlassesFrame(byte[])` · `announceGlassesStream()`), `res/values/strings.xml`(`live_talk_*`).
 
 ### 0.9.2 — 192.168.31.1 RTSP 연결·진단 수정
 
@@ -293,6 +305,15 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건, 0.9.1과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.2`, `versionCode 29`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.2.apk` — **56,121,515바이트**(64MiB 상한보다 10,987,349바이트 아래), SHA-256 `23cd45a0d3dcf79e18c6d29605e2c1566aede82d386c75d04ede018554a59c68`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `192.168.31.1` RTSP 응답과 MediaCodec 재생, ② 새 소켓 바인딩(`bindProcessToNetwork`) 경로, ③ 포트 검사 결과는 설치 후 확인이 필요합니다. 이번 실패 화면에는 시도한 RTSP 주소·정확한 오류·열린 TCP 포트가 맨 위에 보입니다.
+
+### 검증 (0.9.3)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **316개 전부 통과** (0.9.2의 299개 + `GlassesLiveTalkTest` 13개 + `GlassesLiveFrameServiceTest` 4개), 실패 0·건너뜀 0
+  - `GlassesLiveTalkTest` (13개, Robolectric): [🎙️ 라이브 대화] 버튼 존재·영상 전에는 "영상이 나온 뒤에 눌러 주세요." 안내만 하고 서비스 미호출, API 키 없음 안내, `RECORD_AUDIO` 권한 요청 → 허용 시 이어서 `ACTION_START`(+`EXTRA_ROUTE_GLASSES`) 시작 / 거절 시 안내, 시작 시 버튼 [🛑 라이브 종료]·`🎙️ 라이브 연결 중...`, `setupComplete` 뒤 `🎙️ 라이브 대화 중` + 안경 화면 안내 1회, 답변 자막(`🎙️ 라이브 대화 중 · 사과가 보여요…`), 듣는 중 문구, 오류 문구, 외부 종료 시 버튼 복귀·`🎙️ 라이브가 종료되었습니다`, 1.8초마다 캡처·전달(겹침 시 건너뜀·Live 미준비 시 건너뜀·준비 후 재개), 서비스 훅(`forwardLiveFrame`), 토글 끄기 시 `ACTION_STOP`+타이머 정지, `onDestroy` 시 `ACTION_STOP`+타이머 정지, 이미 다른 화면에서 연 세션은 시작·종료하지 않음, 1600×1200 → 640×480 축소·JPEG(FF D8) 압축·상수(640px·품질 75·1800ms), 자막 80자 자르기
+  - `GlassesLiveFrameServiceTest` (4개, Robolectric): 클라이언트 없음/초기화 전 `isLiveReady=false`·프레임 미전송, 준비 후 `sendGlassesFrame` 이 `sendVideoFrame` 으로 JPEG 를 그대로 전달(빈 프레임·null·끊김 시 미전송), 폰 카메라 설정(`Prefs.phoneCamera`)과 무관(폰 카메라는 꺼져 있으면 미전송, 안경 화면은 전송), `announceGlassesStream` 준비 전 미전송·준비 후 1회 안내
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
+- **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
 
 
 ## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)

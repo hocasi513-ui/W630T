@@ -340,4 +340,16 @@
     <string name="live_ask_error">이 장면을 묻지 못했습니다: %1$s</string>
     <string name="live_ask_no_frame">영상이 나온 뒤에 눌러 주세요.</string>
     <string name="live_capture_failed">화면을 캡처하지 못했습니다.</string>
+
+    <!-- 0.9.3 — 안경 실시간 화면 + Gemini Live (🎙️ 라이브 대화) -->
+    <string name="live_talk_start">🎙️ 라이브 대화</string>
+    <string name="live_talk_stop">🛑 라이브 종료</string>
+    <string name="live_talk_connecting">🎙️ 라이브 연결 중...</string>
+    <string name="live_talk_active">🎙️ 라이브 대화 중</string>
+    <string name="live_talk_listening">🎙️ 라이브 대화 중 · 듣는 중…</string>
+    <string name="live_talk_ended">🎙️ 라이브가 종료되었습니다</string>
+    <string name="live_talk_wait_video">영상이 나온 뒤에 눌러 주세요.</string>
+    <string name="live_talk_no_key">Gemini API 키가 없어 라이브 대화를 열 수 없습니다. 설정에서 키를 입력해 주세요.</string>
+    <string name="live_talk_need_mic">라이브 대화에는 마이크 권한이 필요합니다. 권한을 허용한 뒤 다시 눌러 주세요.</string>
+    <string name="live_talk_error">🎙️ 라이브 오류: %1$s</string>
 </resources>
