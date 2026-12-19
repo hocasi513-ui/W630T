@@ -249,7 +249,7 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - `gradle --offline --max-workers=1 :app:testDebugUnitTest` **283개 전부 통과** (0.8.8의 252개 + `GlassesLivePreviewTest` 30개 + `GlassesLivePreviewUiTest` 1개), 실패 0·건너뜀 0
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건 — 기존 43건 + 새 레이아웃 overdraw 1건 등), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.0`, `versionCode 27`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
-- APK: `/workspace/downloads/air-voice-ai-v0.9.0.apk` — **56,107,943바이트**(64MiB 상한보다 11,000,921바이트 아래), SHA-256 `c12b49ccb96dc758329196f60cd0c46082eeaa351f12e8aee3b1764c7454c31b`
+- APK: `/workspace/downloads/air-voice-ai-v0.9.0.apk` — **56,107,931바이트**(64MiB 상한보다 11,000,933바이트 아래), SHA-256 `0c17a1e47525f25d4af3dacfb628c1861a157853b17d4c5ab7fb43241cc1fb26`
 - **실기기 미검증**: 실제 W630T 안경에서 ① 실시간 모드 명령 수락·Wi-Fi Direct 피어 형성·BLE IP 알림, ② RTSP 주소(`8554/ch0` 또는 `554/testH264VideoStreamer`) 응답과 MediaCodec 재생, ③ [📸 이 장면 물어보기] 캡처·답변은 실기기 설치 후 확인이 필요합니다. 특히 W630T 펌웨어가 실시간 화면을 지원하지 않으면 `2/4`·`3/4` 단계의 진단 문구로 원인이 표시됩니다.
 
 ## 🎙️ 찍어서 물어보기 → 라이브 대화 이어 가기 (0.8.8)

@@ -291,8 +291,8 @@ public final class LivePreviewProtocol {
      * 지우지 않게 하는 상태 기계.
      */
     public static final class ConnectionState {
-        private boolean connectRequested;
-        private boolean groupFormed;
+        private volatile boolean connectRequested;
+        private volatile boolean groupFormed;
 
         public boolean beginConnect() {
             if (connectRequested || groupFormed) {
@@ -359,12 +359,12 @@ public final class LivePreviewProtocol {
             }
         }
 
-        private boolean startCommandSent;
-        private boolean p2pStarted;
-        private boolean p2pGroupFormed;
-        private boolean notifyRegistered;
-        private boolean processBound;
-        private boolean cleaned;
+        private volatile boolean startCommandSent;
+        private volatile boolean p2pStarted;
+        private volatile boolean p2pGroupFormed;
+        private volatile boolean notifyRegistered;
+        private volatile boolean processBound;
+        private volatile boolean cleaned;
 
         public void onStartCommandSent() {
             startCommandSent = true;
