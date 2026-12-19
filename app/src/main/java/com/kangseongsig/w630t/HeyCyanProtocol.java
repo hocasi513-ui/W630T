@@ -333,6 +333,30 @@ public final class HeyCyanProtocol {
             return -1;
         }
 
+        /**
+         * 아직 받지 못한 조각 번호를 앞에서부터 최대 max 개 돌려준다.
+         * 전체 조각 수를 아직 모르거나 다 받았으면 빈 배열.
+         */
+        public int[] missingIndices(int max) {
+            if (count <= 0 || max <= 0) {
+                return new int[0];
+            }
+            int limit = Math.min(max, count);
+            int[] found = new int[limit];
+            int n = 0;
+            for (int i = 0; i < count && n < limit; i++) {
+                if (!received[i]) {
+                    found[n++] = i;
+                }
+            }
+            if (n == found.length) {
+                return found;
+            }
+            int[] trimmed = new int[n];
+            System.arraycopy(found, 0, trimmed, 0, n);
+            return trimmed;
+        }
+
         public byte[] assemble() {
             ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(bytes, 1024));
             for (int i = 0; i < count; i++) {

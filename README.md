@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.6)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.8.7)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🩹 사진 마지막 조각 재요청 보강 (0.8.7)** | [📸 찍어서 물어보기]에서 `사진 전송이 끝나지 않았습니다 (32/33조각)` 오류가 나던 문제를 보강했습니다. ① 전송이 3초 멈추면(`stall`) 이미 지나간 번호는 `requestWindow`가 다시 요청하지 않으므로, 못 받은 조각을 `assembler.missingIndices(4)`로 골라 `pictureRequestFrame(idx)`를 **직접 최대 4개까지 재요청**(재시도 상한 8 → 12회) ② 안경이 전송 세션을 닫았다고(`total == 0`) 알려 올 때도 일부라도 받은 상태면 `firstMissing()`을 바로 재요청 ③ 모든 재시도 뒤에도 조각이 다 안 왔어도, 받은 것만 이어 붙인 `normalizeJpeg(assemble())`이 이미 `FF D8 ... FF D9`로 닫힌 JPEG이고 `BitmapFactory`로 정상 디코딩되면(마지막 조각이 패딩뿐이던 경우 등) 오류 대신 그 사진을 그대로 사용 |
 | **🧮 수학 문제 사진 오류 수정 (0.8.6)** | W630T로 수학 문제 사진을 찍어 물으면 Gemini가 자주 에러를 내던 문제를 고쳤습니다. ① `maxOutputTokens`를 800 → **4096**으로 늘려 `gemini-2.5-flash`의 thinking 토큰이 한도를 다 써 본문이 비던 문제(빈 답변·MAX_TOKENS) 해결 ② `listModels()` 결과가 기본 모델 앞에 끼어들던 순서 역전 수정 — 검증된 기본 목록(`gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest`)을 항상 앞에 두고 image·preview·exp·robotics·computer-use·tts·live·embedding·imagen·veo·aqa 모델은 제외 ③ 429/500/503이나 빈 응답이면 다음 모델로 넘어가 재시도하고, 최종 실패 메시지에 Gemini 오류 `error.message`를 함께 표시 |
 | **🔊 찍어서 물어보기 답장 안경 출력 (0.8.5)** | Live 대화가 꺼진(**대기 중**) 상태에서 **[📸 찍어서 물어보기]** 답장을 읽어 줄 때 답장이 폰 스피커로 나오던 문제를 고쳤습니다. 대기 중에는 Live 대화용 `AudioRouter` 가 안경 통화(HFP/SCO) 경로를 잡고 있지 않기 때문입니다. 이제 `TtsReader` 가 발화 직전에 **임시 `AudioRouter`** 로 안경 통화 경로(`setCommunicationDevice`/SCO)를 열고, SCO 가 열릴 때까지 약 450ms 기다렸다가 안경으로 읽은 뒤 발화가 끝나면(`onDone`/`onError`/`onStop`/안전 타임아웃/`stop()`/`shutdown()`) **즉시 원복**합니다. 안경이 없으면 `USAGE_MEDIA` 로 읽어 블루투스 이어폰 또는 폰 아래쪽 스피커로 깔끔하게 나가고, Live 대화 중에는 기존 `LiveSessionService` 오디오 경로를 건드리지 않습니다 |
 | **📸 사진 JPEG 패딩 보정 (0.8.4)** | [📸 찍어서 물어보기]로 안경 사진 33/33조각을 모두 받은 뒤 "받은 사진이 온전하지 않습니다"로 멈추던 문제를 고쳤습니다. 안경 펌웨어가 마지막 BLE 조각에 `0x00` 등 패딩을 붙여 보내도 첫 `FF D8`(SOI)부터 마지막 `FF D9`(EOI)까지 JPEG 본체만 잘라내(`HeyCyanProtocol.normalizeJpeg`) 정상 사진으로 처리합니다. 표식이 조금 어긋나도 Android가 디코딩할 수 있으면 살리고, 그래도 실패하면 오류 문구에 앞뒤 6바이트 hex를 남겨 실기기 진단을 돕습니다 |
@@ -93,6 +94,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 | 4 | `4/4 Gemini에게…` → 대화 중이면 세션에 사진을 넣어 음성 답변, 아니면 REST 답변 + TTS |
 
 - 사진은 안경에서 BLE로 받기 때문에 보통 3~15초 걸립니다(화질 4 기준, 약 20~60KB).
+- 조각 하나가 빠져 전송이 멈추면(3초) 빠진 조각을 최대 4개까지 직접 다시 요청하고(최대 12회), 그래도 다 오지 않았어도 받은 바이트가 이미 `FF D8 ... FF D9`로 닫힌 정상 JPEG이면 그 사진을 살려서 씁니다(0.8.7).
 - 찍히는 사진은 안경 앱이 AI에게 보여 주는 것과 같은 BLE 미리보기 사진입니다(원본 갤러리 사진은 Wi-Fi 전송이 필요).
 - 촬영 직후 안경이 `03`(거절)을 보내면 최신 펌웨어의 기기 인증이 필요한 상태입니다. Prism Pro로 한 번 연결해 인증한 뒤 다시 시도해 주세요.
 
@@ -209,6 +211,26 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
+
+## 🩹 사진 마지막 조각 재요청 보강 (0.8.7)
+
+성식 님이 `에어 보이스 AI v0.8.6`에서 `[📸 찍어서 물어보기]`를 실행했을 때 `사진 전송이 끝나지 않았습니다 (32/33조각)` 오류가 발생했습니다. 마지막 1조각이 빠졌을 때의 복구·재요청을 보강했습니다.
+
+### 수정 내용
+
+- **`app/src/main/java/com/kangseongsig/w630t/GlassesCamera.java`**
+  - **빠진 조각 직접 재요청**: 전송이 멈췄을 때(`frame == null`, 3초 `TRANSFER_STALL_MS`) 기존 `requestWindow`는 이미 지나간 번호를 다시 요청하지 않았습니다. 이제 전체 조각 수를 아는 상태라면 `HeyCyanProtocol.PictureAssembler.missingIndices(4)`로 아직 못 받은 번호를 앞에서부터 최대 4개 골라 `ble.write(HeyCyanProtocol.pictureRequestFrame(idx))`로 직접 다시 요청합니다(`GlassesCamera.Recovery.requestMissingPictures`). 재시도 상한(`Recovery.MAX_RECOVERIES`)은 8 → **12회**로 늘렸습니다.
+  - **`total == 0` 세션 종료 응답 시에도 재요청**: 안경이 전송 세션을 닫았다고(`pictureCount() == 0`) 알려 올 때 기존에는 `receivedCount() == 0`일 때만 처음부터 다시 요청했습니다. 이제 `receivedCount() > 0 && !isComplete()`이면 `firstMissing()`을 바로 다시 요청합니다(`GlassesCamera.Recovery.requestFirstMissingPicture`). 빈 세션 상한(`MAX_EMPTY_SESSIONS`)은 12회로 두었습니다.
+  - **EOI 완결 사진 살리기**: 모든 재시도 끝에도 `!assembler.isComplete()`이면, 받은 조각만 이어 붙인 `HeyCyanProtocol.normalizeJpeg(assembler.assemble())`이 이미 `FF D8 ... FF D9`를 갖추고 있고 `BitmapFactory.decodeByteArray`로 정상 디코딩되면 오류를 내지 않고 그 사진을 그대로 사용합니다(`GlassesCamera.Recovery.salvageClosedJpeg`). 마지막 1조각이 패딩만 담고 있던 경우 등을 살리기 위해서입니다.
+- **`app/src/main/java/com/kangseongsig/w630t/HeyCyanProtocol.java`**: `PictureAssembler.missingIndices(int max)` 추가 — 아직 받지 못한 조각 번호를 앞에서부터 최대 `max`개 돌려줍니다(전체 수를 모르거나 다 받으면 빈 배열).
+- **`app/build.gradle`**: `versionName "0.8.7"`, `versionCode 25`. 패키지 `com.kangseongsig.w630t`·기존 디버그 서명키 유지.
+- **`app/src/test/java/com/kangseongsig/w630t/GlassesCameraRecoveryTest.java`** (신규 15개): `missingIndices` 순서·상한·빈 배열, 32/33에서 마지막 32번 조각만 직접 재요청, 한 번에 최대 4개 재요청, 완료·미지 상태에서는 직접 요청 없음, 재시도 상한 12회, `total == 0` 세션 종료 시 32/33에서 `firstMissing()` 재요청·중간 누락 재요청·받은 것 없음/완료 시 무시, 32/33에서 이미 `FF D8 ... FF D9`로 닫힌 사진 살리기, EOI 뒤 패딩 정규화 후 살리기, EOI 없는 32/33·디코딩 실패·완료된 조립기는 살리지 않음.
+
+### 검증 (0.8.7)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **227개 전부 통과** (0.8.6의 212개 + `GlassesCameraRecoveryTest` 15개)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 46건), `:app:assembleDebug` 성공(`versionName 0.8.7`, `versionCode 25`), `apksigner verify`로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- **실기기 미검증**: W630T에서 32/33조각에 멈추던 사진이 재요청·EOI 살리기로 성공하는지는 실기기 설치 후 확인이 필요합니다.
 
 ## 🧮 수학 문제 사진 오류 수정 (0.8.6)
 

@@ -43,6 +43,8 @@ public class GlassesCamera {
     private static final long TRANSFER_DEADLINE_MS = 90_000L;
     private static final int AHEAD = 4;
     private static final int MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    /** 안경이 빈 전송 세션을 닫았다고 알려 올 때 다시 시도할 수 있는 최대 횟수. */
+    private static final int MAX_EMPTY_SESSIONS = 12;
 
     public static boolean isBusy() {
         return BUSY.get();
@@ -193,10 +195,29 @@ public class GlassesCamera {
                         continue;
                     }
                     // 조용해졌다: 빠진 조각(또는 처음)을 다시 달라고 한다.
-                    if (recoveries >= 8) {
+                    if (recoveries >= Recovery.MAX_RECOVERIES) {
                         break;
                     }
                     recoveries++;
+                    // 창 요청(requestWindow)은 이미 지나간 번호를 다시 달라고 하지 않으므로,
+                    // 전체 조각 수를 아는 상태라면 못 받은 조각을 직접 다시 요청한다(최대 4개).
+                    if (assembler.hasCount() && !assembler.isComplete()) {
+                        final GlassesBle bleRef = ble;
+                        int requested = Recovery.requestMissingPictures(assembler,
+                                Recovery.MAX_DIRECT_REREQUESTS, new Recovery.FrameWriter() {
+                                    @Override
+                                    public void write(byte[] frameBytes) {
+                                        bleRef.write(frameBytes);
+                                    }
+                                });
+                        if (requested > 0) {
+                            Log.i(TAG, "stall — re-requested " + requested
+                                    + " missing packet(s) directly (got "
+                                    + assembler.receivedCount() + "/" + assembler.count() + ")");
+                            lastPacketAt = System.currentTimeMillis();
+                            continue;
+                        }
+                    }
                     int restart = assembler.hasCount() ? assembler.firstMissing() : 0;
                     if (restart < 0) {
                         restart = 0;
@@ -221,11 +242,13 @@ public class GlassesCamera {
                 }
                 int total = frame.pictureCount();
                 if (total == 0) {
-                    // 안경 쪽 전송 세션이 닫혔다. 사진이 아직 없으면 처음부터 다시 요청한다.
+                    // 안경 쪽 전송 세션이 닫혔다.
                     emptySessions++;
-                    Log.i(TAG, "glasses reported an empty transfer session (" + emptySessions + ")");
+                    Log.i(TAG, "glasses reported an empty transfer session (" + emptySessions
+                            + ", got " + assembler.receivedCount() + "/" + assembler.count() + ")");
                     if (assembler.receivedCount() == 0) {
-                        if (emptySessions > 12) {
+                        // 사진이 아직 없으면 처음부터 다시 요청한다.
+                        if (emptySessions > MAX_EMPTY_SESSIONS) {
                             throw new IllegalStateException(
                                     "안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.");
                         }
@@ -234,6 +257,25 @@ public class GlassesCamera {
                         highest = -1;
                         nextToRequest = requestWindow(assembler, highest, nextToRequest);
                         lastPacketAt = System.currentTimeMillis();
+                    } else if (!assembler.isComplete()) {
+                        // 일부 조각만 받은 채 세션이 닫혔다: 가장 앞의 빠진 조각을 바로 다시 요청한다.
+                        if (emptySessions > MAX_EMPTY_SESSIONS) {
+                            break;
+                        }
+                        final GlassesBle bleRef = ble;
+                        int requested = Recovery.requestFirstMissingPicture(assembler,
+                                new Recovery.FrameWriter() {
+                                    @Override
+                                    public void write(byte[] frameBytes) {
+                                        bleRef.write(frameBytes);
+                                    }
+                                });
+                        if (requested >= 0) {
+                            Log.i(TAG, "session closed at " + assembler.receivedCount() + "/"
+                                    + assembler.count() + " — re-requesting missing packet "
+                                    + requested);
+                            lastPacketAt = System.currentTimeMillis();
+                        }
                     }
                     continue;
                 }
@@ -257,9 +299,30 @@ public class GlassesCamera {
             }
 
             if (!assembler.isComplete()) {
-                throw new IllegalStateException("사진 전송이 끝나지 않았습니다 ("
-                        + assembler.receivedCount() + "/" + assembler.count()
-                        + "조각). 안경을 폰 가까이 대고 다시 시도해 주세요.");
+                // 조각이 다 오지 않았어도, 받은 것만으로 이미 FF D8...FF D9 로 닫힌 JPEG 이고
+                // 실제로 디코딩되면(마지막 1조각이 패딩만 담고 있던 경우 등) 오류 대신 그 사진을 쓴다.
+                Log.i(TAG, "transfer incomplete (" + assembler.receivedCount() + "/"
+                        + assembler.count() + ") — checking for an EOI-closed JPEG");
+                byte[] salvaged = Recovery.salvageClosedJpeg(assembler, new Recovery.JpegDecoder() {
+                    @Override
+                    public boolean canDecode(byte[] jpegBytes) {
+                        android.graphics.Bitmap decoded =
+                                BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
+                        if (decoded == null) {
+                            return false;
+                        }
+                        decoded.recycle();
+                        return true;
+                    }
+                });
+                if (salvaged == null) {
+                    throw new IllegalStateException(incompleteMessage(assembler));
+                }
+                Log.i(TAG, "incomplete " + assembler.receivedCount() + "/" + assembler.count()
+                        + " but the JPEG is already EOI-closed and decodes — using it ("
+                        + salvaged.length + "B)");
+                stage.onStage(3, "3/4 사진 도착 (" + (salvaged.length / 1024) + "KB)", 90);
+                return salvaged;
             }
             byte[] raw = assembler.assemble();
             byte[] jpeg = HeyCyanProtocol.normalizeJpeg(raw);
@@ -283,6 +346,15 @@ public class GlassesCamera {
             decoded.recycle();
             stage.onStage(3, "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
             return jpeg;
+        }
+
+        /** 조각이 다 오지 않았을 때 보여 줄 오류 문구. */
+        private static String incompleteMessage(HeyCyanProtocol.PictureAssembler assembler) {
+            String progress = assembler.hasCount()
+                    ? assembler.receivedCount() + "/" + assembler.count() + "조각"
+                    : assembler.receivedCount() + "조각";
+            return "사진 전송이 끝나지 않았습니다 (" + progress
+                    + "). 안경을 폰 가까이 대고 다시 시도해 주세요.";
         }
 
         /** 아직 요청하지 않은 조각을 창(AHEAD)만큼 미리 달라고 한다. */
@@ -336,6 +408,87 @@ public class GlassesCamera {
             byte[] tail = new byte[n];
             System.arraycopy(data, data.length - n, tail, 0, n);
             return hex(tail);
+        }
+    }
+
+    /**
+     * 받은 조각을 바탕으로 하는 복구 판단(빠진 조각 재요청·EOI 완결 사진 살리기).
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class Recovery {
+
+        /** 전송이 멈췄을 때 다시 시도할 수 있는 최대 횟수. */
+        static final int MAX_RECOVERIES = 12;
+        /** 멈췄을 때 한 번에 직접 다시 요청할 빠진 조각 수. */
+        static final int MAX_DIRECT_REREQUESTS = 4;
+
+        interface FrameWriter {
+            void write(byte[] frame);
+        }
+
+        interface JpegDecoder {
+            boolean canDecode(byte[] jpeg);
+        }
+
+        private Recovery() {
+        }
+
+        /**
+         * 아직 받지 못한 조각을 최대 max 개까지 직접 다시 요청한다.
+         * 전체 조각 수를 아직 모르거나 다 받았으면 아무것도 하지 않는다(0을 돌려준다).
+         */
+        static int requestMissingPictures(HeyCyanProtocol.PictureAssembler assembler, int max,
+                                          FrameWriter writer) {
+            if (assembler == null || writer == null || !assembler.hasCount()
+                    || assembler.isComplete()) {
+                return 0;
+            }
+            int[] missing = assembler.missingIndices(max);
+            for (int index : missing) {
+                writer.write(HeyCyanProtocol.pictureRequestFrame(index));
+            }
+            return missing.length;
+        }
+
+        /**
+         * 안경이 전송 세션을 닫았을 때(total == 0) 이미 일부 조각을 받은 상태라면
+         * 가장 앞의 빠진 조각(firstMissing)을 바로 다시 요청한다. 요청한 번호, 못 하면 -1.
+         */
+        static int requestFirstMissingPicture(HeyCyanProtocol.PictureAssembler assembler,
+                                              FrameWriter writer) {
+            if (assembler == null || writer == null) {
+                return -1;
+            }
+            if (assembler.receivedCount() <= 0 || assembler.isComplete() || !assembler.hasCount()) {
+                return -1;
+            }
+            int missing = assembler.firstMissing();
+            if (missing < 0) {
+                return -1;
+            }
+            writer.write(HeyCyanProtocol.pictureRequestFrame(missing));
+            return missing;
+        }
+
+        /**
+         * 모든 재시도를 마쳤는데도 조각이 다 오지 않았을 때, 받은 조각만 이어 붙인 바이트가
+         * 이미 FF D8(SOI) ... FF D9(EOI)로 닫힌 JPEG 이고 실제로 디코딩되면 그 사진을 돌려준다.
+         * 마지막 1조각이 패딩만 담고 있던 경우 등에 사진을 버리지 않기 위해서다.
+         */
+        static byte[] salvageClosedJpeg(HeyCyanProtocol.PictureAssembler assembler,
+                                        JpegDecoder decoder) {
+            if (assembler == null || assembler.receivedCount() <= 0 || assembler.isComplete()) {
+                return null;
+            }
+            byte[] raw = assembler.assemble();
+            byte[] jpeg = HeyCyanProtocol.normalizeJpeg(raw);
+            if (!HeyCyanProtocol.looksLikeJpeg(jpeg)) {
+                return null;
+            }
+            if (decoder != null && !decoder.canDecode(jpeg)) {
+                return null;
+            }
+            return jpeg;
         }
     }
 }
