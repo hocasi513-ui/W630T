@@ -39,25 +39,22 @@ public class GlassesCamera {
 
     private static final long LINK_TIMEOUT_MS = 18_000L;
     /**
-     * 0.9.16 — 촬영 명령 뒤 사진 준비 신호를 기다리는 최대 시간(예전 4초).
-     * 안경이 셔터 직후 0.5~0.8초 안에 파일을 준비하므로 800ms 만 보고, 준비가 더 걸리면
-     * download()의 빈 세션 재시도(MAX_EMPTY_SESSIONS=12, 400ms 간격)가 이어서 받는다.
+     * 0.9.18 — 촬영 명령 뒤 사진 준비 신호를 기다리는 최대 시간(v0.9.15의 4초로 원복).
+     * 0.9.16~0.9.17에서 800ms(카메라 보고 뒤 150ms)로 줄였더니 W630T 안경이 사진을 준비하기
+     * 전에 download()로 넘어가 BLE 연결이 끊겼으므로 4초를 안정적으로 기다린다.
      */
-    static final long PHOTO_READY_WAIT_MS = 800L;
-    /** 0.9.16 — 화질 지정 명령과 촬영 명령 사이 간격(예전 250ms). */
-    static final long QUALITY_SETTLE_MS = 100L;
-    /** 0.9.16 — 카메라 상태 보고(0x41)를 본 뒤 사진 조각이 오는지 더 들여다보는 시간. */
-    static final long CAMERA_REPORT_GRACE_MS = 150L;
+    static final long PHOTO_READY_WAIT_MS = 4_000L;
+    /** 0.9.18 — 화질 지정 명령과 촬영 명령 사이 간격(v0.9.15의 250ms로 원복). */
+    static final long QUALITY_SETTLE_MS = 250L;
     /**
-     * 0.9.17 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간.
-     * 0.9.16 에서 3초 → 1.8초로 줄였으나 AHEAD 를 4로 되돌리며 재요청이 조금 늦어도
-     * 끝 조각을 놓치지 않도록 2.5초로 맞춘다.
+     * 0.9.18 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간
+     * (v0.9.15의 3초로 원복).
      */
-    static final long TRANSFER_STALL_MS = 2_500L;
+    static final long TRANSFER_STALL_MS = 3_000L;
     private static final long TRANSFER_DEADLINE_MS = 90_000L;
     /**
-     * 0.9.17 — 한 번에 미리 요청해 두는 조각 수. 0.9.16 에서 8로 늘렸더니 W630T 안경의
-     * BLE 수신 버퍼가 넘쳐 첫 조각(0번)만 오고 나머지가 빠지므로 4로 복구한다(0.9.15와 같은 값).
+     * 한 번에 미리 요청해 두는 조각 수. 0.9.16 에서 8로 늘렸더니 W630T 안경의
+     * BLE 수신 버퍼가 넘쳐 첫 조각(0번)만 오고 나머지가 빠지므로 4를 유지한다(0.9.15와 같은 값).
      */
     static final int AHEAD = 4;
     /** 프레임 큐를 들여다보는 최대 간격. */
@@ -172,11 +169,10 @@ public class GlassesCamera {
             Thread.sleep(QUALITY_SETTLE_MS);
             ble.write(HeyCyanProtocol.shutterFrame());
 
-            // 0.9.16 — 사진 준비 신호(사진 조각 0xFD · 거절 03 · 카메라 보고 0x41)를
-            // 최대 PHOTO_READY_WAIT_MS(800ms)만 지켜본다. 예전에는 4초를 통째로 기다려
-            // 찍어서 묻기마다 4초가 그대로 낭비됐다(사진 조각은 download()가 요청하기 전에는 오지 않는다).
-            // 카메라 보고가 오면 로그만 남기고 CAMERA_REPORT_GRACE_MS(150ms)만 더 본 뒤
-            // download()로 넘어간다. 사진이 아직 없으면 download()가 빈 세션 재시도를 이어 간다.
+            // 0.9.18 — v0.9.15처럼 사진 조각(0xFD)이 올 때만 조기 반환하고, 그 외에는
+            // PHOTO_READY_WAIT_MS(4,000ms) 동안 카메라 상태 보고(0x41)와 거절(03)을 확인한다.
+            // 0.9.16~0.9.17의 카메라 보고 뒤 조기 종료(150ms)는 사진 준비 전에 download()로
+            // 넘어가 W630T 안경 BLE 연결을 끊었으므로 되살리지 않는다.
             ReadyWait wait = new ReadyWait(System.currentTimeMillis());
             while (true) {
                 long step = wait.pollWaitMs(System.currentTimeMillis());
@@ -451,13 +447,14 @@ public class GlassesCamera {
     }
 
     /**
-     * 0.9.16 — 촬영 명령 뒤 사진 준비 신호를 기다리는 동안의 판단.
+     * 0.9.18 — 촬영 명령 뒤 사진 준비 신호를 기다리는 동안의 판단(v0.9.15 기준으로 원복).
      *
      * <ul>
      *   <li>사진 조각(0xFD)이 오면 바로 PICTURE — 대기 없이 받는다</li>
      *   <li>거절(03)이 오면 즉시 REFUSAL — 예외로 알린다</li>
-     *   <li>카메라 상태 보고(0x41)가 오면 그 뒤 CAMERA_REPORT_GRACE_MS(150ms)만 더 보고 DONE</li>
-     *   <li>아무 신호도 없으면 PHOTO_READY_WAIT_MS(800ms)가 지나면 DONE — download()가 이어 받는다</li>
+     *   <li>카메라 상태 보고(0x41)는 로그만 하고 대기 시간을 줄이지 않는다</li>
+     *   <li>아무 신호도 없거나 카메라 보고만 오면 PHOTO_READY_WAIT_MS(4,000ms)가 지나야
+     *       DONE — download()가 이어 받는다</li>
      * </ul>
      * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
      */
@@ -469,20 +466,14 @@ public class GlassesCamera {
         static final int DONE = 3;
 
         private final long deadline;
-        private long reportDeadline;
 
         ReadyWait(long nowMs) {
             this.deadline = nowMs + PHOTO_READY_WAIT_MS;
         }
 
-        /** 지금부터 그만 기다려도 되는 시각. 카메라 보고가 왔으면 그 보고 뒤 150ms(전체 한도 안). */
-        long effectiveDeadline() {
-            return reportDeadline > 0 ? Math.min(deadline, reportDeadline) : deadline;
-        }
-
         /** 아직 기다려도 되는 남은 시간(ms). 0 이하면 그만 기다린다. */
         long remainingMs(long nowMs) {
-            return effectiveDeadline() - nowMs;
+            return deadline - nowMs;
         }
 
         /** 다음 프레임을 기다릴 최대 시간(ms). 0 이하면 그만 기다린다. */
@@ -502,9 +493,6 @@ public class GlassesCamera {
                 }
                 if (frame.isPicturePacket()) {
                     return PICTURE;
-                }
-                if (frame.isCameraReport() && reportDeadline == 0) {
-                    reportDeadline = nowMs + CAMERA_REPORT_GRACE_MS;
                 }
             }
             return remainingMs(nowMs) <= 0 ? DONE : WAIT;
