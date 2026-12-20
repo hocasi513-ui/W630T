@@ -3,14 +3,20 @@ package com.kangseongsig.w630t;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.Spinner;
 
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
@@ -197,11 +203,63 @@ public class AudioBufferTest {
     @Test
     public void modelListPutsGemini38First() {
         String[] models = app.getResources().getStringArray(R.array.models);
-        assertTrue(models.length >= 3);
+        // 0.9.7 — 모델 목록은 gemini-3.8-live 와 직접 입력 두 개만 둔다.
+        assertEquals(2, models.length);
         assertEquals("gemini-3.8-live", models[0]);
-        assertEquals("gemini-live-1", models[1]);
         // 마지막 항목은 직접 입력 칸이다(설정 화면이 index 로 판단한다).
         assertEquals("직접 입력", models[models.length - 1]);
+        for (String model : models) {
+            assertNotEquals("gemini-live-1", model);
+            assertNotEquals("gemini-live-2.5-flash-native-audio", model);
+            assertNotEquals("gemini-4-live", model);
+        }
+    }
+
+    // ---- 4b. 설정 화면 모델 스피너 (0.9.7 — 두 항목) ----
+
+    @Test
+    public void settingsModelSpinnerHasTwoItemsAndHidesCustomInputForDefault() {
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner spinner = activity.findViewById(R.id.modelSpinner);
+        EditText custom = activity.findViewById(R.id.customModelInput);
+        assertNotNull(spinner);
+        assertNotNull(custom);
+        assertEquals(2, spinner.getAdapter().getCount());
+        assertEquals("gemini-3.8-live", spinner.getAdapter().getItem(0));
+        assertEquals("직접 입력", spinner.getAdapter().getItem(1));
+        assertEquals(0, spinner.getSelectedItemPosition());
+        assertEquals(View.GONE, custom.getVisibility());
+    }
+
+    @Test
+    public void settingsSavesGemini38AndCustomModelFromTwoItemSpinner() {
+        Prefs.setApiKey(app, "test-key");
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner spinner = activity.findViewById(R.id.modelSpinner);
+        EditText custom = activity.findViewById(R.id.customModelInput);
+
+        // 0번 항목을 고르면 gemini-3.8-live 가 저장된다.
+        spinner.setSelection(0);
+        activity.findViewById(R.id.saveButton).performClick();
+        assertEquals("gemini-3.8-live", Prefs.model(app));
+
+        // 마지막 항목(직접 입력)에서는 입력한 모델 이름이 저장된다.
+        spinner.setSelection(1);
+        custom.setText("my-custom-model");
+        activity.findViewById(R.id.saveButton).performClick();
+        assertEquals("my-custom-model", Prefs.model(app));
+    }
+
+    @Test
+    public void settingsShowsRemovedLegacyModelAsCustomInput() {
+        // 예전에 저장된 gemini-live-1 은 목록에 없어도 직접 입력 칸에 그대로 보이고 보존된다.
+        Prefs.setModel(app, "gemini-live-1");
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).setup().get();
+        Spinner spinner = activity.findViewById(R.id.modelSpinner);
+        EditText custom = activity.findViewById(R.id.customModelInput);
+        assertEquals(1, spinner.getSelectedItemPosition());
+        assertEquals("gemini-live-1", custom.getText().toString());
+        assertEquals("gemini-live-1", Prefs.model(app));
     }
 
     // ---- 5. 자동 폴백 판단 ----

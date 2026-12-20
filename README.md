@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.6)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.7)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🧹 모델 목록 정리 (0.9.7)** | 설정 → 모델 드롭다운을 **`gemini-3.8-live`** 와 **`직접 입력`** 두 개만 남겼습니다. 예전 목록의 `gemini-live-1`·`gemini-live-2.5-flash-native-audio`·`gemini-4-live` 는 뺐습니다. 예전 기본값 `gemini-live-1` 이 저장돼 있던 폰은 한 번만 `gemini-3.8-live` 로 자동 이전하며(기존 `Prefs.LEGACY_MODEL` 마이그레이션 유지), 예전에 다른 모델을 직접 골라 두었던 경우에는 `직접 입력` 칸에 그 이름이 그대로 보이고 보존됩니다 |
 | **🇰🇷 한국어 고정 · 통역 모드 오작동 수정 (0.9.6)** | 자유 대화·운전 중 잡음이나 외국어 단어가 섞여 들려도 Gemini 가 갑자기 일본어·중국어·영어로 답하던 문제와, 대화하다 끊기다 갑자기 통역 모드로 바뀌어 프로그램이 꼬이던 문제를 고쳤습니다. ① `default_prompt`·`preset_prompt_free`·`preset_prompt_drive` 에 **언어 규칙(최우선)** — 사용자가 특정 외국어 번역·문장을 직접 부탁하지 않는 한 절대 외국어로 답하지 말고 반드시 한국어로만 — 추가, 이미 저장된 AI 성격 문구에도 `Prefs` 가 `prompt_ko_lock_096` 로 **1회만** 덧붙임(직접 쓴 문구는 그대로 둠) ② `switch_mode`·`open_screen` 도구 설명을 "사용자가 직접 분명히 명령했을 때만"으로 조이고 `prompt_voice_commands` 에 잡음·외국어 이유로 `switch_mode`/`open_screen(interpreter)` 금지 문장과 `일반 모드`·`라이브 모드`·`기본 모드` → `switch_mode(mode="free")` 안내 추가 ③ `LiveSessionService` 가 최근 입력 자막(20초)에 `통역·운전·자유·일반·라이브·모드·바꿔·돌아가·켜·꺼…` 낱말이 전혀 없으면 `switch_mode`·`open_screen("interpreter")` 를 `rejected_no_user_request` 로 거부하고 세션을 다시 연결하지 않음(자막이 아직 없으면 막지 않음) ④ 모드 전환·재연결 뒤 **예전 클라이언트**의 늦은 콜백(오디오·도구 호출·연결 끊김)을 세대 번호(`GatedListener`)로 무시하고, 재시작 때 `modelSpeaking`·`echoTail`·차례·종료·자막 상태를 모두 비움 |
 | **📶 5G/LTE 자동 우회 · RTSP 자동 재연결 · 실시간 화면 중 사진 질문 (0.9.5)** | 0.9.4 실기기(Galaxy Z Fold + W630T_A3E2) 스크린샷에서 영상(`4/4 실시간 영상 수신 중 (1600×1200)`, `5G`)은 잘 나왔지만 ① [📸 이 장면 물어보기] → `이 장면을 묻지 못했습니다: Gemini에 연결하지 못했습니다: timeout` ② `안경 영상이 끊어졌습니다. (RTSP 수신 오류: Software caused connection abort)` ③ 라이브 대화 중 `🎙️ 라이브 오류: 안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.` 가 났습니다. ① **5G/LTE 우회** — AP 모드 동안 `ConnectivityManager.requestNetwork(TRANSPORT_CELLULAR + NET_CAPABILITY_INTERNET)` 로 셀룰러 네트워크를 요청해 캐시하고(`CellularNetworkHelper`), `GeminiPhotoAsk`(REST)·`GeminiLiveClient`(WebSocket) 의 OkHttp 클라이언트가 그 네트워크의 `Network.getSocketFactory()` 소켓과 `Network.getAllByName()` DNS 로 나갑니다(안경 핫스팟 `WifiNetworkSpecifier` 가 앱 기본망을 가져가도 5G/LTE 로 통신하며, 집 Wi-Fi 가 켜져 있어도 마찬가지). 셀룰러가 없으면 예전처럼 기본망으로 떨어지고, 화면 정리 때 요청을 해제합니다. ② **RTSP 자동 재연결** — `Software caused connection abort`·`Connection reset`·`ECONNRESET`·`Broken pipe`·`연결이 닫혔습니다` 같은 일시적 끊김이면 안경 데이터 경로가 살아 있는 동안 같은 주소(`rtsp://192.168.31.1:8554/ch0`)로 최대 3회(500ms 간격) 자동 재연결합니다. ③ **실시간 화면 중 `look_and_answer`** — 안경 실시간 화면이 RTSP 로 영상을 보내는 중에는 BLE 정지 사진 촬영(`GlassesCamera.capture`)을 시도하지 않고(안경 카메라가 바빠 실패하며 위 오류가 되던 문제), 최신 실시간 프레임이 있으면 질문과 함께 다시 보내고 모델에 "실시간 화면으로 바로 답하라"는 도구 응답을 돌려줍니다. 라이브 안내(`announceGlassesStream`)에도 `look_and_answer` 를 부르지 말라고 알립니다 |
 | **🛠️ 안경 영상 디코더 복구 · 오픈이어 안경 에코 잠금 (0.9.4)** | ① **디코더 복구** — 0.9.3 실기기(Galaxy Z Fold + W630T_A3E2)에서 `안경 영상이 끊어졌습니다. (디코더 오류: )` 처럼 원인 없는 빈 오류로 영상이 끊기던 문제를 고쳤습니다. `MediaCodec.CodecException`·`IllegalStateException`·중간 프레임 오류로 스트림 전체를 바로 끊지 않고, 화면이 살아 있으면 코덱을 비우거나(transient) `configureDecoder()` 로 새로 만들어 **다음 키프레임(SPS/PPS 포함)부터** 이어서 디코딩합니다(연속 3회·세션 12회까지). 오류 문구는 예외 이름·메시지·`CodecException` 의 `errorCode`/`recoverable`/`transient`/`diagnosticInfo` 를 함께 남겨 빈 `(디코더 오류: )` 가 다시 나오지 않습니다. 디코더 포맷은 `1600×1200` + `KEY_MAX_INPUT_SIZE=1MiB` 로 큰 키프레임이 `buffer.capacity()` 를 넘지 않게 했습니다. ② **Surface 수명** — Z 폴드를 접거나 펴거나 화면을 꺼도 액티비티를 다시 만들지 않고(`configChanges`), `surfaceDestroyed`→`surfaceCreated` 때 `GlassesLivePreview.setSurface()` 가 재생 중인 `GlassesRtspPlayer` 에 새 Surface 를 알려 죽은 Surface 로 그리지 않습니다. ③ **오픈이어 안경 에코 루프 수정** — 라이브 대화 중 W630T 오픈이어 스피커 소리가 바로 옆 안경 마이크로 들어가 Gemini 가 같은 문장(`잘 보살피면서 / 천천히 회복하시길` → `몸과 마음` → 같은 문장)을 반복하던 문제를 막기 위해, `routedToGlasses` 일 때도 모델 발화·잔향 꼬리(350ms) 동안 업링크 마이크를 잠급니다(`MicDiagnostics.isEchoRiskOutput`). 귀에 꽂는 블루투스 이어폰은 종전처럼 풀듀플렉스입니다 |
@@ -221,7 +222,13 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리)
+
+### 0.9.7 — 모델 목록 정리 (`gemini-3.8-live` · `직접 입력`)
+
+1. **모델 목록 정리** — `app/src/main/res/values/strings.xml` 의 `models` 배열을 `gemini-3.8-live` 와 `직접 입력` 두 항목만 남겼습니다. `gemini-live-1`·`gemini-live-2.5-flash-native-audio`·`gemini-4-live` 는 스피너 목록에서 뺐습니다.
+2. **설정 화면 호환** — `SettingsActivity` 의 `selectModel()`·`save()` 는 목록의 마지막 항목(`modelOptions.length - 1`)을 직접 입력으로 판단하므로 두 항목에서도 `0 = gemini-3.8-live`, `1 = 직접 입력` 으로 그대로 동작합니다. 목록에 없는 예전 저장값(예: `gemini-live-1`)은 `직접 입력` 칸에 그대로 보이고 저장 때도 유지되며, `Prefs.LEGACY_MODEL` 마이그레이션(예전 기본값 `gemini-live-1` → `gemini-3.8-live` 1회 이전)과 `GeminiLiveClient` 의 폴백 로직은 그대로 둡니다.
+3. 버전: `versionName "0.9.7"`, `versionCode 34`.
 
 ### 0.9.6 — 한국어 고정 · 엉뚱한 통역 모드 전환 수정
 
@@ -359,6 +366,14 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.7)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **374개 전부 통과** (0.9.6의 371개 + `AudioBufferTest` 3개 추가), 실패 0·건너뜀 0
+  - `AudioBufferTest`: 모델 목록이 두 항목(`gemini-3.8-live`, `직접 입력`)뿐이고 제거된 세 모델이 없는지, 설정 화면 스피너 항목이 2개이며 기본값에서 직접 입력 칸이 숨겨지는지, 0번 저장 시 `gemini-3.8-live`·1번(직접 입력) 저장 시 입력한 이름이 저장되는지, 예전 `gemini-live-1` 저장값이 직접 입력 칸에 그대로 보이고 보존되는지
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.6과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.7`, `versionCode 34`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.7.apk` — **56,143,687바이트**(64MiB 상한보다 10,965,177바이트 아래), SHA-256 `db8ac6d075356d54263470651648da42f957773013efe466302e9a8e46cd215d`
+- **실기기 미검증**: 실제 폰 설정 화면에서 모델 드롭다운에 두 항목만 보이는지, `직접 입력` 을 고르면 입력 칸이 나타나는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.6)
 

@@ -185,9 +185,6 @@
 
     <string-array name="models">
         <item>gemini-3.8-live</item>
-        <item>gemini-live-1</item>
-        <item>gemini-live-2.5-flash-native-audio</item>
-        <item>gemini-4-live</item>
         <item>직접 입력</item>
     </string-array>
 
