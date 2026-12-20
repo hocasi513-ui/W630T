@@ -17,7 +17,8 @@ import java.util.List;
  *   <li>버스트 전체 요청 프레임 {@code 0xFD {01, FF, FF, 01, 00}} 바이트(Prism Pro s5.p.M(65535))</li>
  *   <li>ReadyWait: 사진 준비 알림이 오면 즉시 PHOTO_READY, 없으면 4초 폴백 DONE</li>
  *   <li>QualityState: 같은 화질이면 화질 명령 생략, 바뀌거나 재연결이면 다시 전송</li>
- *   <li>GlassesBle: write 조각 244바이트 캡 · 응답형 write 콜백 대기 시간</li>
+ *   <li>GlassesBle: write 조각 244바이트 캡 · WRITE_TYPE_NO_RESPONSE(1) · 짧은 페이싱(0.9.20)</li>
+ *   <li>GlassesCamera: 버스트 → 일반(requestWindow, AHEAD = 1) 안전 폴백(0.9.20)</li>
  * </ul>
  */
 public class GlassesCameraBurstTest {
@@ -223,7 +224,7 @@ public class GlassesCameraBurstTest {
         assertEquals(0, state.applied());
     }
 
-    // ---- 5. GlassesBle: 244바이트 write 캡과 응답형 write 콜백 대기 ----
+    // ---- 5. GlassesBle: 244바이트 write 캡과 WRITE_TYPE_NO_RESPONSE(0.9.20) ----
 
     @Test
     public void bleWriteChunkIsCappedAt244Bytes() {
@@ -236,8 +237,70 @@ public class GlassesCameraBurstTest {
     }
 
     @Test
-    public void bleWriteWaitsForResponseCallbackUpToFiveSeconds() {
-        assertEquals("Prism Pro 와 같은 5초 콜백 타임아웃", 5_000L,
-                GlassesBle.WRITE_CALLBACK_TIMEOUT_MS);
+    public void bleWriteUsesNoResponseWriteType() {
+        assertEquals("0.9.20 — 안경 쓰기 특성은 WRITE_TYPE_NO_RESPONSE(상수 1)로 복구", 1,
+                GlassesBle.WRITE_TYPE);
+        assertTrue("0.9.19 의 응답형 WRITE_TYPE_DEFAULT(2) 가 아니다", GlassesBle.WRITE_TYPE != 2);
+    }
+
+    @Test
+    public void bleWritePacesChunksBrieflyInsteadOfWaitingFiveSeconds() {
+        assertEquals("onCharacteristicWrite 콜백은 최대 50ms 만 기다린다", 50L,
+                GlassesBle.WRITE_CALLBACK_WAIT_MS);
+        assertTrue("5초 대기가 아니다", GlassesBle.WRITE_CALLBACK_WAIT_MS <= 50L);
+        assertEquals("조각 사이 최소 8ms 간격", 8L, GlassesBle.WRITE_MIN_INTERVAL_MS);
+        assertTrue("간격이 기존 12ms 페이싱 수준", GlassesBle.WRITE_MIN_INTERVAL_MS <= 12L);
+    }
+
+    // ---- 6. 0.9.20 버스트 → 일반(requestWindow, AHEAD = 1) 안전 폴백 ----
+
+    @Test
+    public void burstFallbackThresholdIsTwoEmptySessions() {
+        assertEquals("빈 세션 2회 이상이면 폴백", 2, GlassesCamera.BurstFallback.EMPTY_SESSION_LIMIT);
+    }
+
+    @Test
+    public void burstDoesNotFallBackOnFirstEmptySession() {
+        assertFalse(GlassesCamera.BurstFallback.shouldFallbackOnEmptySession(true, 0));
+        assertFalse("빈 세션 1회는 아직 버스트 재시도",
+                GlassesCamera.BurstFallback.shouldFallbackOnEmptySession(true, 1));
+    }
+
+    @Test
+    public void burstFallsBackOnSecondEmptySession() {
+        assertTrue("빈 세션(total == 0) 2회",
+                GlassesCamera.BurstFallback.shouldFallbackOnEmptySession(true, 2));
+        assertTrue(GlassesCamera.BurstFallback.shouldFallbackOnEmptySession(true, 3));
+    }
+
+    @Test
+    public void normalModeNeverFallsBackOnEmptySessions() {
+        for (int i = 0; i <= GlassesCamera.MAX_EMPTY_SESSIONS; i++) {
+            assertFalse("일반 모드는 기존 빈 세션 재시도 유지",
+                    GlassesCamera.BurstFallback.shouldFallbackOnEmptySession(false, i));
+        }
+    }
+
+    @Test
+    public void burstFallsBackWhenStalledBeforeFirstPacket() {
+        assertTrue("첫 조각이 오지 않아 stall",
+                GlassesCamera.BurstFallback.shouldFallbackOnStall(true, 0));
+        assertFalse("이미 조각을 받았으면 기존 Recovery 재요청 유지",
+                GlassesCamera.BurstFallback.shouldFallbackOnStall(true, 1));
+        assertFalse(GlassesCamera.BurstFallback.shouldFallbackOnStall(false, 0));
+    }
+
+    @Test
+    public void fallbackNormalPathRequestsOnePacketAtATime() {
+        // 폴백 뒤에는 일반 경로: 0번은 단독 요청(pictureRequestFrame(0)), 다음은 AHEAD = 1 로 1개만.
+        assertEquals(1, GlassesCamera.AHEAD);
+        assertEquals(1, GlassesCamera.windowEnd(0, 33, true));
+        byte[] first = HeyCyanProtocol.pictureRequestFrame(0);
+        assertEquals(HeyCyanProtocol.BC_HEADER, first[0] & 0xFF);
+        assertEquals(HeyCyanProtocol.CMD_PICTURE, first[1] & 0xFF);
+        assertArrayEquals("일반 경로 첫 요청은 0번 조각 {01, 00, 00}",
+                new byte[] {0x01, 0x00, 0x00}, java.util.Arrays.copyOfRange(first, 6, 9));
+        assertFalse("버스트 전체 요청 프레임과 다르다",
+                java.util.Arrays.equals(first, HeyCyanProtocol.requestAllPictureBurstFrame()));
     }
 }

@@ -97,10 +97,21 @@ public class GlassesBle {
     /** 0.9.19 — 한 번에 쓰는 BLE 조각의 최대 크기(Prism Pro r5.C2374a 와 같은 244바이트). */
     static final int WRITE_CHUNK_MAX = 244;
     /**
-     * 0.9.19 — 응답형 write(WRITE_TYPE_DEFAULT) 뒤 onCharacteristicWrite 콜백을 기다리는 최대 시간.
-     * 이 시간 안에 콜백이 오지 않으면 경고만 남기고 다음 조각으로 넘어간다(Prism Pro 5초와 같음).
+     * 0.9.20 — 안경 쓰기 특성(de5bf72a)의 write type.
+     * 안드로이드 상수값은 {@code WRITE_TYPE_NO_RESPONSE == 1} 이다(0.9.19 에서 WRITE_TYPE_DEFAULT(2)로
+     * 잘못 바꿨다가 실기기에서 3회 중 2회 사진 전송이 실패해 원래대로 되돌렸다).
      */
-    static final long WRITE_CALLBACK_TIMEOUT_MS = 5_000L;
+    static final int WRITE_TYPE = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
+    /**
+     * 0.9.20 — WRITE_TYPE_NO_RESPONSE 뒤 onCharacteristicWrite 콜백을 짧게만 기다리는 최대 시간.
+     * 콜백은 보통 바로 오지만, 기기/OS에 따라 오지 않아도 명령이 멈추지 않게 50ms 뒤 진행한다.
+     */
+    static final long WRITE_CALLBACK_WAIT_MS = 50L;
+    /**
+     * 0.9.20 — WRITE_TYPE_NO_RESPONSE 에서 조각 사이 최소 간격(기존 12ms 페이싱과 같은 역할).
+     * 콜백이 바로 와도 이 간격만큼은 쉬어 안경 BLE 수신 버퍼가 넘치지 않게 한다.
+     */
+    static final long WRITE_MIN_INTERVAL_MS = 8L;
 
     private static GlassesBle shared;
 
@@ -116,7 +127,7 @@ public class GlassesBle {
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final ExecutorService writeExecutor = Executors.newSingleThreadExecutor();
     private final Object writeLock = new Object();
-    /** 0.9.19 — 지금 onCharacteristicWrite 콜백을 기다리는 응답형 write 표식(단일 writeExecutor 라 하나뿐). */
+    /** 0.9.20 — 지금 onCharacteristicWrite 콜백을 기다리는 write 표식(단일 writeExecutor 라 하나뿐). */
     private WriteAck pendingWriteAck;
 
     private BluetoothAdapter adapter;
@@ -524,7 +535,10 @@ public class GlassesBle {
             dispatchNotify(characteristic, characteristic != null ? characteristic.getValue() : null);
         }
 
-        /** 0.9.19 — 응답형 write 가 끝난 것을 알려 준다(고정 12ms sleep 대신 이 콜백을 기다린다). */
+        /**
+         * 0.9.20 — write 가 끝난 것을 알려 준다. WRITE_TYPE_NO_RESPONSE 에서는 콜백이 바로 오거나
+         * 아예 오지 않을 수 있어, write() 는 이 콜백을 최대 50ms 만 기다린다.
+         */
         @Override
         public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic characteristic,
                                           int status) {
@@ -586,9 +600,10 @@ public class GlassesBle {
      * 안경으로 명령 프레임을 보낸다. MTU 에 맞춰 잘라서 차례로 쓴다.
      * 사진 요청은 8~9바이트라 한 번에 나간다.
      *
-     * <p>0.9.19 — Prism Pro 처럼 조각을 최대 244바이트로 자르고(MTU-3 이 더 작으면 그만큼),
-     * WRITE_TYPE_DEFAULT(응답형)로 보낸 뒤 onCharacteristicWrite 콜백을 받을 때까지 기다린다.
-     * 예전처럼 조각마다 12ms 를 고정으로 쉬지 않는다(콜백은 보통 훨씬 빨리 온다).
+     * <p>0.9.20 — 조각을 최대 244바이트로 자르고(MTU-3 이 더 작으면 그만큼),
+     * 안경 쓰기 특성 원래 방식인 WRITE_TYPE_NO_RESPONSE(1)로 보낸다. 응답(WRITE_TYPE_DEFAULT=2)을
+     * 기다리면 실기기에서 사진 전송이 자주 실패했으므로, 콜백은 최대 50ms 만 보고 조각 사이
+     * 최소 8ms 간격을 두어 명령이 멈추거나 유실되지 않게 한다(단일 writeExecutor 직렬 실행 유지).
      */
     public void write(byte[] frame) {
         if (frame == null || frame.length == 0) {
@@ -611,14 +626,14 @@ public class GlassesBle {
                     synchronized (writeLock) {
                         pendingWriteAck = ack;
                     }
+                    long chunkWriteAt = SystemClock.elapsedRealtime();
                     boolean ok;
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            int status = g.writeCharacteristic(ch, part,
-                                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                            int status = g.writeCharacteristic(ch, part, WRITE_TYPE);
                             ok = status == 0; // BluetoothStatusCodes.SUCCESS
                         } else {
-                            ch.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                            ch.setWriteType(WRITE_TYPE);
                             ch.setValue(part);
                             ok = g.writeCharacteristic(ch);
                         }
@@ -636,7 +651,7 @@ public class GlassesBle {
                         Log.w(TAG, "writeCharacteristic returned false");
                         return;
                     }
-                    awaitWriteCallback(ack, part.length);
+                    awaitWriteCallback(ack, chunkWriteAt, part.length);
                 }
             }
         });
@@ -655,9 +670,12 @@ public class GlassesBle {
         }
     }
 
-    /** 0.9.19 — 응답형 write 가 끝날 때(onCharacteristicWrite)까지 잠시 기다린다. */
-    private void awaitWriteCallback(WriteAck ack, int length) {
-        long deadline = SystemClock.elapsedRealtime() + WRITE_CALLBACK_TIMEOUT_MS;
+    /**
+     * 0.9.20 — WRITE_TYPE_NO_RESPONSE write 뒤 onCharacteristicWrite 를 최대 50ms 만 기다리고,
+     * 조각 사이 최소 8ms 간격(WRITE_MIN_INTERVAL_MS)을 채운다. 콜백이 오지 않아도 오류로 보지 않는다.
+     */
+    private void awaitWriteCallback(WriteAck ack, long writeAt, int length) {
+        long deadline = writeAt + WRITE_CALLBACK_WAIT_MS;
         boolean done;
         boolean aborted;
         int status;
@@ -681,15 +699,23 @@ public class GlassesBle {
             aborted = ack.aborted;
             status = ack.status;
         }
+        long elapsed = SystemClock.elapsedRealtime() - writeAt;
+        if (elapsed < WRITE_MIN_INTERVAL_MS) {
+            sleep(WRITE_MIN_INTERVAL_MS - elapsed);
+        }
         if (aborted) {
             return;
         }
-        if (done) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "onCharacteristicWrite status " + status + " (" + length + "B)");
-            }
-        } else {
-            Log.w(TAG, "write callback timeout (" + length + "B)");
+        if (done && status != BluetoothGatt.GATT_SUCCESS) {
+            Log.w(TAG, "onCharacteristicWrite status " + status + " (" + length + "B)");
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -705,7 +731,7 @@ public class GlassesBle {
         }
     }
 
-    /** 0.9.19 — 응답형 write 하나의 onCharacteristicWrite 결과. */
+    /** 0.9.20 — write 하나의 onCharacteristicWrite 결과. */
     private static final class WriteAck {
         boolean done;
         boolean aborted;

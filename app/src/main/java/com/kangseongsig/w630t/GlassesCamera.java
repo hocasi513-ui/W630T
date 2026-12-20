@@ -238,6 +238,9 @@ public class GlassesCamera {
          *                  (0xFD {01, FF, FF, 01, 00})을 한 번만 보내고, 추가 requestWindow 없이
          *                  안경이 연속으로 밀어 주는 0xFD 조각을 받는다. 거짓이면 예전처럼
          *                  requestWindow 로 필요한 조각을 하나씩(AHEAD=1) 요청한다.
+         *                  <p>0.9.20 — 버스트로 시작했더라도 빈 세션(total == 0)이 2회 이상 나오거나
+         *                  첫 조각이 오지 않아 stall 이 나면 즉시 burstMode = false 로 내려
+         *                  일반 requestWindow(AHEAD = 1) 경로로 폴백한다({@link BurstFallback}).
          */
         private byte[] download(boolean burstMode) throws Exception {
             stage.onStage(3, "3/4 사진 받는 중…", 40);
@@ -268,6 +271,19 @@ public class GlassesCamera {
                         break;
                     }
                     recoveries++;
+                    // 0.9.20 — 버스트로 시작했는데 첫 조각조차 오지 않아 stall 이면, 버스트를 포기하고
+                    // 일반 순차 경로(requestWindow, AHEAD = 1)로 즉시 내려간다.
+                    if (BurstFallback.shouldFallbackOnStall(burstMode, assembler.receivedCount())) {
+                        Log.i(TAG, "burst stall before first packet — falling back to normal requestWindow");
+                        burstMode = false;
+                        recoveries = 0;
+                        emptySessions = 0;
+                        highest = -1;
+                        nextToRequest = 0;
+                        nextToRequest = requestWindow(assembler, highest, nextToRequest);
+                        lastPacketAt = System.currentTimeMillis();
+                        continue;
+                    }
                     // 창 요청(requestWindow)은 이미 지나간 번호를 다시 달라고 하지 않으므로,
                     // 전체 조각 수를 아는 상태라면 못 받은 조각을 직접 다시 요청한다(최대 4개).
                     if (assembler.hasCount() && !assembler.isComplete()) {
@@ -324,6 +340,18 @@ public class GlassesCamera {
                     emptySessions++;
                     Log.i(TAG, "glasses reported an empty transfer session (" + emptySessions
                             + ", got " + assembler.receivedCount() + "/" + assembler.count() + ")");
+                    // 0.9.20 — 버스트로 시작했는데 빈 세션(total == 0)이 2회 이상 나오면
+                    // 일반 순차 경로(requestWindow, AHEAD = 1)로 즉시 내려간다.
+                    if (BurstFallback.shouldFallbackOnEmptySession(burstMode, emptySessions)) {
+                        Log.i(TAG, "burst empty sessions reached " + emptySessions
+                                + " — falling back to normal requestWindow");
+                        burstMode = false;
+                        emptySessions = 0;
+                        recoveries = 0;
+                        // 일부 조각을 받은 상태라면 다음 requestWindow 가 이미 받은 번호를 다시 요청하지 않게 맞춘다.
+                        int restart = assembler.firstMissing();
+                        nextToRequest = restart >= 0 ? restart + 1 : 0;
+                    }
                     if (assembler.receivedCount() == 0) {
                         // 사진이 아직 없으면 처음부터 다시 요청한다.
                         if (emptySessions > MAX_EMPTY_SESSIONS) {
@@ -597,6 +625,33 @@ public class GlassesCamera {
 
         int applied() {
             return applied;
+        }
+    }
+
+    /**
+     * 0.9.20 — 버스트 모드 안전 폴백 판단.
+     *
+     * <p>0x73 type 0x02 의 버스트 플래그(payload[5] == 1)로 시작했더라도, 안경이 이번 촬영에서
+     * 버스트 푸시를 하지 않으면 빈 세션(total == 0)이 반복되거나 첫 조각이 오지 않아 stall 이 난다.
+     * 그럴 때는 버스트를 포기하고 일반 순차 경로(requestWindow, AHEAD = 1)로 즉시 내려간다.
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class BurstFallback {
+
+        /** 버스트 모드에서 빈 세션(total == 0)이 이 횟수 이상이면 일반 경로로 내려간다. */
+        static final int EMPTY_SESSION_LIMIT = 2;
+
+        private BurstFallback() {
+        }
+
+        /** 버스트 모드에서 빈 세션(total == 0)이 2회 이상 나오면 폴백. */
+        static boolean shouldFallbackOnEmptySession(boolean burstMode, int emptySessions) {
+            return burstMode && emptySessions >= EMPTY_SESSION_LIMIT;
+        }
+
+        /** 버스트 모드에서 첫 조각을 한 개도 받지 못한 채 stall 이 나면 폴백. */
+        static boolean shouldFallbackOnStall(boolean burstMode, int receivedCount) {
+            return burstMode && receivedCount <= 0;
         }
     }
 
