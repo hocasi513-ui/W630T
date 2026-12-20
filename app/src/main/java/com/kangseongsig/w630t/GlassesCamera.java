@@ -48,11 +48,18 @@ public class GlassesCamera {
     static final long QUALITY_SETTLE_MS = 100L;
     /** 0.9.16 — 카메라 상태 보고(0x41)를 본 뒤 사진 조각이 오는지 더 들여다보는 시간. */
     static final long CAMERA_REPORT_GRACE_MS = 150L;
-    /** 0.9.16 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간(예전 3초). */
-    static final long TRANSFER_STALL_MS = 1_800L;
+    /**
+     * 0.9.17 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간.
+     * 0.9.16 에서 3초 → 1.8초로 줄였으나 AHEAD 를 4로 되돌리며 재요청이 조금 늦어도
+     * 끝 조각을 놓치지 않도록 2.5초로 맞춘다.
+     */
+    static final long TRANSFER_STALL_MS = 2_500L;
     private static final long TRANSFER_DEADLINE_MS = 90_000L;
-    /** 0.9.16 — 한 번에 미리 요청해 두는 조각 수(예전 4). */
-    static final int AHEAD = 8;
+    /**
+     * 0.9.17 — 한 번에 미리 요청해 두는 조각 수. 0.9.16 에서 8로 늘렸더니 W630T 안경의
+     * BLE 수신 버퍼가 넘쳐 첫 조각(0번)만 오고 나머지가 빠지므로 4로 복구한다(0.9.15와 같은 값).
+     */
+    static final int AHEAD = 4;
     /** 프레임 큐를 들여다보는 최대 간격. */
     static final long POLL_STEP_MS = 250L;
     private static final int MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -434,8 +441,8 @@ public class GlassesCamera {
     }
 
     /**
-     * 0.9.16 — highest 조각까지 받았을 때 미리 요청할 마지막 조각 번호(포함).
-     * AHEAD(8) 만큼 앞선 조각까지 요청하되 전체 조각 수를 알면 그 범위를 넘지 않는다.
+     * 0.9.17 — highest 조각까지 받았을 때 미리 요청할 마지막 조각 번호(포함).
+     * AHEAD(4) 만큼 앞선 조각까지 요청하되 전체 조각 수를 알면 그 범위를 넘지 않는다.
      */
     static int windowEnd(int highest, int count, boolean hasCount) {
         int wanted = highest + AHEAD;

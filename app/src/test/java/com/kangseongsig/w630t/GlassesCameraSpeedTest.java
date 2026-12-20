@@ -12,7 +12,8 @@ import org.junit.Test;
  *   <li>촬영 명령 뒤 헛대기 4초 → 800ms, 화질·촬영 명령 간격 250ms → 100ms</li>
  *   <li>카메라 상태 보고(0x41)가 오면 로그 뒤 150ms 안에 download()로 넘어간다</li>
  *   <li>거절(03)은 즉시, 사진 조각(0xFD)은 대기 없이 바로 받는다</li>
- *   <li>AHEAD 파이프라인 창 4 → 8, TRANSFER_STALL_MS 3초 → 1.8초</li>
+ *   <li>v0.9.17: BLE 조각 파이프라인 창 AHEAD 8 → 4 복구(W630T 수신 버퍼 넘침 대응),
+ *       TRANSFER_STALL_MS 2.5초</li>
  *   <li>v0.8.7 안정성 한도(재시도 12회·직접 재요청 4개·빈 세션 12회)는 그대로다</li>
  * </ul>
  */
@@ -56,9 +57,9 @@ public class GlassesCameraSpeedTest {
     }
 
     @Test
-    public void transferStallIs1800msAndPipelineAheadIs8() {
-        assertEquals(1_800L, GlassesCamera.TRANSFER_STALL_MS);
-        assertEquals(8, GlassesCamera.AHEAD);
+    public void transferStallIs2500msAndPipelineAheadIs4() {
+        assertEquals(2_500L, GlassesCamera.TRANSFER_STALL_MS);
+        assertEquals(4, GlassesCamera.AHEAD);
     }
 
     @Test
@@ -71,23 +72,27 @@ public class GlassesCameraSpeedTest {
     // ---- 2. AHEAD 파이프라인 창 ----
 
     @Test
-    public void pipelineWindowRequestsEightChunksAhead() {
-        // 0번을 받은 뒤 1..8번(8개)을 미리 요청한다.
-        assertEquals(8, GlassesCamera.windowEnd(0, 33, true));
-        // 8번까지 받으면 9..16번.
-        assertEquals(16, GlassesCamera.windowEnd(8, 33, true));
+    public void pipelineWindowRequestsFourChunksAhead() {
+        // 0번을 받은 뒤 1..4번(4개)을 미리 요청한다.
+        assertEquals(4, GlassesCamera.windowEnd(0, 33, true));
+        // 4번까지 받으면 5..8번.
+        assertEquals(8, GlassesCamera.windowEnd(4, 33, true));
+        // 8번까지 받으면 9..12번.
+        assertEquals(12, GlassesCamera.windowEnd(8, 33, true));
     }
 
     @Test
     public void pipelineWindowDoesNotGoPastKnownCount() {
         assertEquals(4, GlassesCamera.windowEnd(0, 5, true));
+        assertEquals(2, GlassesCamera.windowEnd(0, 3, true));
         assertEquals(0, GlassesCamera.windowEnd(0, 1, true));
     }
 
     @Test
     public void pipelineWindowUsesAheadWhenCountIsUnknown() {
-        assertEquals(8, GlassesCamera.windowEnd(0, 0, false));
-        assertEquals(15, GlassesCamera.windowEnd(7, 0, false));
+        assertEquals(4, GlassesCamera.windowEnd(0, 0, false));
+        assertEquals(8, GlassesCamera.windowEnd(4, 0, false));
+        assertEquals(11, GlassesCamera.windowEnd(7, 0, false));
     }
 
     // ---- 3. 촬영 뒤 사진 준비 신호 대기 (ReadyWait) ----
