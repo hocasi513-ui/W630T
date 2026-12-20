@@ -116,6 +116,13 @@ public class LiveSessionService extends Service {
         /** 음성 명령으로 폰 카메라 실시간 보기가 켜지거나 꺼졌을 때. */
         void onPhoneCameraChanged(boolean on);
 
+        /**
+         * 1.0.0 — 음성 명령(toggle_glasses_live)으로 메인 화면의 안경 실시간 화면을 켜거나 끄라는 요청.
+         * 메인 화면이 보고 있으면 즉시, 뒤에 있으면 다음 onResume 때 반영된다.
+         */
+        default void onGlassesLiveRequested(boolean on) {
+        }
+
         /** "헤이 제니" 호출 대기 상태가 바뀌었을 때(켜짐/꺼짐과 안내 문구). */
         default void onWakeState(boolean listening, String status) {
         }
@@ -136,6 +143,8 @@ public class LiveSessionService extends Service {
     private static volatile String wakeStatus = "";
     private static volatile String lastStatus = "대기 중";
     private static volatile LiveSessionService instance;
+    /** 1.0.0 — 메인 화면이 뒤에 있을 때 들어온 toggle_glasses_live 요청을 다음 onResume 에서 처리하기 위해 남긴다. */
+    private static volatile Boolean pendingGlassesLiveRequest;
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -1186,6 +1195,21 @@ public class LiveSessionService extends Service {
 
     // ---- 0.9.3: 📡 안경 실시간 화면 → Gemini Live (🎙️ 라이브 대화) ----
 
+    /**
+     * 1.0.0 — 메인 화면이 뒤에 있을 때 들어온 toggle_glasses_live(on) 요청을 꺼내 간다.
+     * 요청이 없으면 null.
+     */
+    static Boolean consumePendingGlassesLiveRequest() {
+        Boolean value = pendingGlassesLiveRequest;
+        pendingGlassesLiveRequest = null;
+        return value;
+    }
+
+    /** 1.0.0 — 0.9.5 캐시(최신 안경 실시간 프레임)를 지운다. 영상 끄기에서 부른다. */
+    public void clearLatestGlassesFrame() {
+        resetLatestGlassesFrame();
+    }
+
     /** 0.9.3 시험용 갈아 끼우기(실제 실행에서는 null). */
     static GeminiLiveClient testClient;
 
@@ -1320,6 +1344,38 @@ public class LiveSessionService extends Service {
             active.sendText("시스템 알림: 폰 카메라 실시간 보기가 켜졌습니다. 지금부터 1.8초마다 폰 후면 카메라 사진이 들어옵니다. "
                     + "사진에 보이는 것을 근거로 답하세요.");
         }
+    }
+
+    /**
+     * 1.0.0 — 음성 명령 "실시간 화면 켜줘/꺼줘"(toggle_glasses_live).
+     * 메인 화면의 인라인 안경 실시간 화면을 즉시 켜거나 끄도록 리스너에 알리고,
+     * 메인 화면이 뒤에 있으면 앞으로 가져오거나(알림) 다음 onResume 에서 처리하도록 남긴다.
+     */
+    public void requestGlassesLive(final boolean on) {
+        dispatchGlassesLiveRequested(on);
+        if (on) {
+            if (!AppState.isVisible() || !AppState.SCREEN_MAIN.equals(AppState.screen())) {
+                pendingGlassesLiveRequest = Boolean.TRUE;
+                launchOrNotify(new Intent(this, MainActivity.class),
+                        getString(R.string.glasses_live_open_app));
+            }
+        } else if (!AppState.isVisible() || !AppState.SCREEN_MAIN.equals(AppState.screen())) {
+            pendingGlassesLiveRequest = Boolean.FALSE;
+        }
+    }
+
+    private void dispatchGlassesLiveRequested(final boolean on) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onGlassesLiveRequested(on);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
     }
 
     private void dispatchPhoneCameraChanged(final boolean on) {
@@ -2177,6 +2233,10 @@ public class LiveSessionService extends Service {
                         if (on && !running) {
                             result = "session_not_running";
                         }
+                    } else if ("toggle_glasses_live".equals(name)) {
+                        // 1.0.0 — "실시간 화면 켜줘/꺼줘" → 메인 화면의 인라인 안경 실시간 화면을 켜거나 끈다.
+                        final boolean on = !args.has("on") || args.optBoolean("on", true);
+                        requestGlassesLive(on);
                     } else if ("launch_app".equals(name)) {
                         String appName = args.optString("app_name", "").trim();
                         if (appName.isEmpty()) {

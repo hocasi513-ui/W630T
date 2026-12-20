@@ -703,6 +703,27 @@ public class GeminiLiveClient {
                         + "\"폰 카메라 꺼줘\"라고 하면 on=false 로 끈다. 자주 쓰지 않으니 필요할 때만 쓰게 한다.")
                 .put("parameters", cameraParams));
 
+        // 1.0.0 — 말로 안경 실시간 화면(라이브 영상) 켜기/끄기
+        JSONObject glassesLiveParams = new JSONObject();
+        glassesLiveParams.put("type", "OBJECT");
+        JSONObject glassesLiveProps = new JSONObject();
+        glassesLiveProps.put("on", new JSONObject()
+                .put("type", "BOOLEAN")
+                .put("description", "true 면 메인 화면의 안경 실시간 화면(라이브 영상)과 라이브 대화를 켜고, "
+                        + "false 면 안경 실시간 화면을 끈다(음성 대화는 유지)."));
+        glassesLiveParams.put("properties", glassesLiveProps);
+
+        declarations.put(new JSONObject()
+                .put("name", "toggle_glasses_live")
+                .put("description", "사용자가 안경 실시간 화면(라이브 화면)을 켜거나 끄라고 직접 분명히 명령했을 때만 "
+                        + "메인 화면의 안경 실시간 영상과 라이브 대화를 켜거나 끈다 "
+                        + "(예: \"실시간 화면 켜줘\", \"안경 화면 켜줘\", \"라이브 화면 켜줘\", \"안경 실시간 켜줘\", "
+                        + "\"라이브 화면으로 바꿔줘\" → on=true, \"실시간 화면 꺼줘\", \"안경 화면 꺼줘\", "
+                        + "\"라이브 화면 꺼줘\" → on=false). "
+                        + "\"라이브 모드로\"처럼 일반 자유 대화 모드를 뜻하는 말은 switch_mode(mode=\"free\")를 쓰고 "
+                        + "이 도구를 부르지 않는다. 켜져 있는 동안 1.8초마다 안경 카메라 화면이 대화에 들어온다.")
+                .put("parameters", glassesLiveParams));
+
         // 0.6.0 — 말로 앱 열기 / 앱 안에서 검색
         JSONObject appParams = new JSONObject();
         appParams.put("type", "OBJECT");

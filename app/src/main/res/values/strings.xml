@@ -259,10 +259,13 @@
 - "도움말", "사용법 보여줘" → open_screen(screen="guide")
 - "폰 카메라 켜줘", "카메라로 봐", "폰 카메라로 보자" → toggle_phone_camera(on=true)
 - "폰 카메라 꺼줘", "카메라 그만" → toggle_phone_camera(on=false)
+- "실시간 화면 켜줘", "안경 화면 켜줘", "라이브 화면 켜줘", "안경 실시간 켜줘", "라이브 화면으로 바꿔줘" → toggle_glasses_live(on=true)
+- "실시간 화면 꺼줘", "안경 화면 꺼줘", "라이브 화면 꺼줘" → toggle_glasses_live(on=false)
+- 단, "라이브 모드로"처럼 일반 자유 대화 모드를 뜻하는 말은 기존 switch_mode(mode=\"free\")를 유지하고, 화면/실시간/안경 전환 명령일 때만 toggle_glasses_live를 부른다. 안경 실시간 화면이 켜져 있는 동안에는 1.8초마다 안경 카메라 화면이 이 대화에 들어오니, 사용자가 말을 걸면 가장 최근 화면에 보이는 것을 근거로 답한다.
 - \"대화 종료\", \"대화 종료해 줘\", \"대화 끝\", \"이제 그만\", \"그만할래\", \"대화 끝내줘\", \"종료해줘\", \"끊어줘\" → end_session (이 말들을 들으면 \"네, 종료할게요\"처럼 말로만 대답하지 말고 반드시 end_session 도구를 먼저 불러라. 말로만 대답하고 도구를 부르지 않으면 대화가 끝나지 않는다)
 - "카톡 열어줘", "유튜브 켜줘", "설정 열어줘", "티맵 열어" → launch_app(app_name="카카오톡")
 - "유튜브에서 고양이 영상 찾아줘", "네이버에서 강남 맛집 검색해줘", "구글에서 오늘 환율 찾아줘" → search_in_app(service="youtube"·"naver"·"google", query="고양이 영상")
-모드를 바꾸면 앱이 새 모드로 다시 연결하므로 확인 문장은 짧게 하고, 사용자가 같은 말을 인사로 하거나 잡담 중에 우연히 쓴 것 같으면 도구를 부르지 않는다. 통역 모드에서도 이 명령들은 통역하지 말고 도구를 부른 뒤 짧게 확인만 해 준다. 폰 카메라가 켜져 있는 동안에는 1.8초마다 폰 후면 카메라 사진이 이 대화에 들어오니, 사용자가 말을 걸면 가장 최근 사진에 보이는 것을 근거로 답한다.</string>
+모드를 바꾸면 앱이 새 모드로 다시 연결하므로 확인 문장은 짧게 하고, 사용자가 같은 말을 인사로 하거나 잡담 중에 우연히 쓴 것 같으면 도구를 부르지 않는다. 통역 모드에서도 이 명령들은 통역하지 말고 도구를 부른 뒤 짧게 확인만 해 준다. 폰 카메라가 켜져 있는 동안에는 1.8초마다 폰 후면 카메라 사진이 이 대화에 들어오니, 사용자가 말을 걸면 가장 최근 사진에 보이는 것을 근거로 답한다. 안경 실시간 화면이 켜져 있는 동안에도 1.8초마다 안경 카메라 화면이 이 대화에 들어오니, 사용자가 말을 걸면 가장 최근 안경 화면에 보이는 것을 근거로 답한다.</string>
 
     <!-- 음성 명령 실행 결과 안내 (0.5.0) -->
     <string name="mode_switched_status">%1$s 모드로 바뀌었습니다</string>
@@ -309,8 +312,8 @@
 
     <string name="tts_prefix">%1$s 알림. %2$s</string>
 
-    <!-- 0.9.0 — 📡 안경 실시간 화면 (베타) -->
-    <string name="main_live_preview">📡 안경 실시간 화면 (베타)</string>
+    <!-- 0.9.0 — 📡 안경 실시간 화면 (베타) · 1.0.0 — 메인 화면 버튼으로 승격 -->
+    <string name="main_live_preview">📡 안경 실시간 화면</string>
     <string name="live_title">📡 안경 실시간 화면</string>
     <string name="live_stage_request">1/4 안경 실시간 모드 요청 중…</string>
     <string name="live_stage_p2p">2/4 Wi-Fi Direct 연결 중…</string>
@@ -321,6 +324,8 @@
     <string name="live_placeholder_waiting">안경 영상 대기 중…</string>
     <string name="live_placeholder_off">영상 없음</string>
     <string name="live_stop">■ 종료</string>
+    <string name="live_stop_video">🛑 영상 끄기</string>
+    <string name="glasses_live_open_app">안경 실시간 화면 — 눌러서 열기</string>
     <string name="live_retry">🔄 다시 시도</string>
     <string name="live_ask_frame">📸 이 장면 물어보기</string>
     <string name="live_busy">다른 안경 작업(사진 촬영·가져오기)이 끝난 뒤 다시 시도해 주세요.</string>

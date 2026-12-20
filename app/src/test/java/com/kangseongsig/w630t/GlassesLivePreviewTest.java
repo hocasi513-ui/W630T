@@ -829,18 +829,19 @@ public class GlassesLivePreviewTest {
     }
 
     @Test
-    public void mainLiveButtonOpensGlassesLivePreviewActivity() {
+    public void mainGlassesLiveButtonReplacesLegacyLivePreviewButton() {
         Prefs.setApiKey(app, "test-key");
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
-        Shadows.shadowOf(activity).clearNextStartedActivities();
 
-        View button = activity.findViewById(R.id.livePreviewButton);
-        assertNotNull("메인 화면 [📡 안경 실시간 화면 (베타)] 버튼", button);
-        button.performClick();
+        assertEquals("1.0.0 — 중복 [📡 안경 실시간 화면 (베타)] 버튼은 메인 화면에서 정리됐다", 0,
+                app.getResources().getIdentifier("livePreviewButton", "id", app.getPackageName()));
 
-        Intent next = Shadows.shadowOf(activity).getNextStartedActivity();
-        assertNotNull("실시간 화면 액티비티를 연다", next);
-        assertEquals(GlassesLivePreviewActivity.class.getName(), next.getComponent().getClassName());
+        View button = activity.findViewById(R.id.glassesLiveButton);
+        assertNotNull("메인 화면 [📡 안경 실시간 화면] 버튼", button);
+        String label = ((android.widget.Button) button).getText().toString();
+        assertTrue(label.contains("안경 실시간 화면"));
+        assertFalse("1.0.0 — 베타 표기 제거", label.contains("베타"));
+        assertNotNull("같은 2열 줄에 통역 화면 버튼이 있다", activity.findViewById(R.id.interpreterButton));
     }
 
     @Test

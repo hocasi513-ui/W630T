@@ -96,9 +96,10 @@ public class PhotoIdleLiveTest {
                 Manifest.permission.CAMERA);
     }
 
+    /** 1.0.0 — 메인 메뉴의 [📸 찍어서 물어보기] 버튼은 제거되고 같은 경로(askPhoto)를 직접 부른다. */
     private Intent clearAndClickPhoto(MainActivity activity) {
         Shadows.shadowOf(activity).clearStartedServices();
-        activity.findViewById(R.id.photoButton).performClick();
+        activity.askPhoto();
         return Shadows.shadowOf(activity).getNextStartedService();
     }
 
@@ -145,7 +146,7 @@ public class PhotoIdleLiveTest {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
         Shadows.shadowOf(activity).clearStartedServices();
 
-        activity.findViewById(R.id.photoButton).performClick();
+        activity.askPhoto();
         assertNull("권한을 물어보는 중에는 서비스를 부르지 않는다",
                 Shadows.shadowOf(activity).getNextStartedService());
         assertNotNull("권한 요청이 나간다", Shadows.shadowOf(activity).getLastRequestedPermission());
