@@ -660,9 +660,10 @@ public class GeminiLiveClient {
 
         declarations.put(new JSONObject()
                 .put("name", "end_session")
-                .put("description", "사용자가 대화를 끝내 달라고 할 때(예: \"이제 그만\", \"그만할래\", \"대화 끝내줘\", "
-                        + "\"종료해줘\", \"끊어줘\") 지금 라이브 대화를 끝낸다. 부르기 전에 짧게 인사해도 된다 "
-                        + "(한 문장). 대화 내용은 앱이 자동으로 노트로 저장한다."));
+                .put("description", "사용자가 대화를 끝내 달라고 할 때(예: \"대화 종료\", \"대화 종료해 줘\", \"대화 끝\", "
+                        + "\"이제 그만\", \"그만할래\", \"대화 끝내줘\", \"종료해줘\", \"끊어줘\") 지금 라이브 대화를 끝낸다. "
+                        + "이 말들을 들으면 말로만 대답하지 말고 반드시 이 도구를 먼저 불러야 한다. "
+                        + "부르기 전에 짧게 인사해도 된다(한 문장). 대화 내용은 앱이 자동으로 노트로 저장한다."));
 
         JSONArray screens = new JSONArray().put("logs").put("settings").put("main")
                 .put("guide").put("interpreter");

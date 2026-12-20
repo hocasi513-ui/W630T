@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.14)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.15)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🗣️ 말로 대화 종료 보강 — "대화 종료"·"대화 끝내줘" 확실히 끝나게 (0.9.15)** | 말로 "대화 종료" / "대화 끝내줘" 해도 대화가 끝나지 않던 문제를 고쳤습니다. ① `prompt_voice_commands`·`end_session` 도구 설명에 "대화 종료"·"대화 종료해 줘"·"대화 끝" 예시와 "말로만 대답하지 말고 반드시 `end_session` 도구를 먼저 불러라" 안내를 넣었습니다 ② Gemini 가 도구를 부르지 않아도 `onInputTranscript()` 가 최근 입력 자막을 `isClearVoiceEndCommand()` 로 판단해 "대화종료"·"대화종료해"·"대화종료해줘"·"대화끝내줘"·"대화끝낼래"·"이제그만"·"대화그만" 같은 분명한 명령이면 `finishByVoice()` 를 부릅니다(질문·부정·설명 문장과 `?`, `안`·`왜`·`어떻게`·`무슨`·`뭐` 문맥은 제외, 조각난 "대화"+"종료" 도 합쳐 인정) ③ 안전 종료 대기 시간을 8초 → **4.5초**로 줄이고 `pendingEnd` 중복 실행을 막았습니다. `VoiceEndCommandTest` 13개 추가, 단위 시험 451개. |
 | **🎛️ 안경 다리 터치 미디어 버튼 수정 — MediaSession PlaybackState + onMediaButtonEvent (0.9.14)** | 안경 다리 터치가 유튜브로 가거나 아무 반응이 없던 문제를 고쳤습니다. 원인은 ① `MediaSession` 에 `PlaybackState` 를 한 번도 넣지 않아 Android 미디어 버튼 라우터가 우리 세션을 건너뛴 것 ② 기본 콜백(`onPlay`/`onPause`)이 `KEYCODE_HEADSETHOOK`·`KEYCODE_MEDIA_PLAY_PAUSE` 같은 실제 블루투스 키를 처리하지 않은 것입니다. 이제 대화 중에는 `STATE_PLAYING`(`ACTION_PLAY`·`ACTION_PAUSE`·`ACTION_PLAY_PAUSE`·`ACTION_STOP`), 대기 중에는 `STATE_PAUSED`(`ACTION_PLAY`·`ACTION_PLAY_PAUSE`)로 재생 상태를 대화 시작/종료·세션 상태 변화(`onSession`·`renderRunning`)마다 갱신하고, `MediaSession.Callback.onMediaButtonEvent(Intent)` 에서 눌림(`ACTION_DOWN`, 반복 0)만 해석해 `KEYCODE_HEADSETHOOK`·`MEDIA_PLAY_PAUSE`·`MEDIA_PLAY`·`MEDIA_PAUSE`·`MEDIA_STOP` → AI 말 중이면 `bargeInNow()`, 대화 중 조용하면 `stopLive()`, 대기 중 재생 계열 키면 `startLive()` 로 보내며 `true` 를 돌려줘 유튜브로 넘기지 않습니다(`onStop()` 도 추가). `ACTION_UP`·반복 키는 동작 없이 소비만, 모르는 키는 기본 처리로 넘깁니다. `MediaSessionKeyTest` 25개 추가, 단위 시험 438개. |
 | **✋ 물리 말 끊기 — 안경 다리 터치 · 화면 [✋ 말 끊기] (0.9.13)** | AI가 말하는 중에 **안경 다리(템플)를 톡 누르거나** 화면의 **[✋ 말 끊기]** 버튼을 누르면 대화 세션은 그대로 둔 채 AI 목소리만 즉시 멈추고 마이크를 바로 엽니다. `LiveSessionService.isAiCurrentlySpeaking()` 이 `modelSpeaking`·`echoTail`·실제 재생 활동(`AudioEngine.isPlaybackActive(..., 1.1초 꼬리)`)을 모두 보고, `bargeInNow()` 가 재생 큐·버퍼를 비우고 `modelSpeaking`/`echoTail`/`releaseUplink` 를 지워 **1.1초 잔향 꼬리 없이** 업링크 잠금을 풉니다. 열린 `AI:` 자막 줄과 통역 차례(`turnOpen`·`outputRouteLocked`)도 닫습니다. 안경 터치가 미디어 키(재생/일시정지)로 들어오면 AI 말 중에는 말만 끊고, AI가 조용하면 예전처럼 대화를 종료합니다. 화면 버튼은 대화 중에만 보이고 눌립니다. 상태 줄·알림에 "말씀하세요 (AI 말을 멈췄습니다)"를 잠시 보여 줍니다. `BargeInTest` 12개 추가, 단위 시험 413개. |
 | **🛡️ 소음 억제 · AI 안경 자동 보호 (0.9.12)** | ① **소음 억제(`NoiseSuppressor`)** — `AudioEngine` 이 `AcousticEchoCanceler` 와 나란히, 기기에서 `NoiseSuppressor.isAvailable()` 이면 지금 `AudioRecord` 세션에 `NoiseSuppressor.create(rec.getAudioSessionId())` · `setEnabled(true)` 로 붙이고(`catch (Throwable)` 안전), 마이크를 닫거나 다시 열 때(`closeQuietly`·`stop`) `releaseNoiseSuppressor()` 로 함께 해제합니다. ② **AI 안경 자동 보호** — 설정의 풀듀플렉스("AI가 말하는 중에도 마이크 열기")를 켜 두어도, 지금 출력이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·Cyan·SmartGlasses 또는 저장해 둔 안경 이름·주소)이면 `LiveSessionService.refreshUplinkMute()` 가 `effectiveFullDuplex = Prefs.fullDuplex && !openEarGlasses` 로 모델 발화 중·재생 꼬리에 자동으로 업링크를 잠급니다(SCO 라우팅이든 A2DP 든). `MicDiagnostics.isOpenEarGlasses(...)` · `AudioEngine.bluetoothOutputLabel()` · `isGlassesBluetoothOutput(...)` 추가. Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 풀듀플렉스를 유지합니다. 단위 시험 401개. |
@@ -55,7 +56,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 | 자동 노트 | 대화를 마치면 노트로 자동 저장 → 메인 화면 [기록]에서 다시 보기 |
 | 알림 읽어주기 | 카카오톡·문자·텔레그램·왓츠앱·라인·밴드 알림을 TTS로 읽어 줌(안경 스피커) |
 | 음성 명령 | "○○까지 길 안내해줘", "○○ 음악 틀어줘" → Gemini가 지도/음악 앱을 열어 줌 |
-| **🎙️ 말로 앱 조종** (0.5.0) | "통역으로 바꿔줘"·"자유 대화로 돌아가"·"운전 모드 켜줘" → 모드가 **바로** 바뀜. "기록 보여줘"·"설정 열어줘"·"도움말" → 해당 화면. "이제 그만"·"대화 끝내줘" → 짧게 인사하고 종료 |
+| **🎙️ 말로 앱 조종** (0.5.0) | "통역으로 바꿔줘"·"자유 대화로 돌아가"·"운전 모드 켜줘" → 모드가 **바로** 바뀜. "기록 보여줘"·"설정 열어줘"·"도움말" → 해당 화면. "대화 종료"·"대화 끝내줘"·"이제 그만" → 짧게 인사하고 종료 |
 | **📹 폰 카메라 실시간** (0.5.0) | 메인 화면 [📹 폰 카메라 실시간]을 켜면 대화 중 1.8초에 한 장씩 폰 후면 카메라(640×480 JPEG)가 AI에게 전해지고, 작은 미리보기가 보입니다. "폰 카메라 켜줘/꺼줘"로도 됩니다. 대화가 끝나면 자동 OFF |
 | **🔇 다른 앱 마이크 양보** (0.7.1) | 호출 대기 중에는 통화 모드·블루투스 SCO를 잡지 않고 일반 마이크만 씁니다. 전화·카톡 통화·피클 통화·음성인식처럼 **다른 앱이 마이크를 쓰기 시작하면 즉시 마이크를 놓고**, 끝나고 2초쯤 조용해지면 다시 듣습니다. 0.7.0에서 다른 앱 통화·음성인식이 먹통이 되던 문제의 원인 수정 |
 | **🎤 대화 중 마이크 진단 · 무음 수정** (0.7.2) | 메인 화면 상태 카드에 **"대화 중 · 마이크 소리 들어오는 중"** / **"소리 없음 (음소거/마이크 확인)"** / **"마이크 잠시 멈춤"** 을 1초마다 표시합니다. 폰 경로는 통화 모드 없이 **일반 MIC** 로 열고, 오디오 초점만 잃었다고 마이크를 잠그지 않으며, 무음(0)만 나오면 MIC 소스로 자동 재시도합니다 |
@@ -229,7 +230,18 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정 → 0.9.15 말로 대화 종료 보강)
+
+### 0.9.15 — 말로 "대화 종료" / "대화 끝내줘" 확실히 끝나게 (프롬프트 · 도구 설명 · 확정적 클라이언트 종료)
+
+성식 님 보고: v0.9.14 에서 말로 "대화 종료" / "대화 끝내줘" 라고 해도 대화가 끝나지 않는다. 원인은 ① `strings.xml` 의 `prompt_voice_commands` 에 "대화 종료" 표현이 없고 ② Gemini Live 가 말로만 "네, 종료할게요" 하고 `end_session` 도구를 부르지 않는 경우가 잦은 것입니다.
+
+- **프롬프트 보강** — `prompt_voice_commands` 의 `end_session` 예시에 `"대화 종료"`, `"대화 종료해 줘"`, `"대화 끝"` 을 추가하고, 이 말들을 들으면 "네, 종료할게요"처럼 말로만 대답하지 말고 반드시 `end_session` 도구를 먼저 부르라고 명시했습니다(따옴표가 실제로 보이도록 `\"` 로 이스케이프).
+- **도구 설명 보강** — `GeminiLiveClient` 의 `end_session` tool declaration 설명에도 같은 예시와 "말로만 대답하지 말고 반드시 이 도구를 먼저 불러야 한다" 문장을 넣었습니다.
+- **확정적 클라이언트 종료 — `LiveSessionService.isClearVoiceEndCommand(String)`** — `onInputTranscript()` 가 최근 입력 자막(`recentUserTranscript`)을 확인해 분명한 종료 명령이면 Gemini 가 `end_session` 도구를 부르지 않아도 `finishByVoice()` 가 동작합니다. 순수 함수는 마지막 문장/구절만 보고 `?` 가 있으면 거짓, 공백·문장부호를 정리한 낱말이 `대화종료`·`대화종료해`·`대화종료해줘`·`대화끝내`·`대화끝내줘`·`대화끝낼래`·`이제그만`·`대화그만` 같은 명확한 종료 명령과 일치하거나 그 명령으로 깔끔히 끝날 때만 참을 돌려줍니다. 명령 앞에 `안`·`왜`·`어떻게`·`무슨`·`뭐`·`하지마`·`싫` 같은 부정·의문 문맥이 있으면 거짓입니다. 질문·부정·설명 문장(`"대화 종료가 안 되는데"`, `"대화 종료 어떻게 해?"`, `"종료하면 뭐가 돼?"`, `"종료 버튼이 뭐야"`, `"오늘 날씨 어때"`)에서는 종료하지 않습니다. 조각나서 들어온 `"대화"` + `"종료"` 는 최근 자막에서 합쳐져 종료로 인정됩니다. 4초 넘게 벌어진 입력 자막은 새 발화로 보고 최근 자막을 비웁니다.
+- **안전 종료 시간 · 중복 방지** — `finishByVoice()` 는 `pendingEnd` 가 이미 참이거나 `!running` 이면 아무것도 하지 않습니다. 대기 시간은 `VOICE_END_TIMEOUT_MS` **4.5초**(기존 8초)로 줄여 마지막 인사가 오지 않아도 더 빨리 안전 종료하고, 인사(`onTurnComplete()`)가 오면 기존처럼 바로 닫습니다.
+- **단위 시험 13개 추가** — `VoiceEndCommandTest`: 프롬프트·도구 설명 문구와 4.5초 타임아웃, 순수 함수 긍정("대화 종료"·"대화 종료해 줘"·"대화 끝내줘"·"대화 끝"·"대화 끝낼래"·"이제 그만"·"대화 그만"·문장부호·앞선 질문 뒤 마지막 문장·깔끔한 끝), 부정("대화 종료가 안 되는데"·"대화 종료 어떻게 해?"·"종료하면 뭐가 돼?"·"종료 버튼이 뭐야"·"오늘 날씨 어때"·"안 대화 종료"·"왜 대화 종료해"·"그만"·"종료"·null·빈 문자열), 서비스(자막만으로 pendingEnd → 4.5초 종료·"대화를 마무리합니다…" 안내, 조각 "대화"+"종료", 질문들은 무시 후 명령에서 종료, `onTurnComplete()` 즉시 종료, 중복 자막·`end_session` 도구 호출이 타임아웃을 늘리지 않음, 도구 호출 단독 동작, 비대화 중 무시).
+- 버전: `versionName "0.9.15"`, `versionCode 42`.
 
 ### 0.9.14 — 안경 다리 터치(미디어 버튼)가 우리 앱으로 오게 (MediaSession PlaybackState · onMediaButtonEvent)
 
@@ -445,6 +457,14 @@ AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어,
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.15)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **451개 전부 통과** (0.9.14의 438개 + `VoiceEndCommandTest` 13개), 실패 0·건너뜀 0
+  - `VoiceEndCommandTest` (13개, Robolectric): `promptMentionsEndPhrasesAndRequiresToolCall`, `endSessionToolDescriptionMentionsEndPhrasesAndRequiresToolCall`, `voiceEndTimeoutIsShorterThanBefore`, `clearEndCommandsAreDetected`, `lastSentenceOrCleanSuffixIsEnough`, `questionsNegativesAndExplanationsNeverEnd`, `clearCommandStartsPendingEndAndStopsAfterTimeout`, `fragmentedTranscriptPiecesTriggerEnd`, `questionTranscriptsDoNotEndThenClearCommandDoes`, `turnCompleteStopsSessionImmediatelyWhenEndPending`, `duplicateEndRequestsDoNotExtendTimeout`, `endSessionToolCallAloneStillWorks`, `transcriptWhenNotRunningDoesNothing`
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.14와 같음), `clean :app:assembleDebug` 성공(`versionName 0.9.15`, `versionCode 42`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.15.apk` — **56,155,079바이트**(64MiB 상한보다 10,953,785바이트 아래), SHA-256 `34a850811eb911d02264c0ca9bc75bbc7e2dd563510ed778ccff096de8efaa7b`
+- **실기기 미검증**: 실제 W630T 안경·폰에서 "대화 종료" / "대화 끝내줘" 라고 말했을 때 ① Gemini 가 말로만 답하지 않고 `end_session` 을 부르는지 ② 도구를 부르지 않아도 입력 자막으로 4.5초 안에(마지막 인사가 오면 바로) 대화가 종료되고 노트가 저장되는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.14)
 

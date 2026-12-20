@@ -147,6 +147,13 @@ public class LiveSessionService extends Service {
     private final AtomicInteger clientGeneration = new AtomicInteger(0);
     /** 0.9.6 — 모드 전환 도구 호출이 정말 사용자 명령인지 대조할 최근 사용자 입력 자막. */
     static final long RECENT_TRANSCRIPT_MS = 20_000L;
+    /** 0.9.15 — 입력 자막 조각 사이가 이보다 오래 벌어지면 새 발화로 보고 최근 자막을 비운다. */
+    static final long RECENT_TRANSCRIPT_GAP_MS = 4_000L;
+    /**
+     * 0.9.15 — 말로 대화를 끝낼 때 마지막 인사를 기다리는 최대 시간(ms).
+     * 인사가 끝나면 onTurnComplete() 가 바로 닫고, 인사가 오지 않으면 이 시간 뒤에 안전하게 종료한다.
+     */
+    static final long VOICE_END_TIMEOUT_MS = 4_500L;
     private final StringBuilder recentUserTranscript = new StringBuilder();
     private volatile long recentUserTranscriptAt = 0L;
     private volatile AudioEngine audio;
@@ -1140,15 +1147,17 @@ public class LiveSessionService extends Service {
         return false;
     }
 
-    /** "이제 그만" — 마지막 인사를 기다렸다가 세션을 끝낸다. 인사가 없으면 8초 뒤 종료. */
+    /**
+     * "이제 그만" — 마지막 인사를 기다렸다가 세션을 끝낸다. 인사가 없으면 {@link #VOICE_END_TIMEOUT_MS} 뒤 종료.
+     * 0.9.15 — 이미 종료 중(pendingEnd)이거나 대화 중이 아니면 중복 실행하지 않는다.
+     */
     private void finishByVoice() {
-        if (!running) {
-            stopSession();
+        if (pendingEnd || !running) {
             return;
         }
         pendingEnd = true;
         main.removeCallbacks(forceEnd);
-        main.postDelayed(forceEnd, 8000L);
+        main.postDelayed(forceEnd, VOICE_END_TIMEOUT_MS);
         status(getString(R.string.voice_end_status), true);
     }
 
@@ -1426,7 +1435,10 @@ public class LiveSessionService extends Service {
         }
         long now = SystemClock.elapsedRealtime();
         synchronized (recentUserTranscript) {
-            if (recentUserTranscriptAt > 0 && now - recentUserTranscriptAt > RECENT_TRANSCRIPT_MS) {
+            if (recentUserTranscriptAt > 0
+                    && (now - recentUserTranscriptAt > RECENT_TRANSCRIPT_MS
+                    || now - recentUserTranscriptAt > RECENT_TRANSCRIPT_GAP_MS)) {
+                // 0.9.15 — 오래 전 발화는 버린다. 조각 사이가 4초 넘게 벌어지면 새 발화로 본다.
                 recentUserTranscript.setLength(0);
             }
             if (recentUserTranscript.length() > 0) {
@@ -1466,6 +1478,134 @@ public class LiveSessionService extends Service {
             "바꿔", "바꾸", "켜", "꺼", "돌아가", "전환",
             "interpreter", "translate", "translation", "mode", "drive", "free", "live"
     };
+
+    // ---- 0.9.15: 말로 대화 종료 — 확정적 클라이언트 측 종료 판단 ----
+
+    /** 0.9.15 — 공백·문장부호를 빼고 비교하는 명확한 종료 명령들. */
+    static final String[] VOICE_END_COMMANDS = {
+            "대화종료", "대화종료해", "대화종료해줘", "대화종료해줄래", "대화종료해주세요",
+            "대화종료할래", "대화종료할게", "대화종료하자",
+            "대화끝", "대화끝내", "대화끝내줘", "대화끝내자", "대화끝낼래", "대화끝낼게",
+            "대화그만", "대화그만해", "대화그만해줘", "대화그만하자", "대화그만할게",
+            "대화꺼", "대화꺼줘",
+            "이제그만", "이제그만해", "이제그만하자", "이제그만할게",
+            "그만할래", "종료해", "종료해줘", "종료해주세요", "종료할래", "종료할게",
+            "끊어줘", "끊을래", "끝내줘", "끝낼래"
+    };
+
+    /** 0.9.15 — 종료 명령 앞에 있으면 종료를 막는 부정·의문 낱말들. */
+    static final String[] VOICE_END_BLOCKERS = {
+            "못", "왜", "어떻게", "어떡", "무슨", "뭐", "뭔", "무엇",
+            "하지마", "하지말", "싫", "필요없", "궁금", "어느", "어디"
+    };
+
+    /**
+     * 0.9.15 — 최근 입력 자막이 분명한 "대화 종료" 명령인지 판단하는 순수 함수.
+     *
+     * <ul>
+     *   <li>마지막 문장/구절만 보고, 의문 표시({@code ?})가 있으면 거짓</li>
+     *   <li>공백·문장부호를 정리한 뒤 명확한 종료 명령과 정확히 일치하거나, 그 명령으로 깔끔히 끝날 때만 참</li>
+     *   <li>명령 앞에 {@code 안}·{@code 왜}·{@code 어떻게}·{@code 무슨}·{@code 뭐} 같은 부정·의문 문맥이 있으면 거짓</li>
+     * </ul>
+     * 예: "대화 종료"·"대화 종료해 줘"·"대화 끝내줘"·"이제 그만"·조각난 "대화"+"종료" → 참,
+     * "대화 종료가 안 되는데"·"대화 종료 어떻게 해?"·"종료 버튼이 뭐야"·"오늘 날씨 어때" → 거짓.
+     */
+    static boolean isClearVoiceEndCommand(String transcript) {
+        if (transcript == null) {
+            return false;
+        }
+        String raw = transcript.trim();
+        if (raw.isEmpty()) {
+            return false;
+        }
+        // 앞선 잡담(질문 포함)이 섞여도 마지막 문장이 분명한 종료 명령이면 인정한다.
+        String last = lastSentence(raw);
+        if (last.indexOf('?') >= 0 || last.indexOf('？') >= 0) {
+            return false;
+        }
+        String[] tokens = last.split("[\\s,，、]+");
+        for (int k = 1; k <= tokens.length; k++) {
+            StringBuilder joined = new StringBuilder();
+            for (int i = tokens.length - k; i < tokens.length; i++) {
+                joined.append(normalizeVoiceEndToken(tokens[i]));
+            }
+            String candidate = joined.toString();
+            if (candidate.isEmpty() || !isVoiceEndCommand(candidate)) {
+                continue;
+            }
+            if (hasVoiceEndBlocker(tokens, tokens.length - k)) {
+                // "안 대화 종료"·"왜 대화 종료해" 처럼 부정·의문 문맥이 앞에 있으면 종료하지 않는다.
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 0.9.15 — 마지막 문장/구절(문장부호와 줄바꿈 뒤)만 꺼낸다. 꼬리 문장부호는 남겨 의문 표시를 본다. */
+    private static String lastSentence(String raw) {
+        int start = 0;
+        for (int i = 0; i < raw.length() - 1; i++) {
+            char c = raw.charAt(i);
+            if (c == '.' || c == '!' || c == '?' || c == '。' || c == '！' || c == '？' || c == '\n') {
+                int j = i + 1;
+                while (j < raw.length() && Character.isWhitespace(raw.charAt(j))) {
+                    j++;
+                }
+                if (j < raw.length()) {
+                    start = j;
+                }
+            }
+        }
+        return raw.substring(start).trim();
+    }
+
+    /** 0.9.15 — 공백·문장부호를 빼고 소문자로 맞춘 비교용 낱말. */
+    private static String normalizeVoiceEndToken(String token) {
+        if (token == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                out.append(Character.toLowerCase(c));
+            }
+        }
+        return out.toString();
+    }
+
+    /** 0.9.15 — 정리한 낱말이 종료 명령(또는 공손한 "…요" 꼴)과 정확히 맞는지. */
+    private static boolean isVoiceEndCommand(String candidate) {
+        for (String command : VOICE_END_COMMANDS) {
+            if (candidate.equals(command) || candidate.equals(command + "요")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 0.9.15 — 종료 명령 앞쪽 낱말들에 부정·의문 문맥이 있는지. */
+    private static boolean hasVoiceEndBlocker(String[] tokens, int count) {
+        for (int i = 0; i < count; i++) {
+            String token = normalizeVoiceEndToken(tokens[i]);
+            if (token.isEmpty()) {
+                continue;
+            }
+            // "안" 은 낱말 그대로이거나 "안 되…"·"안 해…" 꼴일 때만 막는다("안녕" 같은 말은 통과).
+            if (token.equals("안") || token.startsWith("안되") || token.startsWith("안돼")
+                    || token.startsWith("안할") || token.startsWith("안해")
+                    || token.startsWith("안끝") || token.startsWith("안종")) {
+                return true;
+            }
+            for (String blocker : VOICE_END_BLOCKERS) {
+                if (token.contains(blocker)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /** 0.9.6 — 자막에 모드 전환·화면 전환 의도 낱말이 하나라도 있는지. */
     static boolean hasModeSwitchIntent(String transcript) {
@@ -2691,6 +2831,11 @@ public class LiveSessionService extends Service {
         public void onInputTranscript(String text) {
             // 0.9.6 — 모드 전환 도구 호출이 정말 사용자 명령인지 대조하려고 최근 입력 자막을 기억한다.
             recordUserTranscript(text);
+            // 0.9.15 — "대화 종료"처럼 분명한 종료 명령이면 Gemini 가 end_session 도구를 부르지 않아도
+            // 클라이언트가 확정적으로 대화를 마무리한다(질문·부정 문맥은 isClearVoiceEndCommand 가 거른다).
+            if (isClearVoiceEndCommand(recentTranscriptForGuard())) {
+                finishByVoice();
+            }
             // 0.9.10 — 사용자 발화가 시작되면 열려 있던 AI 줄은 닫는다(다음 AI 출력은 새 "AI: " 줄).
             sessionText.appendLine("나", text);
             dispatchInputText(text);
