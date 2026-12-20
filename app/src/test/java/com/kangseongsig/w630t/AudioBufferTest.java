@@ -34,6 +34,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * 0.7.4 — 제니 목소리 끊김(jitter/underrun) 수정 검증.
  * 0.9.8 — "대답하는 목소리가 툭툭 끊겨" 수정: 버퍼 1.0초, 프리버퍼 300ms·최대 180ms,
  *          drain() 이 짧은 틈(150ms 안)을 기다렸다 이어 쓰고 인터럽트에 40ms 안에 멈춘다.
+ * 0.9.9 — 0.9.8 의 write() 반환값 확인이 만든 무음 버그 수정: AudioTrack.write() 가 0 이나
+ *          음수 오류를 돌려줘도 재생 스레드를 영구히 끝내지 않는다(재시도·건너뜀·복구).
  *
  * <ul>
  *   <li>재생 트랙 버퍼 크기: 24kHz mono PCM16 기준 약 1.0초(0.9.7의 0.5초의 2배)</li>
@@ -268,6 +270,145 @@ public class AudioBufferTest {
         assertTrue("인터럽트 뒤 drain 이 늦게 멈췄다: " + stopMs + "ms", stopMs < 120L);
         assertTrue(result.get());
         assertEquals(0, written.get());
+    }
+
+    // ---- 3c. 0.9.9 — write() 0·오류가 재생 스레드를 죽이지 않는다 ----
+
+    @Test
+    public void writePcmRetriesZeroWriteAndSucceedsWithoutKillingPlayback() {
+        // 0.9.8: AudioTrack.write() 가 0 을 돌려주면 write() 가 false → startPlayer() 가 break 로
+        // 재생 스레드를 영구히 끝냈다(채팅 글자만 나오고 소리가 안 나오던 버그).
+        final AtomicLong generation = new AtomicLong(5L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger totalWritten = new AtomicInteger();
+        AudioEngine.PcmTrackWriter writer = new AudioEngine.PcmTrackWriter() {
+            @Override
+            public int write(byte[] pcm, int offset, int length) {
+                // 첫 두 번은 버퍼가 찬 순간처럼 0 을 돌려준다.
+                if (calls.getAndIncrement() < 2) {
+                    return 0;
+                }
+                totalWritten.addAndGet(length);
+                return length;
+            }
+        };
+        byte[] pcm = chunk((byte) 7);
+
+        long started = System.currentTimeMillis();
+        boolean keepGoing = AudioEngine.writePcm(writer, pcm, 5L, generation, running);
+        long took = System.currentTimeMillis() - started;
+
+        assertTrue("written == 0 뒤에도 재생 스레드를 살려야 한다", keepGoing);
+        assertEquals("0 뒤 재시도로 조각 전체를 써야 한다", 3, calls.get());
+        assertEquals(pcm.length, totalWritten.get());
+        assertTrue("재시도 대기가 너무 길다: " + took + "ms", took < 1000L);
+    }
+
+    @Test
+    public void interruptGenerationChangeDuringZeroRetryKeepsPlaybackThreadAlive() throws Exception {
+        final AtomicLong generation = new AtomicLong(11L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicReference<Boolean> result = new AtomicReference<>();
+        AudioEngine.PcmTrackWriter writer = new AudioEngine.PcmTrackWriter() {
+            @Override
+            public int write(byte[] pcm, int offset, int length) {
+                calls.incrementAndGet();
+                return 0; // 계속 0 — 재시도 중 인터럽트가 와야 빠져나온다
+            }
+        };
+
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                result.set(AudioEngine.writePcm(writer, chunk((byte) 4), 11L, generation, running));
+            }
+        }, "write-zero-interrupt-test");
+        thread.start();
+        Thread.sleep(35L);
+        // interruptPlayback() 처럼 세대를 올린다.
+        generation.incrementAndGet();
+        long interruptedAt = System.currentTimeMillis();
+        thread.join(3000L);
+
+        assertFalse(thread.isAlive());
+        assertTrue("인터럽트로 조각을 버리되 재생 스레드는 살려야 한다", result.get());
+        long stopMs = System.currentTimeMillis() - interruptedAt;
+        // 재시도 한도(20 × 10ms = 200ms)까지 기다리지 않고 곧바로 빠져나와야 한다.
+        assertTrue("인터럽트 뒤 늦게 끝났다: " + stopMs + "ms", stopMs < 150L);
+        assertTrue("인터럽트가 재시도를 일찍 끊지 않았다: calls=" + calls.get(),
+                calls.get() < AudioEngine.WRITE_RETRY_MAX);
+    }
+
+    @Test
+    public void writePcmSkipsChunkButKeepsThreadAliveWhenZeroRetriesRunOut() {
+        final AtomicLong generation = new AtomicLong(2L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicInteger calls = new AtomicInteger();
+        AudioEngine.PcmTrackWriter writer = new AudioEngine.PcmTrackWriter() {
+            @Override
+            public int write(byte[] pcm, int offset, int length) {
+                calls.incrementAndGet();
+                return 0; // 계속 0
+            }
+        };
+
+        boolean keepGoing = AudioEngine.writePcm(writer, chunk((byte) 1), 2L, generation, running);
+
+        // 재시도를 다 써도 불리언 false(스레드 종료)가 아니라 true(조각만 건너뜀)를 돌려준다.
+        assertTrue("재시도 소진 뒤에도 재생 스레드를 죽이면 안 된다", keepGoing);
+        assertEquals(AudioEngine.WRITE_RETRY_MAX + 1, calls.get());
+        assertEquals(20, AudioEngine.WRITE_RETRY_MAX);
+        assertEquals(10, AudioEngine.WRITE_RETRY_SLEEP_MS);
+    }
+
+    @Test
+    public void negativeWriteErrorRecoversWithoutKillingPlaybackThread() {
+        final AtomicLong generation = new AtomicLong(3L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger recovers = new AtomicInteger();
+        AudioEngine.PcmTrackWriter writer = new AudioEngine.PcmTrackWriter() {
+            @Override
+            public int write(byte[] pcm, int offset, int length) {
+                int call = calls.incrementAndGet();
+                if (call == 1) {
+                    return android.media.AudioTrack.ERROR_DEAD_OBJECT; // -6
+                }
+                return length;
+            }
+
+            @Override
+            public void recover() {
+                recovers.incrementAndGet();
+            }
+        };
+
+        // 첫 조각은 음수 오류 → 경고·복구 뒤 true(스레드 유지).
+        assertTrue(AudioEngine.writePcm(writer, chunk((byte) 1), 3L, generation, running));
+        assertEquals(1, recovers.get());
+        // 다음 조각은 정상으로 써진다(트랙이 살아 있음).
+        assertTrue(AudioEngine.writePcm(writer, chunk((byte) 2), 3L, generation, running));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    public void writePcmReturnsFalseOnlyWhenRunningStopped() {
+        final AtomicLong generation = new AtomicLong(4L);
+        final AtomicInteger calls = new AtomicInteger();
+        AudioEngine.PcmTrackWriter writer = new AudioEngine.PcmTrackWriter() {
+            @Override
+            public int write(byte[] pcm, int offset, int length) {
+                calls.incrementAndGet();
+                return length;
+            }
+        };
+
+        // running 이 꺼졌을 때만 false(재생 스레드 종료).
+        assertFalse(AudioEngine.writePcm(writer, chunk((byte) 1), 4L, generation,
+                new AtomicBoolean(false)));
+        assertEquals(0, calls.get());
     }
 
     // ---- 4. 기본 모델·마이그레이션 ----

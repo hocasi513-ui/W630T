@@ -88,6 +88,20 @@ import java.util.concurrent.atomic.AtomicLong;
  *  - 재생 버퍼 24,000 → 48,000바이트(약 1.0초), 프리버퍼 9,600 → 14,400바이트(300ms),
  *    시작 대기 120 → 180ms. 재생 스레드는 Process.THREAD_PRIORITY_AUDIO 로 올린다.
  *  - track.write() 의 반환값(부분 쓰기·오류 코드)을 확인하고, 트랙이 멈춰 있으면 다시 재생한다.
+ *
+ * 0.9.9 — 0.9.8 에서 들어간 "write() 반환값 확인" 이 만든 무음 버그 수정
+ *  ("채팅으로는 글자가 나오는데 목소리가 안 나와").
+ *  - 0.9.8 write() 는 AudioTrack.write() 가 0 을 돌려주면(버퍼가 차 있거나 트랙이 멈칫하는 순간 —
+ *    블루투스 SCO·삼성 폰·interruptPlayback() 직후 등에서 흔하다) 곧바로 false 를 돌려주었고,
+ *    startPlayer() 는 false 를 받으면 break 로 재생 스레드(commThread/mediaThread)를 영구히 끝냈다.
+ *    한 번 끝나면 그 세션 내내 채팅 글자만 오가고 소리는 다시 나오지 않았다.
+ *  - 이제 writePcm() 은 written == 0 이면 WRITE_RETRY_SLEEP_MS(10ms) 쉬며 WRITE_RETRY_MAX(20)번까지
+ *    다시 쓴다. 기다리는 동안 interruptGeneration 이 바뀌면 남은 조각을 버리고 true(스레드 유지),
+ *    재시도를 다 써도 0 이면 그 조각만 건너뛰고 true(스레드 유지).
+ *  - written < 0(오류 코드)이나 예외도 경고만 남기고 track.play() 로 다시 살려 본 뒤 true 를 돌려준다.
+ *    재생 스레드를 끝내는 것은 running 이 꺼졌을 때(!running)뿐이다.
+ *  - createTrack() 은 트랙을 만든 직후 track.play() 를 부르고(실패하면 null), startOutput() 은
+ *    성공한 트랙마다 재생 스레드를 띄운다.
  */
 public class AudioEngine {
 
@@ -126,6 +140,10 @@ public class AudioEngine {
     static final int DRAIN_IDLE_TIMEOUT_MS = 150;
     /** 0.9.8 — drain() 이 다음 조각을 기다리는 한 번의 폴링 간격(ms). interruptPlayback() 을 이 안에 알아챈다. */
     static final int DRAIN_POLL_STEP_MS = 40;
+    /** 0.9.9 — AudioTrack.write() 가 0 을 돌려줄 때 다시 시도하는 최대 횟수(10ms × 20 = 200ms). */
+    static final int WRITE_RETRY_MAX = 20;
+    /** 0.9.9 — write() 가 0 을 돌려준 뒤 다시 시도하기 전에 쉬는 시간(ms). */
+    static final int WRITE_RETRY_SLEEP_MS = 10;
 
     /** 이 크기(±32767 기준) 이상이면 "말소리가 들어오고 있다"로 본다. */
     public static final int VOICE_PEAK_THRESHOLD = 300;
@@ -147,6 +165,22 @@ public class AudioEngine {
     /** 0.9.8 — drainQueue() 가 PCM 조각을 받아 쓰는 대상(실제 재생은 AudioTrack, 시험은 가짜 기록기). */
     interface PcmWriter {
         boolean write(byte[] pcm);
+    }
+
+    /**
+     * 0.9.9 — writePcm() 이 쓰는 경계. AudioTrack.write(pcm, offset, length) 와 같은 규약으로
+     * 쓴 바이트 수(>= 0) 또는 음수 오류 코드를 돌려준다. 시험에서는 가짜 기록기를 넣는다.
+     */
+    interface PcmTrackWriter {
+        int write(byte[] pcm, int offset, int length);
+
+        /** 트랙이 재생 상태가 아니면 다시 재생한다(실제 트랙만; 시험 가짜는 기본 구현). */
+        default void resumeIfNeeded() {
+        }
+
+        /** 쓰기 오류(음수) 뒤 트랙을 다시 살려 본다(ERROR_DEAD_OBJECT 등 — 실제 트랙만). */
+        default void recover() {
+        }
     }
 
     private final Context context;
@@ -902,7 +936,7 @@ public class AudioEngine {
                         // 모으는 사이 사용자가 말을 시작해 재생을 비웠다 → 모아 둔 조각을 버린다.
                         continue;
                     }
-                    if (!write(track, burst)) {
+                    if (!write(track, burst, generation)) {
                         break;
                     }
                     if (!drain(track, queue, generation)) {
@@ -952,11 +986,15 @@ public class AudioEngine {
      * 150ms 안의 짧은 웹소켓 틈은 기다렸다가 새 조각이 오는 즉시 이어 쓰고,
      * 150ms 넘게 조용할 때만 말이 끝난 것으로 보고 다음 말을 기다린다.
      */
-    private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, long generation) {
+    private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, final long generation) {
+        if (track == null) {
+            return true;
+        }
+        final PcmTrackWriter trackWriter = new AudioTrackPcmWriter(track);
         return drainQueue(queue, generation, interruptGeneration, running, new PcmWriter() {
             @Override
             public boolean write(byte[] pcm) {
-                return AudioEngine.this.write(track, pcm);
+                return writePcm(trackWriter, pcm, generation, interruptGeneration, running);
             }
         });
     }
@@ -1018,37 +1056,128 @@ public class AudioEngine {
         return false;
     }
 
-    /** 한 덩어리를 트랙에 쓴다(MODE_STREAM 이라 버퍼가 차면 찰 때까지 기다린다). */
-    private boolean write(AudioTrack track, byte[] pcm) {
+    /**
+     * 0.9.9 — 실제 AudioTrack 을 writePcm() 이 쓰는 경계로 감싼다.
+     * 0.9.8 처럼 트랙이 멈춰 있으면 다시 play() 하고, 쓰기 오류 뒤에도 play() 로 살려 본다.
+     */
+    private static final class AudioTrackPcmWriter implements PcmTrackWriter {
+        private final AudioTrack track;
+
+        AudioTrackPcmWriter(AudioTrack track) {
+            this.track = track;
+        }
+
+        @Override
+        public int write(byte[] pcm, int offset, int length) {
+            return track.write(pcm, offset, length);
+        }
+
+        @Override
+        public void resumeIfNeeded() {
+            playIfNotPlaying();
+        }
+
+        @Override
+        public void recover() {
+            playIfNotPlaying();
+        }
+
+        private void playIfNotPlaying() {
+            try {
+                if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * 0.9.9 — 한 덩어리(pcm)를 트랙에 쓰는 핵심 로직(기기 없이 시험할 수 있게 분리).
+     *
+     * 0.9.8 write() 는 AudioTrack.write() 가 0 을 돌려주면(버퍼가 차 있거나 트랙이 멈칫하는 순간 —
+     * 블루투스 SCO·삼성 폰·interruptPlayback() 직후 등에서 흔하다) 곧바로 false 를 돌려주었고,
+     * startPlayer() 는 false 를 받으면 break 로 재생 스레드(commThread/mediaThread)를 영구히 끝냈다.
+     * 그 뒤로는 채팅 글자만 오가고 소리는 다시 나오지 않았다.
+     * <ul>
+     *   <li>written == 0 → WRITE_RETRY_SLEEP_MS(10ms) 쉬며 WRITE_RETRY_MAX(20)번까지 다시 시도한다.
+     *       기다리는 동안 interruptGeneration 이 바뀌면(사용자 말로 끊김) 남은 조각을 버리고 true —
+     *       재생 스레드는 살려 둔다. running 이 꺼지면 false(스레드 종료).</li>
+     *   <li>재시도를 다 쓰고도 계속 0 이면 그 조각만 건너뛰고 true — 스레드를 죽이지 않는다.</li>
+     *   <li>written &lt; 0(오류 코드)이나 예외면 경고를 남기고 track.play() 로 다시 살려 본 뒤
+     *       true — 일시적 오류로 재생 스레드를 영구히 끝내지 않는다.</li>
+     * </ul>
+     *
+     * @return true = 재생 스레드 계속 진행(성공·건너뜀·인터럽트로 버림), false = running 이 꺼져 종료
+     */
+    static boolean writePcm(PcmTrackWriter writer, byte[] pcm, long generation,
+                            AtomicLong interruptGeneration, AtomicBoolean running) {
         if (pcm == null || pcm.length == 0) {
             return true;
         }
-        if (track == null) {
-            return false;
+        if (writer == null) {
+            // 0.9.9 — 트랙이 없어도 재생 스레드를 죽이지 않는다.
+            return true;
         }
-        try {
-            // 0.9.8 — 시스템이 트랙을 멈춰 두었으면 다시 재생 상태로 되돌린다.
-            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                track.play();
+        int offset = 0;
+        int zeroRetries = 0;
+        while (offset < pcm.length) {
+            if (!running.get()) {
+                return false;
             }
-        } catch (Exception ignored) {
-        }
-        try {
-            // 0.9.8 — 반환값을 확인한다. 부분 쓰기는 이어 쓰고, 음수(오류)면 재생 스레드를 멈춘다.
-            int offset = 0;
-            while (offset < pcm.length) {
-                int written = track.write(pcm, offset, pcm.length - offset);
-                if (written <= 0) {
-                    Log.w(TAG, "write failed: " + written + " (" + offset + "/" + pcm.length + ")");
-                    return false;
-                }
+            if (interruptGeneration.get() != generation) {
+                // 사용자가 말을 시작해 재생을 비웠다 → 남은 조각은 버리고 스레드는 살려 둔다.
+                return true;
+            }
+            int written;
+            try {
+                writer.resumeIfNeeded();
+                written = writer.write(pcm, offset, pcm.length - offset);
+            } catch (Exception e) {
+                Log.w(TAG, "write failed", e);
+                written = -1;
+            }
+            if (written > 0) {
                 offset += written;
+                zeroRetries = 0;
+                continue;
+            }
+            if (written == 0) {
+                zeroRetries++;
+                if (zeroRetries > WRITE_RETRY_MAX) {
+                    Log.w(TAG, "write returned 0 " + zeroRetries + " times — skipping chunk ("
+                            + (pcm.length - offset) + " bytes), keeping playback thread alive");
+                    return true;
+                }
+                try {
+                    Thread.sleep(WRITE_RETRY_SLEEP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return true;
+                }
+                continue;
+            }
+            // written < 0 — 일시적 오류(버퍼·트랙 전환·ERROR_DEAD_OBJECT 등). 재생 스레드는 끝내지 않는다.
+            Log.w(TAG, "write error: " + written + " (" + offset + "/" + pcm.length
+                    + ") — recovering, keeping playback thread alive");
+            try {
+                writer.recover();
+            } catch (Exception ignored) {
             }
             return true;
-        } catch (Exception e) {
-            Log.w(TAG, "write failed", e);
-            return false;
         }
+        return true;
+    }
+
+    /**
+     * 0.9.9 — 한 덩어리를 트랙에 쓴다. 반환값 false 는 running 이 꺼졌을 때뿐이다.
+     * (0 은 재시도·건너뜀, 음수 오류는 경고·복구 뒤 계속)
+     */
+    private boolean write(AudioTrack track, byte[] pcm, long generation) {
+        if (track == null) {
+            return true;
+        }
+        return writePcm(new AudioTrackPcmWriter(track), pcm, generation, interruptGeneration, running);
     }
 
     /** 지금 소리가 나갈 갈래. OUTPUT_COMM 또는 OUTPUT_MEDIA. */
