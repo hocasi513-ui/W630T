@@ -5,16 +5,16 @@ import static org.junit.Assert.assertEquals;
 import org.junit.Test;
 
 /**
- * 0.9.19 — 찍어서 묻기 BLE 타이밍 검증(GlassesCamera).
+ * 0.9.21 — 찍어서 묻기 BLE 타이밍 검증(GlassesCamera).
  *
  * <ul>
  *   <li>사진 준비 알림(0x73 type 0x02)이 없을 때의 안전 폴백 PHOTO_READY_WAIT_MS 4,000ms 유지</li>
- *   <li>화질 명령을 보낸 경우에만 기다리는 QUALITY_SETTLE_MS 150ms</li>
+ *   <li>화질 명령을 보낸 경우에만 기다리는 QUALITY_SETTLE_MS 250ms(v0.9.15 안정값)</li>
  *   <li>정지 판정 TRANSFER_STALL_MS 3,000ms 유지</li>
  *   <li>일반(순차) 수신 창 AHEAD 1 — Prism Pro 처럼 조각 수신 직후 다음 1개만 요청</li>
  *   <li>카메라 상태 보고(0x41)로는 4초 전에 조기 종료하지 않는다(로그만 하고 계속 대기)</li>
  *   <li>사진 조각(0xFD)은 대기 없이 바로, 거절(03)은 즉시 처리</li>
- *   <li>v0.8.7 안정성 한도(재시도 12회·직접 재요청 4개·빈 세션 12회)는 그대로다</li>
+ *   <li>안정성 한도(재시도 12회·직접 재요청 4개)는 그대로, 빈 세션은 0.9.21부터 20회</li>
  * </ul>
  */
 public class GlassesCameraSpeedTest {
@@ -44,8 +44,8 @@ public class GlassesCameraSpeedTest {
     }
 
     @Test
-    public void qualityToShutterGapIs150msWhenQualityIsSent() {
-        assertEquals(150L, GlassesCamera.QUALITY_SETTLE_MS);
+    public void qualityToShutterGapIs250msWhenQualityIsSent() {
+        assertEquals("0.9.21 — v0.9.15 안정값 250ms", 250L, GlassesCamera.QUALITY_SETTLE_MS);
     }
 
     @Test
@@ -58,7 +58,7 @@ public class GlassesCameraSpeedTest {
     public void stabilityLimitsAreUnchanged() {
         assertEquals("v0.8.7 재시도 상한 유지", 12, GlassesCamera.Recovery.MAX_RECOVERIES);
         assertEquals("한 번에 직접 재요청 4개 유지", 4, GlassesCamera.Recovery.MAX_DIRECT_REREQUESTS);
-        assertEquals("빈 세션 재시도 12회 유지", 12, GlassesCamera.MAX_EMPTY_SESSIONS);
+        assertEquals("0.9.21 — 빈 세션 재시도 20회(약 8초 여유)", 20, GlassesCamera.MAX_EMPTY_SESSIONS);
     }
 
     // ---- 2. AHEAD=1 파이프라인 창 ----

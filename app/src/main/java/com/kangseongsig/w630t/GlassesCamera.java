@@ -45,10 +45,11 @@ public class GlassesCamera {
      */
     static final long PHOTO_READY_WAIT_MS = 4_000L;
     /**
-     * 0.9.19 — 화질 지정 명령을 실제로 보낸 경우에만 그 뒤 촬영 명령까지 기다리는 간격.
+     * 0.9.21 — 화질 지정 명령을 실제로 보낸 경우에만 그 뒤 촬영 명령까지 기다리는 간격.
+     * 0.9.19~0.9.20 의 150ms 에서 v0.9.15 안정값 250ms 로 되돌렸다(안경이 화질을 적용할 여유).
      * 같은 화질이면 화질 명령과 이 대기 모두 생략하고 곧바로 촬영 명령만 보낸다(Prism Pro 와 같음).
      */
-    static final long QUALITY_SETTLE_MS = 150L;
+    static final long QUALITY_SETTLE_MS = 250L;
     /**
      * 0.9.18 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간
      * (v0.9.15의 3초로 원복).
@@ -67,8 +68,12 @@ public class GlassesCamera {
     /** 프레임 큐를 들여다보는 최대 간격. */
     static final long POLL_STEP_MS = 250L;
     private static final int MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-    /** 안경이 빈 전송 세션을 닫았다고 알려 올 때 다시 시도할 수 있는 최대 횟수. */
-    static final int MAX_EMPTY_SESSIONS = 12;
+    /**
+     * 안경이 빈 전송 세션(total == 0)을 닫았다고 알려 올 때 다시 시도할 수 있는 최대 횟수.
+     * 0.9.21 — 12 → 20(빈 세션마다 400ms 대기 → 약 8초 여유). 0x73 type 2 로 일찍 들어갔을 때도
+     * 안경이 JPEG 저장을 마칠 시간을 충분히 준다.
+     */
+    static final int MAX_EMPTY_SESSIONS = 20;
 
     /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
     private static final QualityState QUALITY_STATE = new QualityState();
@@ -115,6 +120,8 @@ public class GlassesCamera {
         private final GlassesBle ble;
         private final LinkedBlockingQueue<HeyCyanProtocol.Frame> frames = new LinkedBlockingQueue<>();
         private final HeyCyanProtocol.FrameReader reader = new HeyCyanProtocol.FrameReader();
+        /** 0.9.21 — 촬영~전송 중 받은 안경 BLE 신호 진단(실패 오류 문구에 요약으로 붙인다). */
+        private final Diagnostics diag = new Diagnostics();
 
         Runner(Context context, int quality, Stage stage) {
             this.context = context;
@@ -211,11 +218,13 @@ public class GlassesCamera {
                                     + "안경 앱(Prism Pro)으로 한 번 연결해 인증한 뒤 다시 시도해 주세요.");
                 }
                 if (frame != null && frame.isCameraReport()) {
+                    diag.recordCameraReport(frame.payload);
                     Log.i(TAG, "camera report: " + hex(frame.payload));
                 }
                 if (decision == ReadyWait.PHOTO_READY) {
                     // 0.9.19 — 안경이 사진을 다 준비했다: 4초를 더 기다리지 않고 바로 받는다.
                     boolean burst = frame.isPhotoBurstMode();
+                    diag.recordPhotoReady(frame);
                     Log.i(TAG, "photo ready report: burst=" + burst
                             + " payload=" + hex(frame.payload));
                     return burst;
@@ -276,6 +285,7 @@ public class GlassesCamera {
                     if (BurstFallback.shouldFallbackOnStall(burstMode, assembler.receivedCount())) {
                         Log.i(TAG, "burst stall before first packet — falling back to normal requestWindow");
                         burstMode = false;
+                        diag.recordFallback();
                         recoveries = 0;
                         emptySessions = 0;
                         highest = -1;
@@ -328,7 +338,13 @@ public class GlassesCamera {
                     continue;
                 }
                 if (frame.isCameraReport()) {
+                    diag.recordCameraReport(frame.payload);
                     Log.i(TAG, "camera report during transfer: " + hex(frame.payload));
+                    continue;
+                }
+                if (frame.isPhotoReadyReport()) {
+                    // 0.9.21 — 전송 중 다시 오는 사진 준비 알림도 진단에 남긴다.
+                    diag.recordPhotoReady(frame);
                     continue;
                 }
                 if (!frame.isPicturePacket()) {
@@ -338,6 +354,7 @@ public class GlassesCamera {
                 if (total == 0) {
                     // 안경 쪽 전송 세션이 닫혔다.
                     emptySessions++;
+                    diag.recordEmptySession();
                     Log.i(TAG, "glasses reported an empty transfer session (" + emptySessions
                             + ", got " + assembler.receivedCount() + "/" + assembler.count() + ")");
                     // 0.9.20 — 버스트로 시작했는데 빈 세션(total == 0)이 2회 이상 나오면
@@ -346,6 +363,7 @@ public class GlassesCamera {
                         Log.i(TAG, "burst empty sessions reached " + emptySessions
                                 + " — falling back to normal requestWindow");
                         burstMode = false;
+                        diag.recordFallback();
                         emptySessions = 0;
                         recoveries = 0;
                         // 일부 조각을 받은 상태라면 다음 requestWindow 가 이미 받은 번호를 다시 요청하지 않게 맞춘다.
@@ -355,8 +373,7 @@ public class GlassesCamera {
                     if (assembler.receivedCount() == 0) {
                         // 사진이 아직 없으면 처음부터 다시 요청한다.
                         if (emptySessions > MAX_EMPTY_SESSIONS) {
-                            throw new IllegalStateException(
-                                    "안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.");
+                            throw new IllegalStateException(emptySessionMessage(diag));
                         }
                         Thread.sleep(400);
                         nextToRequest = 0;
@@ -430,7 +447,7 @@ public class GlassesCamera {
                     }
                 });
                 if (salvaged == null) {
-                    throw new IllegalStateException(incompleteMessage(assembler));
+                    throw new IllegalStateException(incompleteMessage(assembler, diag));
                 }
                 Log.i(TAG, "incomplete " + assembler.receivedCount() + "/" + assembler.count()
                         + " but the JPEG is already EOI-closed and decodes — using it ("
@@ -460,15 +477,6 @@ public class GlassesCamera {
             decoded.recycle();
             stage.onStage(3, "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
             return jpeg;
-        }
-
-        /** 조각이 다 오지 않았을 때 보여 줄 오류 문구. */
-        private static String incompleteMessage(HeyCyanProtocol.PictureAssembler assembler) {
-            String progress = assembler.hasCount()
-                    ? assembler.receivedCount() + "/" + assembler.count() + "조각"
-                    : assembler.receivedCount() + "조각";
-            return "사진 전송이 끝나지 않았습니다 (" + progress
-                    + "). 안경을 폰 가까이 대고 다시 시도해 주세요.";
         }
 
         /** 아직 요청하지 않은 조각을 창(AHEAD)만큼 미리 달라고 한다. */
@@ -653,6 +661,99 @@ public class GlassesCamera {
         static boolean shouldFallbackOnStall(boolean burstMode, int receivedCount) {
             return burstMode && receivedCount <= 0;
         }
+    }
+
+    /**
+     * 0.9.21 — 촬영~전송 중 안경이 실제로 보낸 BLE 신호를 모아 실패 오류 문구에 짧게 붙인다.
+     *
+     * <ul>
+     *   <li>sawPhotoReady — 0x73 type 0x02 사진 준비 알림 수신 여부</li>
+     *   <li>sawBurstFlag — 사진 준비 알림의 버스트 플래그(payload[5] == 1) 여부</li>
+     *   <li>sawCameraReport · lastCameraReportHex — 0x41 카메라 상태 보고 수신 여부와
+     *       마지막 payload 앞 6바이트 hex</li>
+     *   <li>emptySessions — 빈 전송 세션(total == 0)을 받은 총 횟수(폴백으로 초기화하지 않음)</li>
+     *   <li>fallbackToNormal — 버스트에서 일반 순차 경로로 폴백했는지</li>
+     * </ul>
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class Diagnostics {
+
+        boolean sawPhotoReady;
+        boolean sawBurstFlag;
+        boolean sawCameraReport;
+        String lastCameraReportHex = "";
+        int emptySessions;
+        boolean fallbackToNormal;
+
+        /** 0x73 type 0x02 사진 준비 알림을 기록한다(버스트 플래그도 함께). */
+        void recordPhotoReady(HeyCyanProtocol.Frame frame) {
+            if (frame == null || !frame.isPhotoReadyReport()) {
+                return;
+            }
+            sawPhotoReady = true;
+            if (frame.isPhotoBurstMode()) {
+                sawBurstFlag = true;
+            }
+        }
+
+        /** 0x41 카메라 상태 보고를 기록한다 — 마지막 보고의 payload 앞 6바이트만 남긴다. */
+        void recordCameraReport(byte[] payload) {
+            sawCameraReport = true;
+            lastCameraReportHex = hexHead(payload, 6);
+        }
+
+        /** 빈 전송 세션(total == 0) 한 번을 기록한다. */
+        void recordEmptySession() {
+            emptySessions++;
+        }
+
+        /** 버스트에서 일반 순차 경로로 폴백했음을 기록한다. */
+        void recordFallback() {
+            fallbackToNormal = true;
+        }
+
+        /** 오류 문구 뒤에 괄호로 붙이는 짧은 진단 요약. */
+        String summary() {
+            return "(73준비=" + mark(sawPhotoReady)
+                    + ", 버스트=" + mark(sawBurstFlag)
+                    + ", 폴백=" + mark(fallbackToNormal)
+                    + ", 41보고=" + (sawCameraReport && !lastCameraReportHex.isEmpty()
+                            ? lastCameraReportHex : "없음")
+                    + ", 빈세션=" + emptySessions + ")";
+        }
+
+        private static String mark(boolean value) {
+            return value ? "O" : "X";
+        }
+
+        /** payload 앞 count 바이트를 공백 없는 대문자 16진수로 보여 준다(없으면 "없음"). */
+        static String hexHead(byte[] data, int count) {
+            if (data == null || data.length == 0) {
+                return "없음";
+            }
+            int n = Math.min(count, data.length);
+            StringBuilder builder = new StringBuilder();
+            for (int i = 0; i < n; i++) {
+                builder.append(String.format("%02X", data[i] & 0xFF));
+            }
+            return builder.toString();
+        }
+    }
+
+    /** 0.9.21 — 빈 세션(MAX_EMPTY_SESSIONS 초과) 오류 문구 + 진단 요약. */
+    static String emptySessionMessage(Diagnostics diag) {
+        String base = "안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.";
+        return diag == null ? base : base + " " + diag.summary();
+    }
+
+    /** 0.9.21 — 조각이 다 오지 않았을 때 보여 줄 오류 문구 + 진단 요약. */
+    static String incompleteMessage(HeyCyanProtocol.PictureAssembler assembler, Diagnostics diag) {
+        String progress = assembler.hasCount()
+                ? assembler.receivedCount() + "/" + assembler.count() + "조각"
+                : assembler.receivedCount() + "조각";
+        String base = "사진 전송이 끝나지 않았습니다 (" + progress
+                + "). 안경을 폰 가까이 대고 다시 시도해 주세요.";
+        return diag == null ? base : base + " " + diag.summary();
     }
 
     /**
