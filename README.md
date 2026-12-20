@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.15)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.16)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **⚡ 사진 촬영·분석 속도 개선 — 4초 헛대기 제거 · BLE 파이프라이닝 · thinkingBudget 0 (0.9.16)** | **[📸 찍어서 물어보기]** 가 Prism Pro 보다 느리던 문제를 고쳤습니다. ① 촬영 명령 뒤 아무 신호도 없는데 **4초를 통째로 기다리던 헛대기**를 없앴습니다. `PHOTO_READY_WAIT_MS` 4,000 → **800ms**, 화질 지정과 촬영 명령 사이 250 → **100ms**(`QUALITY_SETTLE_MS`)로 줄이고, 카메라 상태 보고(`0x41`)가 오면 로그만 남기고 **150ms**(`CAMERA_REPORT_GRACE_MS`)만 더 본 뒤 `download()` 로 넘어갑니다(거절 `03` 은 즉시 예외, 사진 조각 `0xFD` 는 대기 없이 바로 수신). 안경이 셔터 직후 0.5~0.8초 안에 파일을 준비하므로 늦은 경우는 `download()` 의 빈 세션 재시도(`MAX_EMPTY_SESSIONS=12`)가 이어 받습니다. ② BLE 조각 파이프라인 창 `AHEAD` 4 → **8**, 누락 조각 재요청까지의 정지 판정 `TRANSFER_STALL_MS` 3,000 → **1,800ms** 로 전송·복구를 빠르게 했습니다(v0.8.7의 재시도 12회·직접 재요청 4개·EOI 완결 사진 살리기는 그대로). ③ `GeminiPhotoAsk` 가 모델 이름에 `2.5` 가 들어가면(`gemini-2.5-flash` 등) `generationConfig` 에 `thinkingConfig: { "thinkingBudget": 0 }` 을 넣어 답하기 전 thinking 토큰을 길게 쓰지 않게 했고, API 가 `400` 을 돌려주면 `thinkingConfig` 를 빼고 같은 모델을 **1회** 다시 시도합니다. ④ `PhotoLiveHandoff` 는 점검 결과 고정 대기 시간이 없었고(안전 타임아웃 30초만 유지), **BLE 촬영이 끝난 뒤에만 Live(SCO)를 여는 순서**도 그대로입니다. `GlassesCameraSpeedTest` 15개 추가·`GeminiPhotoAskTest` 4개 추가, 단위 시험 470개. |
 | **🗣️ 말로 대화 종료 보강 — "대화 종료"·"대화 끝내줘" 확실히 끝나게 (0.9.15)** | 말로 "대화 종료" / "대화 끝내줘" 해도 대화가 끝나지 않던 문제를 고쳤습니다. ① `prompt_voice_commands`·`end_session` 도구 설명에 "대화 종료"·"대화 종료해 줘"·"대화 끝" 예시와 "말로만 대답하지 말고 반드시 `end_session` 도구를 먼저 불러라" 안내를 넣었습니다 ② Gemini 가 도구를 부르지 않아도 `onInputTranscript()` 가 최근 입력 자막을 `isClearVoiceEndCommand()` 로 판단해 "대화종료"·"대화종료해"·"대화종료해줘"·"대화끝내줘"·"대화끝낼래"·"이제그만"·"대화그만" 같은 분명한 명령이면 `finishByVoice()` 를 부릅니다(질문·부정·설명 문장과 `?`, `안`·`왜`·`어떻게`·`무슨`·`뭐` 문맥은 제외, 조각난 "대화"+"종료" 도 합쳐 인정) ③ 안전 종료 대기 시간을 8초 → **4.5초**로 줄이고 `pendingEnd` 중복 실행을 막았습니다. `VoiceEndCommandTest` 13개 추가, 단위 시험 451개. |
 | **🎛️ 안경 다리 터치 미디어 버튼 수정 — MediaSession PlaybackState + onMediaButtonEvent (0.9.14)** | 안경 다리 터치가 유튜브로 가거나 아무 반응이 없던 문제를 고쳤습니다. 원인은 ① `MediaSession` 에 `PlaybackState` 를 한 번도 넣지 않아 Android 미디어 버튼 라우터가 우리 세션을 건너뛴 것 ② 기본 콜백(`onPlay`/`onPause`)이 `KEYCODE_HEADSETHOOK`·`KEYCODE_MEDIA_PLAY_PAUSE` 같은 실제 블루투스 키를 처리하지 않은 것입니다. 이제 대화 중에는 `STATE_PLAYING`(`ACTION_PLAY`·`ACTION_PAUSE`·`ACTION_PLAY_PAUSE`·`ACTION_STOP`), 대기 중에는 `STATE_PAUSED`(`ACTION_PLAY`·`ACTION_PLAY_PAUSE`)로 재생 상태를 대화 시작/종료·세션 상태 변화(`onSession`·`renderRunning`)마다 갱신하고, `MediaSession.Callback.onMediaButtonEvent(Intent)` 에서 눌림(`ACTION_DOWN`, 반복 0)만 해석해 `KEYCODE_HEADSETHOOK`·`MEDIA_PLAY_PAUSE`·`MEDIA_PLAY`·`MEDIA_PAUSE`·`MEDIA_STOP` → AI 말 중이면 `bargeInNow()`, 대화 중 조용하면 `stopLive()`, 대기 중 재생 계열 키면 `startLive()` 로 보내며 `true` 를 돌려줘 유튜브로 넘기지 않습니다(`onStop()` 도 추가). `ACTION_UP`·반복 키는 동작 없이 소비만, 모르는 키는 기본 처리로 넘깁니다. `MediaSessionKeyTest` 25개 추가, 단위 시험 438개. |
 | **✋ 물리 말 끊기 — 안경 다리 터치 · 화면 [✋ 말 끊기] (0.9.13)** | AI가 말하는 중에 **안경 다리(템플)를 톡 누르거나** 화면의 **[✋ 말 끊기]** 버튼을 누르면 대화 세션은 그대로 둔 채 AI 목소리만 즉시 멈추고 마이크를 바로 엽니다. `LiveSessionService.isAiCurrentlySpeaking()` 이 `modelSpeaking`·`echoTail`·실제 재생 활동(`AudioEngine.isPlaybackActive(..., 1.1초 꼬리)`)을 모두 보고, `bargeInNow()` 가 재생 큐·버퍼를 비우고 `modelSpeaking`/`echoTail`/`releaseUplink` 를 지워 **1.1초 잔향 꼬리 없이** 업링크 잠금을 풉니다. 열린 `AI:` 자막 줄과 통역 차례(`turnOpen`·`outputRouteLocked`)도 닫습니다. 안경 터치가 미디어 키(재생/일시정지)로 들어오면 AI 말 중에는 말만 끊고, AI가 조용하면 예전처럼 대화를 종료합니다. 화면 버튼은 대화 중에만 보이고 눌립니다. 상태 줄·알림에 "말씀하세요 (AI 말을 멈췄습니다)"를 잠시 보여 줍니다. `BargeInTest` 12개 추가, 단위 시험 413개. |
@@ -112,7 +113,8 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 | 4 | `4/4 …` → 대화 중이면 세션에 사진을 넣어 음성 답변. 대기 중이면 `4/4 Gemini 라이브 대화 연결 중…` → `4/4 라이브 대화로 답변 중 — 답을 들은 뒤 이어서 말로 물어보세요` → 답이 나오면 `🎙️ 라이브 대화 중 — 이어서 말로 물어보세요` 로 바뀜. Live 연결 실패 시 `4/4 라이브 연결 실패 — Gemini에게 사진을 보내는 중…` → REST 답변 + TTS |
 
 - 사진은 안경에서 BLE로 받기 때문에 보통 3~15초 걸립니다(화질 4 기준, 약 20~60KB).
-- 조각 하나가 빠져 전송이 멈추면(3초) 빠진 조각을 최대 4개까지 직접 다시 요청하고(최대 12회), 그래도 다 오지 않았어도 받은 바이트가 이미 `FF D8 ... FF D9`로 닫힌 정상 JPEG이면 그 사진을 살려서 씁니다(0.8.7).
+- 0.9.16 부터는 촬영 명령 뒤 사진 준비를 기다리는 시간이 4초 → 0.8초(카메라 보고가 오면 0.15초)로 줄고, 조각을 8개까지 미리 요청하며, 1.8초만 조용해도 빠진 조각을 다시 요청합니다.
+- 조각 하나가 빠져 전송이 멈추면(1.8초) 빠진 조각을 최대 4개까지 직접 다시 요청하고(최대 12회), 그래도 다 오지 않았어도 받은 바이트가 이미 `FF D8 ... FF D9`로 닫힌 정상 JPEG이면 그 사진을 살려서 씁니다(0.8.7).
 - 찍히는 사진은 안경 앱이 AI에게 보여 주는 것과 같은 BLE 미리보기 사진입니다(원본 갤러리 사진은 Wi-Fi 전송이 필요).
 - 촬영 직후 안경이 `03`(거절)을 보내면 최신 펌웨어의 기기 인증이 필요한 상태입니다. Prism Pro로 한 번 연결해 인증한 뒤 다시 시도해 주세요.
 
@@ -230,7 +232,18 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정 → 0.9.15 말로 대화 종료 보강)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정 → 0.9.15 말로 대화 종료 보강 → 0.9.16 사진 촬영·분석 속도 개선)
+
+### 0.9.16 — 사진 촬영·분석 속도 개선 (4초 헛대기 제거 · BLE 파이프라이닝 · thinkingBudget 0)
+
+성식 님 보고: `[📸 찍어서 물어보기]`(안경 사진 촬영 후 분석)가 Prism Pro 앱보다 너무 느리다. 원인은 ① `GlassesCamera.shoot()` 가 촬영 명령 뒤 `PHOTO_READY_WAIT_MS = 4_000L` 동안 루프를 도는데, `isPicturePacket()` 은 `download()` 가 `requestWindow(0)` 을 부르기 전에는 오지 않아 매번 4초를 통째로 허비한 것 ② 조각 파이프라인 창이 4개로 좁고 정지 판정이 3초로 길어 누락 조각 재요청이 늦은 것 ③ `gemini-2.5-flash` 가 답하기 전에 thinking 토큰을 길게 쓰는 것입니다.
+
+- **촬영 대기 4초 → 0.8초** — `GlassesCamera` 상수 `PHOTO_READY_WAIT_MS = 800L`, `QUALITY_SETTLE_MS = 100L`(화질 지정 → 촬영 명령 간격, 예전 250ms), `CAMERA_REPORT_GRACE_MS = 150L` 을 두고, 순수 자바 상태 기계 `GlassesCamera.ReadyWait` 가 촬영 뒤 사진 준비 신호를 판단합니다. 사진 조각(`0xFD`)이 오면 바로 `PICTURE`(대기 없이 `download()` 로 넘김), 거절(`03`)은 즉시 `REFUSAL`(예외), 카메라 상태 보고(`0x41`)는 로그를 남기고 그 뒤 **150ms만 더 본 뒤** `DONE`, 아무 신호도 없으면 **800ms** 에 `DONE` 으로 `download()` 로 넘어갑니다. 안경이 셔터 직후 0.5~0.8초 안에 파일을 준비하므로 준비가 더 걸리는 경우는 `download()` 의 빈 세션 재시도(`MAX_EMPTY_SESSIONS=12`, 400ms 간격)가 이어 받습니다.
+- **BLE 조각 파이프라이닝 가속** — `AHEAD` 4 → **8**(`windowEnd(highest, count, hasCount)` 로 계산), `TRANSFER_STALL_MS` 3,000 → **1,800ms**. 전송이 1.8초 조용해지면 바로 빠진 조각을 직접 재요청합니다. v0.8.7 의 안정성 로직(`MAX_RECOVERIES=12`, `MAX_DIRECT_REREQUESTS=4`, `MAX_EMPTY_SESSIONS=12`, `EOI` 로 닫힌 사진 살리기)은 값과 동작 모두 그대로입니다.
+- **GeminiPhotoAsk — thinkingBudget 0** — `GeminiPhotoAsk.disablesThinking(model)` 이 모델 이름에 `2.5` 가 들어가면 참이고, `buildRequestBody(question, jpeg, model)` 이 `generationConfig` 에 `thinkingConfig: { "thinkingBudget": 0 }` 을 넣습니다(`gemini-2.0-flash`·`gemini-flash-latest` 에는 넣지 않음). `run()` 은 `thinkingConfig` 를 넣어 보낸 요청이 **HTTP 400** 을 돌려주면 `thinkingConfig` 를 뺀 본문으로 같은 모델을 **한 번만** 다시 시도하고, 그래도 400 이면 기존처럼 오류 메시지를 보여 줍니다.
+- **PhotoLiveHandoff 점검** — 고정 대기(`Thread.sleep`·지연 타이머)는 없었습니다(유일한 타이머는 `DEFAULT_READY_TIMEOUT_MS=30초` 안전 타임아웃). BLE 촬영(`capture.start`) 이 사진을 넘겨준 뒤에만 `live.start()` 로 Live(SCO) 세션을 여는 원칙은 그대로 유지됩니다.
+- **단위 시험 추가** — `GlassesCameraSpeedTest` 15개(속도 상수, `windowEnd` 8개 창, `ReadyWait` 800ms·150ms·즉시 사진·거절·150ms 가 넘지 않는 한도), `GeminiPhotoAskTest` 4개 추가(`thinkingConfig` 요청 JSON 2.5 포함/2.0·flash-latest 미포함, 실제 전송 본문, 400 시 같은 모델 1회 재시도 후 성공, 2.0 모델 400 은 재시도 없음; 기존 400 시험은 1회 재시도 뒤 오류 확인으로 갱신).
+- 버전: `versionName "0.9.16"`, `versionCode 43`.
 
 ### 0.9.15 — 말로 "대화 종료" / "대화 끝내줘" 확실히 끝나게 (프롬프트 · 도구 설명 · 확정적 클라이언트 종료)
 
@@ -457,6 +470,15 @@ AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어,
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.16)
+
+- `gradle --offline --max-workers=1 clean :app:testDebugUnitTest` **470개 전부 통과** (0.9.15의 451개 + `GlassesCameraSpeedTest` 15개 + `GeminiPhotoAskTest` 4개), 실패 0·건너뜀 0
+  - `GlassesCameraSpeedTest` (15개): `photoReadyWaitIsShortenedFromFourSecondsTo800msOrLess`, `qualityToShutterGapIs100ms`, `cameraReportGraceIsWithin150ms`, `transferStallIs1800msAndPipelineAheadIs8`, `stabilityLimitsAreUnchanged`, `pipelineWindowRequestsEightChunksAhead`, `pipelineWindowDoesNotGoPastKnownCount`, `pipelineWindowUsesAheadWhenCountIsUnknown`, `readyWaitEndsAfter800msNotFourSeconds`, `picturePacketReturnsRightAway`, `refusalReturnsImmediately`, `cameraReportShortensWaitTo150ms`, `cameraReportThenPictureStillReturnsPicture`, `cameraReportGraceNeverExtendsPast800msDeadline`, `secondCameraReportDoesNotExtendGrace`
+  - `GeminiPhotoAskTest` 추가 4개: `requestBodyCarriesThinkingBudgetZeroOnlyFor25Models`, `sentRequestFor25ModelIncludesThinkingBudgetZeroAnd20DoesNot`, `thinkingConfigRejectedWith400RetriesSameModelWithoutItAndSucceeds`, `badRequestOn20ModelIsNotRetried` (갱신: `badRequestOn25ModelRetriesOnceWithoutThinkingConfigThenShowsError`)
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.15와 같음), `:app:assembleDebug` 성공(`versionName 0.9.16`, `versionCode 43`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.16.apk` — **56,156,091바이트**(64MiB 상한보다 10,952,773바이트 아래), SHA-256 `313da168344a98c5febc092d2fe2f5a8cc96e970262b470b689920149e2c5758`
+- **실기기 미검증**: 실제 W630T 안경·폰에서 `[📸 찍어서 물어보기]` 가 얼마나 빨라졌는지(촬영 대기 0.8초·카메라 보고 0.15초 뒤 조각 전송 시작, 1.8초 정지 시 재요청), 그리고 실기기에서 `gemini-2.5-flash` 가 `thinkingConfig: { thinkingBudget: 0 }` 을 받아들이는지(400 이면 자동으로 빼고 재시도)는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.15)
 

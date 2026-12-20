@@ -58,7 +58,11 @@ public class GeminiPhotoAskTest {
 
     private static final class FakeTransport implements GeminiPhotoAsk.Transport {
         final List<String> posts = new ArrayList<>();
+        /** 0.9.16 — POST 마다 보낸 본문(요청 JSON)을 차례로 남긴다. */
+        final List<String> bodies = new ArrayList<>();
         final Map<String, GeminiPhotoAsk.HttpResult> byModel = new HashMap<>();
+        /** 0.9.16 — 같은 모델에 여러 번 응답할 때 차례로 꺼내 쓰는 응답 큐. */
+        final Map<String, List<GeminiPhotoAsk.HttpResult>> queued = new HashMap<>();
         GeminiPhotoAsk.HttpResult listResult = new GeminiPhotoAsk.HttpResult(200, "{}");
         Exception postFailure;
         Exception getFailure;
@@ -66,6 +70,12 @@ public class GeminiPhotoAskTest {
 
         FakeTransport model(String name, GeminiPhotoAsk.HttpResult result) {
             byModel.put(name, result);
+            return this;
+        }
+
+        /** 0.9.16 — 같은 이름의 모델에 차례로 다른 응답을 보낸다(첫 요청 400 → 재시도 200 등). */
+        FakeTransport queue(String name, GeminiPhotoAsk.HttpResult... results) {
+            queued.computeIfAbsent(name, k -> new ArrayList<>()).addAll(Arrays.asList(results));
             return this;
         }
 
@@ -88,9 +98,14 @@ public class GeminiPhotoAskTest {
             int end = url.indexOf(":generateContent");
             String model = url.substring(start, end);
             posts.add(model);
+            bodies.add(body);
             lastPostBody = body;
             if (postFailure != null) {
                 throw postFailure;
+            }
+            List<GeminiPhotoAsk.HttpResult> pending = queued.get(model);
+            if (pending != null && !pending.isEmpty()) {
+                return pending.remove(0);
             }
             GeminiPhotoAsk.HttpResult result = byModel.get(model);
             return result != null ? result : http(404,
@@ -275,6 +290,56 @@ public class GeminiPhotoAskTest {
         assertTrue(sent.getJSONObject("generationConfig").getInt("maxOutputTokens") >= 4096);
     }
 
+    @Test
+    public void requestBodyCarriesThinkingBudgetZeroOnlyFor25Models() throws Exception {
+        JSONObject flash25 = GeminiPhotoAsk.buildRequestBody("질문", JPEG, "gemini-2.5-flash")
+                .getJSONObject("generationConfig");
+        assertTrue("2.5 모델에는 thinkingConfig", flash25.has("thinkingConfig"));
+        assertEquals(0, flash25.getJSONObject("thinkingConfig").getInt("thinkingBudget"));
+        assertEquals("thinkingBudget 말고 다른 값은 없다", 1,
+                flash25.getJSONObject("thinkingConfig").length());
+        assertEquals("maxOutputTokens 4096 유지", GeminiPhotoAsk.MAX_OUTPUT_TOKENS,
+                flash25.getInt("maxOutputTokens"));
+
+        JSONObject pro25 = GeminiPhotoAsk.buildRequestBody("질문", JPEG, "models/gemini-2.5-pro")
+                .getJSONObject("generationConfig");
+        assertEquals("models/ 접두어가 붙어도 2.5 모델", 0,
+                pro25.getJSONObject("thinkingConfig").getInt("thinkingBudget"));
+
+        JSONObject flash20 = GeminiPhotoAsk.buildRequestBody("질문", JPEG, "gemini-2.0-flash")
+                .getJSONObject("generationConfig");
+        assertFalse("2.0 모델에는 thinkingConfig 없음", flash20.has("thinkingConfig"));
+
+        JSONObject latest = GeminiPhotoAsk.buildRequestBody("질문", JPEG, "gemini-flash-latest")
+                .getJSONObject("generationConfig");
+        assertFalse("flash-latest 에도 thinkingConfig 없음", latest.has("thinkingConfig"));
+
+        assertFalse("모델이 없으면 넣지 않는다",
+                GeminiPhotoAsk.buildRequestBody("질문", JPEG).getJSONObject("generationConfig")
+                        .has("thinkingConfig"));
+        assertTrue(GeminiPhotoAsk.disablesThinking("gemini-2.5-flash"));
+        assertTrue(GeminiPhotoAsk.disablesThinking("gemini-2.5-flash-lite"));
+        assertFalse(GeminiPhotoAsk.disablesThinking("gemini-2.0-flash"));
+        assertFalse(GeminiPhotoAsk.disablesThinking("gemini-flash-latest"));
+        assertFalse(GeminiPhotoAsk.disablesThinking(null));
+    }
+
+    @Test
+    public void sentRequestFor25ModelIncludesThinkingBudgetZeroAnd20DoesNot() throws Exception {
+        FakeTransport transport25 = new FakeTransport().model("gemini-2.5-flash", ok("답"));
+        GeminiPhotoAsk.run(transport25, KEY, "", JPEG, "질문");
+        JSONObject body25 = new JSONObject(transport25.bodies.get(0));
+        assertEquals(0, body25.getJSONObject("generationConfig")
+                .getJSONObject("thinkingConfig").getInt("thinkingBudget"));
+
+        FakeTransport transport20 = new FakeTransport()
+                .model("gemini-2.5-flash", errorResult(404, "not found"))
+                .model("gemini-2.0-flash", ok("답"));
+        GeminiPhotoAsk.run(transport20, KEY, "", JPEG, "질문");
+        JSONObject body20 = new JSONObject(transport20.bodies.get(1));
+        assertFalse(body20.getJSONObject("generationConfig").has("thinkingConfig"));
+    }
+
     // ---- 3. 성공·폴백 ---- 
 
     @Test
@@ -435,7 +500,7 @@ public class GeminiPhotoAskTest {
     }
 
     @Test
-    public void badRequestShowsGeminiErrorMessageWithoutRetrying() {
+    public void badRequestOn25ModelRetriesOnceWithoutThinkingConfigThenShowsError() throws Exception {
         String geminiMessage = "Invalid image data: image is too large.";
         FakeTransport transport = new FakeTransport()
                 .model("gemini-2.5-flash", errorResult(400, geminiMessage));
@@ -444,7 +509,48 @@ public class GeminiPhotoAskTest {
         assertNull(outcome.answer);
         assertTrue(outcome.error.contains("HTTP 400"));
         assertTrue("Gemini error.message 노출: " + outcome.error, outcome.error.contains(geminiMessage));
-        assertEquals(1, transport.posts.size());
+        assertEquals("같은 모델에 thinkingConfig 를 뺀 1회 재시도까지 두 번", 2, transport.posts.size());
+        assertEquals("gemini-2.5-flash", transport.posts.get(0));
+        assertEquals("gemini-2.5-flash", transport.posts.get(1));
+        JSONObject first = new JSONObject(transport.bodies.get(0)).getJSONObject("generationConfig");
+        assertEquals("첫 요청에는 thinkingBudget 0", 0,
+                first.getJSONObject("thinkingConfig").getInt("thinkingBudget"));
+        JSONObject retry = new JSONObject(transport.bodies.get(1)).getJSONObject("generationConfig");
+        assertFalse("재시도 본문에는 thinkingConfig 가 없다", retry.has("thinkingConfig"));
+    }
+
+    @Test
+    public void thinkingConfigRejectedWith400RetriesSameModelWithoutItAndSucceeds() throws Exception {
+        FakeTransport transport = new FakeTransport()
+                .queue("gemini-2.5-flash",
+                        errorResult(400, "Unknown name \"thinkingConfig\": Cannot find field."),
+                        ok("정답은 7입니다."));
+        GeminiPhotoAsk.Outcome outcome = GeminiPhotoAsk.run(transport, KEY, "", JPEG, "질문");
+
+        assertNull(outcome.error);
+        assertEquals("정답은 7입니다.", outcome.answer);
+        assertEquals("gemini-2.5-flash", outcome.model);
+        assertEquals("재시도 후 성공, 다른 모델은 시도하지 않음",
+                Arrays.asList("gemini-2.5-flash", "gemini-2.5-flash"), transport.posts);
+        JSONObject first = new JSONObject(transport.bodies.get(0)).getJSONObject("generationConfig");
+        assertEquals(0, first.getJSONObject("thinkingConfig").getInt("thinkingBudget"));
+        JSONObject retry = new JSONObject(transport.bodies.get(1)).getJSONObject("generationConfig");
+        assertFalse(retry.has("thinkingConfig"));
+        assertEquals("재시도에도 maxOutputTokens 4096 유지", GeminiPhotoAsk.MAX_OUTPUT_TOKENS,
+                retry.getInt("maxOutputTokens"));
+    }
+
+    @Test
+    public void badRequestOn20ModelIsNotRetried() {
+        FakeTransport transport = new FakeTransport()
+                .model("gemini-2.5-flash", errorResult(404, "models/gemini-2.5-flash is not found"))
+                .model("gemini-2.0-flash", errorResult(400, "Invalid image data: image is too large."));
+        GeminiPhotoAsk.Outcome outcome = GeminiPhotoAsk.run(transport, KEY, "", JPEG, "질문");
+
+        assertNull(outcome.answer);
+        assertTrue(outcome.error.contains("HTTP 400"));
+        assertEquals("2.0 모델은 thinkingConfig 를 넣지 않으므로 400 재시도 없음",
+                Arrays.asList("gemini-2.5-flash", "gemini-2.0-flash"), transport.posts);
     }
 
     @Test

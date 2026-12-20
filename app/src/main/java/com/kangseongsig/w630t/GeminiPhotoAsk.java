@@ -33,6 +33,10 @@ import okhttp3.Response;
  *   <li>429/500/503 또는 빈 응답(MAX_TOKENS 로 잘려 내용이 비었을 때 포함)이면 다음 모델로 넘어가
  *       재시도하고, 최종 실패 때는 Gemini JSON 의 error.message 를 함께 보여 준다.</li>
  * </ul>
+ *
+ * 0.9.16 — 사진 답변 속도 개선: 모델 이름에 "2.5" 가 들어가면 generationConfig 에
+ * {@code thinkingConfig: { thinkingBudget: 0 }} 을 넣어 thinking 토큰을 길게 쓰지 않게 한다.
+ * 혹시 API 가 400 을 돌려주면 thinkingConfig 를 빼고 그 모델을 한 번만 다시 시도한다.
  */
 public final class GeminiPhotoAsk {
 
@@ -168,10 +172,13 @@ public final class GeminiPhotoAsk {
         int tried = 0;
         for (String model : models) {
             tried++;
+            // 0.9.16 — 2.5 모델은 thinkingConfig(thinkingBudget 0)를 넣어 답하기 전 thinking 에
+            // 시간을 쓰지 않게 한다. API 가 400 을 돌려주면 thinkingConfig 를 빼고 한 번만 다시 시도한다.
+            boolean thinkingBudget = disablesThinking(model);
             HttpResult result;
             try {
                 result = transport.post(generateUrl(apiKey, model),
-                        buildRequestBody(question, jpeg).toString());
+                        buildRequestBody(question, jpeg, model).toString());
             } catch (Exception e) {
                 // 연결 자체가 안 되면 다른 모델도 같으므로 바로 알린다.
                 String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -180,6 +187,20 @@ public final class GeminiPhotoAsk {
             }
             if (result == null) {
                 result = new HttpResult(0, "");
+            }
+            if (result.code == 400 && thinkingBudget) {
+                Log.i(TAG, "model " + model + " rejected thinkingConfig (HTTP 400) — retrying without it");
+                try {
+                    result = transport.post(generateUrl(apiKey, model),
+                            buildRequestBody(question, jpeg, null).toString());
+                } catch (Exception e) {
+                    String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    Log.w(TAG, "ask retry failed with " + model, e);
+                    return Outcome.failure("Gemini에 연결하지 못했습니다: " + reason);
+                }
+                if (result == null) {
+                    result = new HttpResult(0, "");
+                }
             }
             String apiMessage = extractApiMessage(result.body);
             int code = result.code;
@@ -362,6 +383,15 @@ public final class GeminiPhotoAsk {
 
     /** 사진과 질문으로 generateContent 요청 본문(JSON)을 만든다. maxOutputTokens 는 4096. */
     static JSONObject buildRequestBody(String question, byte[] jpeg) throws Exception {
+        return buildRequestBody(question, jpeg, null);
+    }
+
+    /**
+     * 0.9.16 — [model] 이름에 "2.5" 가 들어가면 generationConfig 에
+     * {@code thinkingConfig: { thinkingBudget: 0 }} 을 넣어 thinking 토큰을 끈다.
+     * null 이나 다른 모델이면 넣지 않는다.
+     */
+    static JSONObject buildRequestBody(String question, byte[] jpeg, String model) throws Exception {
         JSONObject text = new JSONObject().put("text", question);
         JSONObject inline = new JSONObject()
                 .put("mimeType", "image/jpeg")
@@ -372,12 +402,20 @@ public final class GeminiPhotoAsk {
         JSONObject generationConfig = new JSONObject()
                 .put("temperature", 0.4)
                 .put("maxOutputTokens", MAX_OUTPUT_TOKENS);
+        if (disablesThinking(model)) {
+            generationConfig.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+        }
 
         return new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject()
                         .put("role", "user")
                         .put("parts", parts)))
                 .put("generationConfig", generationConfig);
+    }
+
+    /** 0.9.16 — 모델 이름에 "2.5" 가 포함되면 thinkingBudget 0 으로 thinking 을 끈다. */
+    static boolean disablesThinking(String model) {
+        return model != null && normalizeModelName(model).contains("2.5");
     }
 
     /** generateContent 200 응답의 해석 결과. */

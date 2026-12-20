@@ -38,13 +38,26 @@ public class GlassesCamera {
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
 
     private static final long LINK_TIMEOUT_MS = 18_000L;
-    private static final long PHOTO_READY_WAIT_MS = 4_000L;
-    private static final long TRANSFER_STALL_MS = 3_000L;
+    /**
+     * 0.9.16 — 촬영 명령 뒤 사진 준비 신호를 기다리는 최대 시간(예전 4초).
+     * 안경이 셔터 직후 0.5~0.8초 안에 파일을 준비하므로 800ms 만 보고, 준비가 더 걸리면
+     * download()의 빈 세션 재시도(MAX_EMPTY_SESSIONS=12, 400ms 간격)가 이어서 받는다.
+     */
+    static final long PHOTO_READY_WAIT_MS = 800L;
+    /** 0.9.16 — 화질 지정 명령과 촬영 명령 사이 간격(예전 250ms). */
+    static final long QUALITY_SETTLE_MS = 100L;
+    /** 0.9.16 — 카메라 상태 보고(0x41)를 본 뒤 사진 조각이 오는지 더 들여다보는 시간. */
+    static final long CAMERA_REPORT_GRACE_MS = 150L;
+    /** 0.9.16 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간(예전 3초). */
+    static final long TRANSFER_STALL_MS = 1_800L;
     private static final long TRANSFER_DEADLINE_MS = 90_000L;
-    private static final int AHEAD = 4;
+    /** 0.9.16 — 한 번에 미리 요청해 두는 조각 수(예전 4). */
+    static final int AHEAD = 8;
+    /** 프레임 큐를 들여다보는 최대 간격. */
+    static final long POLL_STEP_MS = 250L;
     private static final int MAX_IMAGE_BYTES = 4 * 1024 * 1024;
     /** 안경이 빈 전송 세션을 닫았다고 알려 올 때 다시 시도할 수 있는 최대 횟수. */
-    private static final int MAX_EMPTY_SESSIONS = 12;
+    static final int MAX_EMPTY_SESSIONS = 12;
 
     public static boolean isBusy() {
         return BUSY.get();
@@ -149,27 +162,36 @@ public class GlassesCamera {
             frames.clear();
             reader.reset();
             ble.write(HeyCyanProtocol.photoQualityFrame(quality));
-            Thread.sleep(250);
+            Thread.sleep(QUALITY_SETTLE_MS);
             ble.write(HeyCyanProtocol.shutterFrame());
 
-            // 안경이 보내는 카메라 상태 보고를 잠깐 들여다본다(사진 준비 신호).
-            long deadline = System.currentTimeMillis() + PHOTO_READY_WAIT_MS;
-            while (System.currentTimeMillis() < deadline) {
-                HeyCyanProtocol.Frame frame = frames.poll(250, TimeUnit.MILLISECONDS);
-                if (frame == null) {
-                    continue;
+            // 0.9.16 — 사진 준비 신호(사진 조각 0xFD · 거절 03 · 카메라 보고 0x41)를
+            // 최대 PHOTO_READY_WAIT_MS(800ms)만 지켜본다. 예전에는 4초를 통째로 기다려
+            // 찍어서 묻기마다 4초가 그대로 낭비됐다(사진 조각은 download()가 요청하기 전에는 오지 않는다).
+            // 카메라 보고가 오면 로그만 남기고 CAMERA_REPORT_GRACE_MS(150ms)만 더 본 뒤
+            // download()로 넘어간다. 사진이 아직 없으면 download()가 빈 세션 재시도를 이어 간다.
+            ReadyWait wait = new ReadyWait(System.currentTimeMillis());
+            while (true) {
+                long step = wait.pollWaitMs(System.currentTimeMillis());
+                if (step <= 0) {
+                    return;
                 }
-                if (frame.isRefusal()) {
+                HeyCyanProtocol.Frame frame = frames.poll(step, TimeUnit.MILLISECONDS);
+                int decision = wait.onFrame(frame, System.currentTimeMillis());
+                if (decision == ReadyWait.REFUSAL) {
                     throw new IllegalStateException(
                             "안경이 촬영 명령을 거절했습니다(기기 인증 필요). "
                                     + "안경 앱(Prism Pro)으로 한 번 연결해 인증한 뒤 다시 시도해 주세요.");
                 }
-                if (frame.isCameraReport()) {
+                if (frame != null && frame.isCameraReport()) {
                     Log.i(TAG, "camera report: " + hex(frame.payload));
                 }
-                if (frame.isPicturePacket()) {
+                if (decision == ReadyWait.PICTURE) {
                     // 이미 사진이 오고 있다: 대기 없이 바로 받는다.
                     frames.offer(frame);
+                    return;
+                }
+                if (decision == ReadyWait.DONE) {
                     return;
                 }
             }
@@ -368,9 +390,9 @@ public class GlassesCamera {
                 }
                 return nextToRequest;
             }
-            int limit = assembler.hasCount() ? assembler.count() : highest + AHEAD + 1;
-            int wanted = highest + AHEAD;
-            while (nextToRequest <= wanted && nextToRequest < limit) {
+            int end = windowEnd(highest, assembler.hasCount() ? assembler.count() : 0,
+                    assembler.hasCount());
+            while (nextToRequest <= end) {
                 ble.write(HeyCyanProtocol.pictureRequestFrame(nextToRequest));
                 nextToRequest++;
             }
@@ -408,6 +430,77 @@ public class GlassesCamera {
             byte[] tail = new byte[n];
             System.arraycopy(data, data.length - n, tail, 0, n);
             return hex(tail);
+        }
+    }
+
+    /**
+     * 0.9.16 — highest 조각까지 받았을 때 미리 요청할 마지막 조각 번호(포함).
+     * AHEAD(8) 만큼 앞선 조각까지 요청하되 전체 조각 수를 알면 그 범위를 넘지 않는다.
+     */
+    static int windowEnd(int highest, int count, boolean hasCount) {
+        int wanted = highest + AHEAD;
+        int limit = hasCount ? count : highest + AHEAD + 1;
+        return Math.min(wanted, limit - 1);
+    }
+
+    /**
+     * 0.9.16 — 촬영 명령 뒤 사진 준비 신호를 기다리는 동안의 판단.
+     *
+     * <ul>
+     *   <li>사진 조각(0xFD)이 오면 바로 PICTURE — 대기 없이 받는다</li>
+     *   <li>거절(03)이 오면 즉시 REFUSAL — 예외로 알린다</li>
+     *   <li>카메라 상태 보고(0x41)가 오면 그 뒤 CAMERA_REPORT_GRACE_MS(150ms)만 더 보고 DONE</li>
+     *   <li>아무 신호도 없으면 PHOTO_READY_WAIT_MS(800ms)가 지나면 DONE — download()가 이어 받는다</li>
+     * </ul>
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class ReadyWait {
+
+        static final int WAIT = 0;
+        static final int PICTURE = 1;
+        static final int REFUSAL = 2;
+        static final int DONE = 3;
+
+        private final long deadline;
+        private long reportDeadline;
+
+        ReadyWait(long nowMs) {
+            this.deadline = nowMs + PHOTO_READY_WAIT_MS;
+        }
+
+        /** 지금부터 그만 기다려도 되는 시각. 카메라 보고가 왔으면 그 보고 뒤 150ms(전체 한도 안). */
+        long effectiveDeadline() {
+            return reportDeadline > 0 ? Math.min(deadline, reportDeadline) : deadline;
+        }
+
+        /** 아직 기다려도 되는 남은 시간(ms). 0 이하면 그만 기다린다. */
+        long remainingMs(long nowMs) {
+            return effectiveDeadline() - nowMs;
+        }
+
+        /** 다음 프레임을 기다릴 최대 시간(ms). 0 이하면 그만 기다린다. */
+        long pollWaitMs(long nowMs) {
+            long left = remainingMs(nowMs);
+            if (left <= 0) {
+                return 0;
+            }
+            return Math.min(left, POLL_STEP_MS);
+        }
+
+        /** 프레임 하나(null = 시간 초과)를 처리한 결과. */
+        int onFrame(HeyCyanProtocol.Frame frame, long nowMs) {
+            if (frame != null) {
+                if (frame.isRefusal()) {
+                    return REFUSAL;
+                }
+                if (frame.isPicturePacket()) {
+                    return PICTURE;
+                }
+                if (frame.isCameraReport() && reportDeadline == 0) {
+                    reportDeadline = nowMs + CAMERA_REPORT_GRACE_MS;
+                }
+            }
+            return remainingMs(nowMs) <= 0 ? DONE : WAIT;
         }
     }
 
