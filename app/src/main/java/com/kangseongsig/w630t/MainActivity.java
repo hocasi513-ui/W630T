@@ -7,9 +7,11 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.AdapterView;
@@ -75,6 +77,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private final StringBuilder transcript = new StringBuilder();
     private MediaSession mediaSession;
+    /** 0.9.14 — setupMediaSession() 이 MediaSession 에 넘긴 콜백(시험에서 같은 경로를 태운다). */
+    private MediaSession.Callback mediaCallback;
+    /** 0.9.14 — 마지막으로 MediaSession 에 넣은 재생 상태(라우터가 우리 세션을 고르게 하는 값). */
+    private PlaybackState mediaPlaybackState;
     private GlassesBle glassesBle;
     /** 폰 카메라 실시간 보기(켜져 있을 때만 객체가 있다). */
     private PhoneCamera phoneCamera;
@@ -353,6 +359,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             mediaSession.release();
             mediaSession = null;
         }
+        mediaCallback = null;
         if (glassesBle != null) {
             glassesBle.destroy();
         }
@@ -452,10 +459,15 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     /**
      * 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끄거나, AI가 말하는 중이면
      * 세션을 유지한 채 AI 말만 바로 끊는다(0.9.13).
+     *
+     * <p>0.9.14 — 블루투스 안경/헤드셋의 다리 터치가 우리 앱으로 오도록 Android 미디어 버튼
+     * 라우터가 요구하는 {@link PlaybackState}(재생 중/대기)를 늘 맞춰 두고, 실제로 도착하는
+     * {@code KEYCODE_HEADSETHOOK}·{@code KEYCODE_MEDIA_PLAY_PAUSE} 등의 키를
+     * {@link #onMediaButtonEvent(Intent)} 에서 직접 해석한다.
      */
     private void setupMediaSession() {
         mediaSession = new MediaSession(this, "w630t-live");
-        mediaSession.setCallback(new MediaSession.Callback() {
+        mediaCallback = new MediaSession.Callback() {
             @Override
             public void onPlay() {
                 runOnUiThread(new Runnable() {
@@ -475,36 +487,173 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     }
                 });
             }
-        });
+
+            @Override
+            public void onStop() {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleMediaStop();
+                    }
+                });
+            }
+
+            /**
+             * 0.9.14 — 안경/헤드셋이 보내는 실제 미디어 키를 여기서 직접 해석한다.
+             * 키를 누른 순간(ACTION_DOWN, repeatCount 0)만 한 번 동작하고, 떼는 순간(ACTION_UP)과
+             * 길게 눌러 반복되는 키(repeatCount &gt; 0)는 아무 동작 없이 소비만 한다.
+             * 우리가 쓰는 키는 true 를 돌려줘 Android 가 유튜브 등 다른 플레이어로 넘기지 않게 한다.
+             */
+            @Override
+            public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
+                KeyEvent event = extractMediaKeyEvent(mediaButtonIntent);
+                if (event == null) {
+                    return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+                final int keyCode = event.getKeyCode();
+                if (!isMediaButtonKeyCode(keyCode)) {
+                    return super.onMediaButtonEvent(mediaButtonIntent);
+                }
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleMediaAction(keyCode);
+                        }
+                    });
+                }
+                return true;
+            }
+        };
+        mediaSession.setCallback(mediaCallback);
         mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         mediaSession.setActive(true);
+        updateMediaPlaybackState(LiveSessionService.isRunning());
+    }
+
+    /** 0.9.14 — 미디어 버튼 인텐트에서 눌린 키를 꺼낸다. 없으면 null. */
+    static KeyEvent extractMediaKeyEvent(Intent mediaButtonIntent) {
+        if (mediaButtonIntent == null) {
+            return null;
+        }
+        Object extra;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extra = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent.class);
+        } else {
+            extra = legacyParcelableExtra(mediaButtonIntent);
+        }
+        return extra instanceof KeyEvent ? (KeyEvent) extra : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Object legacyParcelableExtra(Intent intent) {
+        return intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    }
+
+    /** 0.9.14 — 안경 다리 터치/블루투스 미디어 버튼이 보내는 키인지. */
+    static boolean isMediaButtonKeyCode(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 0.9.14 — 대기 중에 누르면 대화를 시작하는 재생 계열 키인지(일시정지·정지는 아니다). */
+    static boolean isMediaStartKeyCode(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || keyCode == KeyEvent.KEYCODE_HEADSETHOOK;
+    }
+
+    /**
+     * 0.9.14 — 미디어 키를 공통 규칙으로 처리한다.
+     * 대화 중이면 AI가 말할 때 말만 끊고(bargeInNow), 조용하면 대화를 종료한다.
+     * 대기 중이면 재생 계열 키만 대화를 시작한다.
+     */
+    void handleMediaAction(int keyCode) {
+        if (LiveSessionService.isRunning()) {
+            LiveSessionService service = LiveSessionService.current();
+            if (service != null && service.isAiCurrentlySpeaking()) {
+                service.bargeInNow();
+            } else {
+                stopLive();
+            }
+            return;
+        }
+        if (isMediaStartKeyCode(keyCode)) {
+            startLive();
+        }
+    }
+
+    /**
+     * 0.9.14 — Android 미디어 버튼 라우터가 이 세션을 미디어 키 대상으로 고르도록
+     * PlaybackState(상태 + 가능한 동작)를 만들어 MediaSession 에 넣는다.
+     */
+    static PlaybackState buildPlaybackState(boolean running) {
+        long actions;
+        int state;
+        float speed;
+        if (running) {
+            actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                    | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP;
+            state = PlaybackState.STATE_PLAYING;
+            speed = 1.0f;
+        } else {
+            actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PLAY_PAUSE;
+            state = PlaybackState.STATE_PAUSED;
+            speed = 0.0f;
+        }
+        return new PlaybackState.Builder()
+                .setActions(actions)
+                .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, speed)
+                .build();
+    }
+
+    /** 대화 시작/종료에 맞춰 MediaSession 재생 상태를 바꾼다. */
+    void updateMediaPlaybackState(boolean running) {
+        PlaybackState state = buildPlaybackState(running);
+        mediaPlaybackState = state;
+        MediaSession session = mediaSession;
+        if (session == null) {
+            return;
+        }
+        try {
+            session.setPlaybackState(state);
+        } catch (Throwable error) {
+            Log.w(TAG, "MediaSession 재생 상태를 바꾸지 못했습니다", error);
+        }
+    }
+
+    /** 0.9.14 — 마지막으로 MediaSession 에 넣은 재생 상태(시험용). */
+    PlaybackState mediaPlaybackState() {
+        return mediaPlaybackState;
+    }
+
+    /** 0.9.14 — setupMediaSession() 이 MediaSession 에 넘긴 콜백(시험용). */
+    MediaSession.Callback mediaSessionCallback() {
+        return mediaCallback;
     }
 
     /** 0.9.13 — 재생 키: 대화 중 AI가 말하면 말만 끊고, 대화 중이 아니면 시작한다. */
     void handleMediaPlay() {
-        if (!LiveSessionService.isRunning()) {
-            startLive();
-            return;
-        }
-        bargeInOrStopLive();
+        handleMediaAction(KeyEvent.KEYCODE_MEDIA_PLAY);
     }
 
     /** 0.9.13 — 일시정지 키: 대화 중 AI가 말하면 말만 끊고, 아니면 대화를 종료한다. */
     void handleMediaPause() {
-        if (LiveSessionService.isRunning()) {
-            bargeInOrStopLive();
-        }
+        handleMediaAction(KeyEvent.KEYCODE_MEDIA_PAUSE);
     }
 
-    /** AI가 지금 말하거나 재생 꼬리가 남아 있으면 [✋ 말 끊기], 아니면 세션 종료. */
-    private void bargeInOrStopLive() {
-        LiveSessionService service = LiveSessionService.current();
-        if (service != null && service.isAiCurrentlySpeaking()) {
-            service.bargeInNow();
-        } else {
-            stopLive();
-        }
+    /** 0.9.14 — 정지 키: 대화 중이면 말 끊기 또는 종료, 대기 중이면 아무 일도 하지 않는다. */
+    void handleMediaStop() {
+        handleMediaAction(KeyEvent.KEYCODE_MEDIA_STOP);
     }
 
     private String[] requiredPermissions() {
@@ -1281,6 +1430,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             bargeInButton.setVisibility(isRunning ? View.VISIBLE : View.GONE);
             bargeInButton.setEnabled(isRunning);
         }
+        // 0.9.14 — 대화 시작/종료·연결 상태 변화마다 MediaSession 재생 상태를 맞춘다.
+        updateMediaPlaybackState(isRunning);
         if (statusDot != null) {
             boolean connecting = isRunning && status != null && status.contains("연결");
             statusDot.setBackgroundResource(!isRunning ? R.drawable.bg_dot_idle

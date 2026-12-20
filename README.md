@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.13)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.14)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🎛️ 안경 다리 터치 미디어 버튼 수정 — MediaSession PlaybackState + onMediaButtonEvent (0.9.14)** | 안경 다리 터치가 유튜브로 가거나 아무 반응이 없던 문제를 고쳤습니다. 원인은 ① `MediaSession` 에 `PlaybackState` 를 한 번도 넣지 않아 Android 미디어 버튼 라우터가 우리 세션을 건너뛴 것 ② 기본 콜백(`onPlay`/`onPause`)이 `KEYCODE_HEADSETHOOK`·`KEYCODE_MEDIA_PLAY_PAUSE` 같은 실제 블루투스 키를 처리하지 않은 것입니다. 이제 대화 중에는 `STATE_PLAYING`(`ACTION_PLAY`·`ACTION_PAUSE`·`ACTION_PLAY_PAUSE`·`ACTION_STOP`), 대기 중에는 `STATE_PAUSED`(`ACTION_PLAY`·`ACTION_PLAY_PAUSE`)로 재생 상태를 대화 시작/종료·세션 상태 변화(`onSession`·`renderRunning`)마다 갱신하고, `MediaSession.Callback.onMediaButtonEvent(Intent)` 에서 눌림(`ACTION_DOWN`, 반복 0)만 해석해 `KEYCODE_HEADSETHOOK`·`MEDIA_PLAY_PAUSE`·`MEDIA_PLAY`·`MEDIA_PAUSE`·`MEDIA_STOP` → AI 말 중이면 `bargeInNow()`, 대화 중 조용하면 `stopLive()`, 대기 중 재생 계열 키면 `startLive()` 로 보내며 `true` 를 돌려줘 유튜브로 넘기지 않습니다(`onStop()` 도 추가). `ACTION_UP`·반복 키는 동작 없이 소비만, 모르는 키는 기본 처리로 넘깁니다. `MediaSessionKeyTest` 25개 추가, 단위 시험 438개. |
 | **✋ 물리 말 끊기 — 안경 다리 터치 · 화면 [✋ 말 끊기] (0.9.13)** | AI가 말하는 중에 **안경 다리(템플)를 톡 누르거나** 화면의 **[✋ 말 끊기]** 버튼을 누르면 대화 세션은 그대로 둔 채 AI 목소리만 즉시 멈추고 마이크를 바로 엽니다. `LiveSessionService.isAiCurrentlySpeaking()` 이 `modelSpeaking`·`echoTail`·실제 재생 활동(`AudioEngine.isPlaybackActive(..., 1.1초 꼬리)`)을 모두 보고, `bargeInNow()` 가 재생 큐·버퍼를 비우고 `modelSpeaking`/`echoTail`/`releaseUplink` 를 지워 **1.1초 잔향 꼬리 없이** 업링크 잠금을 풉니다. 열린 `AI:` 자막 줄과 통역 차례(`turnOpen`·`outputRouteLocked`)도 닫습니다. 안경 터치가 미디어 키(재생/일시정지)로 들어오면 AI 말 중에는 말만 끊고, AI가 조용하면 예전처럼 대화를 종료합니다. 화면 버튼은 대화 중에만 보이고 눌립니다. 상태 줄·알림에 "말씀하세요 (AI 말을 멈췄습니다)"를 잠시 보여 줍니다. `BargeInTest` 12개 추가, 단위 시험 413개. |
 | **🛡️ 소음 억제 · AI 안경 자동 보호 (0.9.12)** | ① **소음 억제(`NoiseSuppressor`)** — `AudioEngine` 이 `AcousticEchoCanceler` 와 나란히, 기기에서 `NoiseSuppressor.isAvailable()` 이면 지금 `AudioRecord` 세션에 `NoiseSuppressor.create(rec.getAudioSessionId())` · `setEnabled(true)` 로 붙이고(`catch (Throwable)` 안전), 마이크를 닫거나 다시 열 때(`closeQuietly`·`stop`) `releaseNoiseSuppressor()` 로 함께 해제합니다. ② **AI 안경 자동 보호** — 설정의 풀듀플렉스("AI가 말하는 중에도 마이크 열기")를 켜 두어도, 지금 출력이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·Cyan·SmartGlasses 또는 저장해 둔 안경 이름·주소)이면 `LiveSessionService.refreshUplinkMute()` 가 `effectiveFullDuplex = Prefs.fullDuplex && !openEarGlasses` 로 모델 발화 중·재생 꼬리에 자동으로 업링크를 잠급니다(SCO 라우팅이든 A2DP 든). `MicDiagnostics.isOpenEarGlasses(...)` · `AudioEngine.bluetoothOutputLabel()` · `isGlassesBluetoothOutput(...)` 추가. Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 풀듀플렉스를 유지합니다. 단위 시험 401개. |
 | **🔇 안경 블루투스 에코 완전 차단 — A2DP 안경에서도 AI 말 중 마이크 잠금 (0.9.11)** | 성식 님 보고: 안경으로 대화하면 `나: 서로의 특별한` 이 세 번 반복됨(오픈이어 안경 소리가 마이크로 그대로 들어감). **원인** — W630T 안경이 SCO 없이 A2DP 로만 연결되면 `routedToGlasses=false` 인데 `engine.isBluetoothOutputActive()=true` 라, `MicDiagnostics.isEchoRiskOutput(...)` 이 "에코 위험 출력 아님(귀에 꽂는 이어폰)"으로 판단해 `uplinkMuted=false` 로 열어 두었음. **수정** — `MicDiagnostics.uplinkMuted`/`playbackMute`(5인자, `fullDuplexOptIn` 추가)가 기본(`FULL_DUPLEX_DEFAULT=false`)으로 출력 종류(폰 스피커·안경 SCO·A2DP 오픈이어 안경·블루투스 이어폰)와 무관하게 `modelSpeaking`·`echoTail` 동안 업링크를 무조건 잠금. `LiveSessionService.refreshUplinkMute()` 가 `Prefs.fullDuplex(this)`(기본 false)를 읽어 전달. 명시적 풀듀플렉스 설정(설정 화면 스위치 "AI가 말하는 중에도 마이크 열기", 기본 꺼짐)을 켰을 때만 예전 이어폰 판정으로 연다. 단위 시험 398개(A2DP 안경 서비스 시험 포함). |
@@ -228,7 +229,18 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정)
+
+### 0.9.14 — 안경 다리 터치(미디어 버튼)가 우리 앱으로 오게 (MediaSession PlaybackState · onMediaButtonEvent)
+
+0.9.13 에서 넣은 안경 다리 터치 말 끊기가 실기기에서 동작하지 않거나 유튜브로 넘어가는 경우를 고쳤습니다.
+
+- **원인** — `MainActivity.setupMediaSession()` 은 `mediaSession.setActive(true)` 만 하고 `setPlaybackState()` 를 한 번도 부르지 않았고, `MediaSession.Callback` 도 `onPlay()`·`onPause()` 만 덮어썼다. Android 의 미디어 버튼 라우터는 `STATE_PLAYING`/`STATE_PAUSED` 와 `ACTION_PLAY`·`ACTION_PAUSE`·`ACTION_PLAY_PAUSE`·`ACTION_STOP` 이 담긴 `PlaybackState` 가 없는 세션을 건너뛰거나 다른 플레이어(유튜브 등)로 보내고, 블루투스 안경·헤드셋은 `onPause()` 대신 `KEYCODE_HEADSETHOOK`·`KEYCODE_MEDIA_PLAY_PAUSE` 를 보내는 경우가 많다.
+- **PlaybackState** — `buildPlaybackState(running)` 이 대화 중에는 `STATE_PLAYING`(동작: `ACTION_PLAY | ACTION_PAUSE | ACTION_PLAY_PAUSE | ACTION_STOP`, 속도 1.0)을, 대기 중에는 `STATE_PAUSED`(동작: `ACTION_PLAY | ACTION_PLAY_PAUSE`)를 만든다. `updateMediaPlaybackState(isRunning)` 이 `setupMediaSession()` 직후와 `renderRunning()`(대화 시작 `startLive()`·종료 `stopLive()`·`onSession()`·`onResume()`) 마다 `mediaSession.setPlaybackState(...)` 로 넣는다.
+- **onMediaButtonEvent** — `MediaSession.Callback.onMediaButtonEvent(Intent)` 에서 `Intent.EXTRA_KEY_EVENT` 의 `KeyEvent` 를 꺼내(`extractMediaKeyEvent`, API 33+ 는 typed `getParcelableExtra`) `KEYCODE_MEDIA_PLAY_PAUSE`·`KEYCODE_HEADSETHOOK`·`KEYCODE_MEDIA_PLAY`·`KEYCODE_MEDIA_PAUSE`·`KEYCODE_MEDIA_STOP` 이면 직접 처리한다. `ACTION_DOWN` 이고 `repeatCount == 0` 일 때만 `handleMediaAction(keyCode)` 를 부른다 — 대화 중이고 `service.isAiCurrentlySpeaking()` 이면 `service.bargeInNow()` 로 말만 끊고(세션 유지), 대화 중 조용하면 `stopLive()`, 대기 중이면 `KEYCODE_MEDIA_PLAY`·`KEYCODE_MEDIA_PLAY_PAUSE`·`KEYCODE_HEADSETHOOK` 만 `startLive()` 로 대화를 시작한다(일시정지·정지 키는 대기 중 아무 일도 하지 않음). 우리 키는 `true` 로 소비해 Android 가 유튜브 등으로 넘기지 않게 하고, `ACTION_UP`·`repeatCount > 0` 도 동작 없이 소비만 하며, 모르는 키는 `super.onMediaButtonEvent()` 로 넘긴다. `onStop()` 콜백도 같은 `handleMediaAction(KEYCODE_MEDIA_STOP)` 에 연결했고 기존 `handleMediaPlay()`·`handleMediaPause()` 도 이 공통 경로를 쓴다.
+- **BLE 버튼 알림 조사** — CyanBridge(`tmp/alt-heycyan`)에는 HeyCyan 계열 BLE 기기 알림 `0x73` type `0x03`(`payload[1] == 1`, "AI 버튼 눌림/마이크 활성")과 `0x0C`(일시정지) 해석이 있다. 그러나 우리 앱은 라이브 음성 대화 중에 BLE 연결(`GlassesBle`)을 유지하지 않고(사진 촬영·실시간 화면·Wi-Fi 가져오기 때만 연결), 대화 중 BLE 를 계속 붙여 두는 것은 오디오 경로(SCO/A2DP)와 충돌할 수 있어 이번 수정에서는 넣지 않았다. 이번 해결은 `PlaybackState` + `onMediaButtonEvent` 다.
+- **단위 시험 25개 추가** — `MediaSessionKeyTest`: `buildPlaybackState`(대화 중/대기 중 상태·동작), 대기 중/대화 중 액티비티의 재생 상태, `onSession()` 에 따른 재생 상태 변화, AI 말 중 `KEYCODE_HEADSETHOOK`·`MEDIA_PLAY_PAUSE`·`MEDIA_PLAY`·`MEDIA_PAUSE`·`MEDIA_STOP` → `bargeInNow()`(종료 인텐트 없음·세션 유지·업링크 해제), 조용할 때 네 키 → `stopLive()`(ACTION_STOP), `onStop()` → `stopLive()`, 대기 중 `HEADSETHOOK`·`PLAY_PAUSE`·`PLAY` → `startLive()`(ACTION_START), 대기 중 `PAUSE`·`STOP` 무시, `ACTION_UP`·`repeatCount > 0` 무시, 모르는 키·키 없는 인텐트는 기본 처리, 말 끊기 후 상태 복귀에도 `STATE_PLAYING` 유지.
+- 버전: `versionName "0.9.14"`, `versionCode 41`.
 
 ### 0.9.13 — 물리 말 끊기 (안경 다리 터치 · 화면 [✋ 말 끊기])
 
@@ -433,6 +445,14 @@ AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어,
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.14)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **438개 전부 통과** (0.9.13의 413개 + `MediaSessionKeyTest` 25개), 실패 0·건너뜀 0
+  - `MediaSessionKeyTest` (25개, Robolectric): `buildPlaybackStatePlayingMatchesMediaRouterRequirements`, `buildPlaybackStateIdleIsPausedWithPlayActions`, `idleActivityAppliesPausedPlaybackState`, `runningActivityAppliesPlayingPlaybackState`, `playbackStateFollowsSessionStatusChanges`, `headsethookDuringAiSpeechBargesInWithoutStoppingSession`, `mediaPlayPauseDuringAiSpeechBargesInWithoutStoppingSession`, `mediaPauseDuringAiSpeechBargesIn`, `mediaPlayDuringAiSpeechBargesIn`, `mediaStopDuringAiSpeechBargesIn`, `headsethookWhenQuietStopsLive`, `mediaPlayPauseWhenQuietStopsLive`, `mediaPauseWhenQuietStopsLive`, `mediaStopWhenQuietStopsLive`, `onStopCallbackAlsoStopsLive`, `headsethookWhenIdleStartsLive`, `mediaPlayPauseAndPlayWhenIdleStartLive`, `pauseAndStopWhenIdleDoNothingButAreConsumed`, `actionUpIsIgnoredWhileAiIsSpeaking`, `actionUpIsIgnoredWhileIdle`, `repeatedKeyDownIsIgnoredWhileAiIsSpeaking`, `repeatedKeyDownIsIgnoredWhileQuiet`, `unknownKeyCodeIsNotHandled`, `missingKeyEventDoesNotCrashOrConsume`, `statusAfterBargeInKeepsPlayingPlaybackState`
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.13과 같음), `clean :app:assembleDebug` 성공(`versionName 0.9.14`, `versionCode 41`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.14.apk` — **56,152,879바이트**(64MiB 상한보다 10,955,985바이트 아래), SHA-256 `b8f1d64d3be4646d04b1476d638d62416811d8bcf7776655f54a1294df3671bb`
+- **실기기 미검증**: 실제 W630T 안경 다리 터치가 `KEYCODE_HEADSETHOOK`/`KEYCODE_MEDIA_PLAY_PAUSE` 등으로 우리 `MediaSession` 에 도착하는지(유튜브로 넘어가지 않는지), AI 말 중에는 말만 끊고 조용할 때는 대화를 종료하는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.13)
 
