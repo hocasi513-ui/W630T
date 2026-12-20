@@ -1,5 +1,6 @@
 package com.kangseongsig.w630t;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -118,10 +119,11 @@ public class EchoFixTest {
     }
 
     @Test
-    public void echoTailDelayIsInBriefRange() {
-        assertTrue("꼬리 지연은 300ms 이상이어야 한다",
-                MicDiagnostics.PHONE_ECHO_TAIL_MS >= 300L);
-        assertTrue("꼬리 지연은 350ms 이하여야 한다",
-                MicDiagnostics.PHONE_ECHO_TAIL_MS <= 350L);
+    public void echoTailCoversFullAudioTrackBuffer() {
+        // 0.9.10 — turnComplete 는 스트리밍이 끝나면(긴 이야기는 소리가 20초 넘게 남은 채) 먼저 올 수 있다.
+        // AudioTrack 버퍼(48,000바이트 = 약 1.0초)가 다 빠질 때까지 꼬리 시간이 덮어야 한다.
+        assertEquals("꼬리 지연은 1.1초(0.9.10)", 1100L, MicDiagnostics.PHONE_ECHO_TAIL_MS);
+        assertTrue("AudioTrack 버퍼(1.0초)보다 길어야 한다",
+                MicDiagnostics.PHONE_ECHO_TAIL_MS >= AudioEngine.TRACK_BUFFER_BYTES / 48L);
     }
 }

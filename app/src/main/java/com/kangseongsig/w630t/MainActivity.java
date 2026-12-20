@@ -1245,7 +1245,28 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         if (text == null || text.isEmpty()) {
             return;
         }
-        transcript.append(who).append(": ").append(text).append("\n");
+        // 0.9.10 — 앞 줄이 아직 열려 있으면(줄바꿈 전) 먼저 줄을 끝내고 새 줄을 시작한다.
+        if (transcript.length() > 0 && transcript.charAt(transcript.length() - 1) != '\n') {
+            transcript.append('\n');
+        }
+        transcript.append(who).append(": ").append(text);
+        renderTranscript();
+    }
+
+    /** 0.9.10 — 직전 AI 줄에 이어 붙인다("AI: " 접두어·줄바꿈 없이). */
+    private void appendTranscriptContinuation(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        if (transcript.length() == 0 || transcript.charAt(transcript.length() - 1) == '\n') {
+            appendTranscript("AI", text);
+            return;
+        }
+        transcript.append(text);
+        renderTranscript();
+    }
+
+    private void renderTranscript() {
         if (transcript.length() > 8000) {
             transcript.delete(0, transcript.length() - 6000);
         }
@@ -1335,6 +1356,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 appendTranscript("AI", text);
+            }
+        });
+    }
+
+    /** 0.9.10 — 한 차례 안에서 이어지는 AI 자막 조각은 같은 "AI:" 줄에 합쳐 보여 준다. */
+    @Override
+    public void onOutputTextContinuation(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                appendTranscriptContinuation(text);
             }
         });
     }

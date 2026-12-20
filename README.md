@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.9)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.10)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🔊 끊김·에코 자기 끊김·조각난 AI 자막 수정 (0.9.10)** | 성식 님 보고: "끊기고 쪼개져, 그러다가 다시 시작하고 반복하고", 화면에는 `AI: … 찾으며` → `나: 찾으며` (30초 동화를 말하는 도중 마이크가 열려 스피커 소리를 다시 먹음), 한 문장이 `AI:` 여러 줄로 쪼개짐. ① **말 중간 끊김** — `AudioEngine.DRAIN_IDLE_TIMEOUT_MS` 150 → **450ms**(`DRAIN_POLL_STEP_MS` 40ms 유지 — 인터럽트는 40ms 안에 감지). Gemini Live 가 한 차례 안에서 보내는 150~350ms 틈마다 `drain()` 이 빠져나가 `collectBurst()`(180ms)를 다시 기다리던 말 중간 멈춤 수정 ② **에코 꼬리** — `MicDiagnostics.PHONE_ECHO_TAIL_MS` 350 → **1100ms**: `AudioTrack` 버퍼가 48,000바이트(약 1.0초)라 마지막 쓰기 뒤에도 최대 1초 소리가 남는다. 350ms 에 마이크를 열면 그 소리가 마이크로 들어가 Gemini 가 자기 말을 끊고 반복함 ③ **30초 동화 버그** — `AudioEngine` 이 `commPlaying`/`mediaPlaying`(재생 스레드가 쓰거나 drain 중)과 `lastWriteAtMs`(`write()` 가 바이트를 받아들인 마지막 시각)를 추적하고 `isPlaybackActive(nowMs, PHONE_ECHO_TAIL_MS)` 로 "스피커에 소리가 남았는지"를 알림. `LiveSessionService.releaseUplink` 는 이 값이 참이면 `echoTail` 을 유지하고 **250ms 마다 다시 확인** — 30초 동화를 5~8초에 다 받아 `turnComplete` 가 먼저 와도(AudioTrack 버퍼 + `commQueue` 에 20초 넘게 소리가 남은 채) 재생이 끝나고 꼬리 시간이 지날 때까지 마이크를 잠근다 ④ **조각난 AI 자막** — `TranscriptLines` 로 한 차례 안의 AI 출력 조각을 하나의 `AI: ` 줄로 합침(`onOutputTranscript` 첫 조각만 `onOutputText`, 이어지는 조각은 `onOutputTextContinuation`). 메인 화면 대화창·자동 노트(`sessionText`) 모두 한 줄로 표시. `turnComplete`·`onInterrupted`·`나:` 발화·사진 답변에서만 줄을 닫음(통역 모드 `handleInterpreterOutput`·`LogActivity` 그대로) ⑤ 단위 시험 395개(새 14개: `AudioBufferTest` 4·`TranscriptTurnTest` 10) |
 | **🔇 무음 버그 수정 — 글자만 나오고 목소리 안 나옴 (0.9.9)** | 0.9.8 에서 넣은 `AudioEngine.write()` 반환값 확인이 만든 회귀를 고쳤습니다. ① **원인** — 0.9.8 `write()` 는 `AudioTrack.write()` 가 `0` 을 돌려주면(버퍼가 찬 순간·블루투스 SCO·삼성 폰·`interruptPlayback()` 직후 등에서 흔함) 곧바로 `false` 를 돌려주었고, `startPlayer()` 는 `false` 를 받으면 `break` 로 재생 스레드(`commThread`/`mediaThread`)를 영구히 끝냈습니다. 한 번 끝나면 그 세션 내내 채팅 글자만 오가고 소리는 다시 나오지 않았습니다. ② **수정** — `writePcm()` 을 분리해 `written == 0` 이면 `WRITE_RETRY_SLEEP_MS`(10ms) 쉬며 `WRITE_RETRY_MAX`(20회)까지 다시 쓰고, 기다리는 동안 `interruptGeneration` 이 바뀌면 남은 조각을 버리고 `true`(스레드 유지), 재시도를 다 써도 0 이면 그 조각만 건너뛰고 `true` ③ `written < 0`(오류 코드)이나 예외는 경고만 남기고 `track.play()` 로 복구한 뒤 `true` ④ 재생 스레드를 끝내는 것은 `running` 이 꺼졌을 때뿐 ⑤ `createTrack()` 의 `track.play()` 와 `startOutput()` 의 스레드 시작 확인. `AudioBufferTest` 에 `writePcm` 시험 5개 추가(단위 시험 381개) |
 | **🔊 AI 음성 툭툭 끊김 수정 (0.9.8)** | `실시간 대화` 에서 한 차례의 같은 AI 답변(예: `어느 날, 커다란` → `호랑이를 만난` → `영리한 토끼가` …)이 말 중간마다 툭툭 끊겨 들리던 문제를 고쳤습니다. ① **원인** — `AudioEngine.drain()` 이 비차단 `queue.poll()` 이 `null` 을 돌려주는 즉시 빠져나와 바깥 루프의 `collectBurst()`(최대 120ms)를 다시 기다리느라, 웹소켓 조각 사이의 1ms 틈도 재생이 100ms 넘게 멈춰 `AudioTrack` 이 말랐습니다. ② **짧은 틈은 이어 쓰기** — `drain()` 이 `DRAIN_POLL_STEP_MS`(40ms)씩 폴링하며 `DRAIN_IDLE_TIMEOUT_MS`(150ms) 동안 새 조각을 기다려, 150ms 안의 틈이면 조각이 오는 즉시 이어 쓰고 150ms 넘게 조용할 때만 말이 끝난 것으로 봅니다(인터럽트는 40ms 안에 알아챔). ③ **버퍼 확대** — 재생 트랙 24,000 → **48,000바이트(약 1.0초)**, 프리버퍼 9,600 → **14,400바이트(300ms)**, 시작 대기 120 → **180ms**. ④ **재생 스레드** — `Process.THREAD_PRIORITY_AUDIO` 로 올리고 `AudioTrack.write()` 반환값(부분 쓰기·오류)을 확인합니다 |
 | **🧹 모델 목록 정리 (0.9.7)** | 설정 → 모델 드롭다운을 **`gemini-3.8-live`** 와 **`직접 입력`** 두 개만 남겼습니다. 예전 목록의 `gemini-live-1`·`gemini-live-2.5-flash-native-audio`·`gemini-4-live` 는 뺐습니다. 예전 기본값 `gemini-live-1` 이 저장돼 있던 폰은 한 번만 `gemini-3.8-live` 로 자동 이전하며(기존 `Prefs.LEGACY_MODEL` 마이그레이션 유지), 예전에 다른 모델을 직접 골라 두었던 경우에는 `직접 입력` 칸에 그 이름이 그대로 보이고 보존됩니다 |
@@ -224,7 +225,18 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정)
+
+### 0.9.10 — 끊김·에코 자기 끊김·조각난 AI 자막 수정
+
+성식 님 보고: 대답이 "끊기고 쪼개져, 그러다가 다시 시작하고 반복하고", 30초 동화를 말하는 중 화면에 `AI: … 찾으며` → `나: 찾으며`(스피커 소리를 마이크가 다시 먹음), 한 문장의 AI 자막이 `AI:` 여러 줄로 쪼개졌다.
+
+1. **말 중간 끊김 — `DRAIN_IDLE_TIMEOUT_MS` 150 → 450ms** — Gemini Live 는 한 차례 안에서도 150~350ms 틈을 두고 오디오 조각을 보낸다. 150ms 에 `drain()` 이 빠져나가면 바깥 루프가 `collectBurst()`(180ms)를 다시 기다리느라 말 중간이 멈췄다. 이제 450ms 동안의 틈은 같은 차례로 보고 조각이 오는 즉시 이어 쓴다. `DRAIN_POLL_STEP_MS`(40ms)는 그대로라 `interruptPlayback()` 은 40ms 안에 알아챈다.
+2. **에코 꼬리 — `PHONE_ECHO_TAIL_MS` 350 → 1100ms** — `AudioTrack` 버퍼가 `TRACK_BUFFER_BYTES` 48,000바이트(24kHz PCM16 약 1.0초)라 마지막 쓰기 뒤에도 최대 1초 스피커에서 소리가 나온다. `onTurnComplete()` 때 마이크를 350ms 만에 열면 남은 AI 목소리가 마이크로 들어가 `나:` 자막이 생기고 Gemini 가 자기 말을 끊고 반복한다. 하드웨어 버퍼(1.0초)를 덮는 1.1초를 유지한다.
+3. **30초 동화 버그 — `turnComplete` 가 먼저 와도 재생이 끝날 때까지 마이크 잠금** — Gemini Live 는 30초 이야기를 5~8초에 모두 스트리밍하고 `onTurnComplete()` 를 보낸 뒤, `AudioEngine` 은 `commQueue` 와 `AudioTrack` 에 남은 20초 넘게를 계속 재생한다. 예전에는 `endModelSpeech()` 가 `turnComplete` 에서 실행돼 꼬리 시간 뒤에 업링크를 열어 버려 **이야기 도중 마이크가 열렸다**. 이제 ① `AudioEngine` 이 `commPlaying`/`mediaPlaying`(재생 스레드가 조각을 쓰거나 `collectBurst`/`drain` 중)과 `lastWriteAtMs`(`AudioTrack.write()` 가 바이트를 받아들인 마지막 시각, `SystemClock.elapsedRealtime()`)를 추적하고 ② `isPlaybackActive(nowMs, tailMs)` 가 `commPlaying || mediaPlaying || !commQueue.isEmpty() || !mediaQueue.isEmpty() || (lastWriteAtMs > 0 && nowMs - lastWriteAtMs < tailMs)` 를 돌려준다. ③ `LiveSessionService.releaseUplink` 는 `echoTail = false` 로 풀기 전에 `audio.isPlaybackActive(SystemClock.elapsedRealtime(), MicDiagnostics.PHONE_ECHO_TAIL_MS)` 를 확인해 참이면 `main.postDelayed(this, 250L)` 로 다시 확인한다. 재생이 끝난 뒤 마지막 쓰기에서 1.1초가 지나야 마이크가 열린다. `interruptPlayback()` 은 트랙을 비우므로 `lastWriteAtMs = 0L` 로 꼬리를 지운다.
+4. **조각난 `AI:` 자막 — `TranscriptLines`** — `onOutputTranscript` 는 두 낱말짜리 조각마다 `"AI: " + text + "\n"` 을 붙여 한 문장에 `AI:` 줄이 6개 생겼다. 새 `TranscriptLines` 가 한 차례 안의 조각을 같은 `AI: ` 줄에 이어 붙이고(`turnComplete`·`onInterrupted`·`나:` 발화·사진 답변에서만 줄을 닫음) `sessionText`(자동 노트)도 한 줄로 남긴다. 화면에는 첫 조각만 `Listener.onOutputText`(새 줄), 이어지는 조각은 `Listener.onOutputTextContinuation` 으로 보내고 `MainActivity` 는 접두어·줄바꿈 없이 같은 줄에 이어 붙인다(기본 구현은 `onOutputText` 로 넘겨 기존 화면 호환). `interpreterMode`(`handleInterpreterOutput`)와 `LogActivity`·`NoteStore` 는 그대로다.
+5. **단위 시험 14개 추가** — `AudioBufferTest` (4): 220ms 틈을 지나치지 않고 이어 쓰기, `playbackActive`(재생 중·큐·꼬리), `isPlaybackActive` 인스턴스. `TranscriptTurnTest` (10): `TranscriptLines` 합치기·차례 경계·`나:` 줄·빈 조각/`clear`, 서비스 `onOutputTranscript` 합치기·화면 전달(`onOutputText`/`onOutputTextContinuation`), `onInterrupted`, 노트 한 줄 저장, 메인 화면 이어 붙이기, 30초 동화(`turnComplete` 먼저 + 큐 남음 → 마이크 잠금 유지·250ms 재확인 → 큐 비면 해제), 마지막 쓰기 뒤 꼬리 유지.
+6. 버전: `versionName "0.9.10"`, `versionCode 37`.
 
 ### 0.9.9 — 무음 버그 수정 (“채팅으로는 글자가 나오는데 목소리가 안 나와”)
 
@@ -389,6 +401,15 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.10)
+
+- `gradle --offline --no-daemon :app:testDebugUnitTest` **395개 전부 통과** (0.9.9의 381개 + `AudioBufferTest` 4개 + `TranscriptTurnTest` 10개), 실패 0·건너뜀 0
+  - `AudioBufferTest` (29개): `DRAIN_IDLE_TIMEOUT_MS=450`·`DRAIN_POLL_STEP_MS=40`; **`drainWaitsThrough220msGapWithoutExiting`** — 220ms 틈에도 빠져나가지 않고 두 조각을 순서대로 쓰며(둘째 조각 120ms 안), 450ms 뒤에 끝난다; **`playbackActiveWhileThreadPlayingOrQueueHasChunks`** — 재생 스레드(comm/media)·큐(comm/media) 어느 것이든 활성이면 참, 다 비면 거짓; **`playbackActiveKeepsTailAfterLastWrite`** — 꼬리 1100ms(≥ AudioTrack 1.0초) 안이면 참·정확히 꼬리 시각부터 거짓; **`engineIsPlaybackActiveReflectsQueuePlayingAndLastWrite`** — 실제 `AudioEngine.isPlaybackActive` 가 `commQueue`·`commPlaying`·`mediaPlaying`·`lastWriteAtMs` 를 반영
+  - `TranscriptTurnTest` (10개, Robolectric): `TranscriptLines` 네 시험(한 차례 합치기·turnComplete 뒤 새 줄·`나:` 줄이 열린 AI 줄을 닫음·빈 조각/clear); `serviceMergesOutputChunksPerTurnAndDispatchesContinuations`(첫 조각 `onOutputText`, 나머지 `onOutputTextContinuation`, `sessionText` 한 줄, `turnComplete`·`onInputTranscript` 뒤 새 줄); `interruptedClosesOpenAiLineSoNextTurnStartsFresh`; `noteSavesEachAiTurnAsOneLine`(`NoteStore` 파일에 `나: …\nAI: …\n` 한 줄); `mainActivityAppendsContinuationToSameAiLine`(대화창 `AI: …` 한 줄); **`uplinkStaysMutedUntilQueuedStoryAudioFinishesPlaying`** — `turnComplete` 가 먼저 와도 `commQueue` 에 소리가 남아 있으면 꼬리 1.1초 뒤에도·1초 더 지나도 `echoTail`·업링크 잠금 유지(250ms 재확인), 큐를 비우면 다음 확인에서 해제; **`uplinkStaysMutedThroughTailAfterLastWrite`** — 마지막 쓰기 뒤 꼬리 동안은 잠금 유지, 꼬리+250ms 확인 뒤 해제
+- `gradle --offline --no-daemon :app:lintDebug` **오류 0건**(경고 47건, 0.9.9와 같음), `clean :app:assembleDebug` 성공(`versionName 0.9.10`, `versionCode 37`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.10.apk` — **56,146,935바이트**(64MiB 상한보다 10,961,929바이트 아래), SHA-256 `1ac8fe8f9ed5011f73592e34c5ecbc9caa9458258b1df590d47a1b3af9c7aed3`
+- **실기기 미검증**: 실제 W630T/폰에서 ① 말 중간에 끊기지 않고 이어 들리는지, ② 30초 동화 같은 긴 답변이 끝날 때까지 마이크가 열리지 않아 `나:` 자기 끊김이 없는지, ③ 대화창·노트의 `AI:` 자막이 한 차례에 한 줄인지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.9)
 

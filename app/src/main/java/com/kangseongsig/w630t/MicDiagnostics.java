@@ -20,9 +20,14 @@ public final class MicDiagnostics {
 
     /**
      * 0.7.5 — 모델 목소리가 끝난 뒤 스피커 ↔ 마이크 사이 잔향이 사라질 때까지
-     * 업링크를 조금 더 잠가 두는 시간(약 300~350ms).
+     * 업링크를 조금 더 잠가 두는 시간.
+     * 0.9.10 — 350 → 1100ms. AudioTrack 버퍼가 48,000바이트(24kHz PCM16 약 1.0초)라
+     * 마지막 쓰기 뒤에도 최대 1초 동안 스피커에서 소리가 나온다. turnComplete 는 스트리밍이
+     * 끝난 뒤(긴 이야기는 소리가 20초 넘게 남은 채) 먼저 올 수 있어, 350ms 에 마이크를 열면
+     * 이야기 도중 스피커 잔향이 마이크로 들어가 Gemini 가 자기 말을 끊고 반복한다
+     * ("AI: … 찾으며" → "나: 찾으며"). 하드웨어 버퍼(1.0초)를 덮는 1.1초를 유지한다.
      */
-    public static final long PHONE_ECHO_TAIL_MS = 350L;
+    public static final long PHONE_ECHO_TAIL_MS = 1100L;
 
     /** 대화가 열린 직후 "아직 말 안 함"과 "마이크 무음"을 가르는 유예 시간. */
     public static final long START_GRACE_MS = 2500L;
@@ -121,7 +126,7 @@ public final class MicDiagnostics {
      * 0.7.5 — 모든 모드에서 모델이 말하는 동안 소리가 마이크로 되돌아가지 않게 업링크를 잠글지 정한다.
      *
      * @param modelSpeaking  지금 모델 목소리를 재생하고 있는지
-     * @param echoTail       말이 끝난 뒤 잔향 꼬리 시간(약 350ms)이 남았는지
+     * @param echoTail       말이 끝난 뒤 잔향 꼬리 시간(약 1.1초)이 남았는지
      * @param echoRiskOutput 소리가 마이크로 되돌아올 수 있는 출력으로 나가는지
      *                       ({@link #isEchoRiskOutput} — 폰 스피커 또는 0.9.4 오픈이어 안경 스피커)
      * @param guardBusy      다른 앱 통화/녹음이 마이크를 쓰고 있는지

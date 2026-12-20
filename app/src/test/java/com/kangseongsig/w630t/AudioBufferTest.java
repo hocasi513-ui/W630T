@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -36,6 +37,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *          drain() 이 짧은 틈(150ms 안)을 기다렸다 이어 쓰고 인터럽트에 40ms 안에 멈춘다.
  * 0.9.9 — 0.9.8 의 write() 반환값 확인이 만든 무음 버그 수정: AudioTrack.write() 가 0 이나
  *          음수 오류를 돌려줘도 재생 스레드를 영구히 끝내지 않는다(재시도·건너뜀·복구).
+ * 0.9.10 — 말 중간 끊김·자기 말 반복 수정: drain 유휴 한도 150 → 450ms(220ms 틈도 이어 씀),
+ *           실제 재생 중 여부(isPlaybackActive: 재생 스레드·큐·마지막 쓰기 뒤 꼬리 1.1초) 검증.
  *
  * <ul>
  *   <li>재생 트랙 버퍼 크기: 24kHz mono PCM16 기준 약 1.0초(0.9.7의 0.5초의 2배)</li>
@@ -96,10 +99,12 @@ public class AudioBufferTest {
         assertEquals(180, AudioEngine.JITTER_PREBUFFER_MAX_WAIT_MS);
         // 약 300ms 분량(24kHz PCM16 기준 14,400바이트)이어야 한다.
         assertEquals(300.0, AudioEngine.JITTER_PREBUFFER_BYTES / 48000.0 * 1000.0, 0.01);
-        // drain() 유휴 한도·폴링 간격: 인터럽트를 40ms 안에 알아채고 150ms 넘게 조용할 때만 다음 말로 넘어간다.
-        assertEquals(150, AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
+        // drain() 유휴 한도·폴링 간격: 인터럽트를 40ms 안에 알아채고 450ms(0.9.10) 넘게 조용할 때만 다음 말로 넘어간다.
+        assertEquals(450, AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
         assertEquals(40, AudioEngine.DRAIN_POLL_STEP_MS);
         assertTrue(AudioEngine.DRAIN_POLL_STEP_MS <= 40);
+        // 0.9.10 — Gemini Live 가 한 차례 안에서 보내는 150~350ms 틈을 건너뛸 수 있어야 한다.
+        assertTrue(AudioEngine.DRAIN_IDLE_TIMEOUT_MS >= 400);
     }
 
     // ---- 3. 프리버퍼 수집 로직 ----
@@ -230,9 +235,64 @@ public class AudioBufferTest {
         // 늦게 온 조각은 도착하자마자(≤ 폴링 간격) 쓴다 — 180ms 프리버퍼를 다시 기다리지 않는다.
         long gapDelayMs = (secondWriteAt.get() - offeredAt.get()) / 1_000_000L;
         assertTrue("늦게 온 조각이 너무 늦게 쓰였다: " + gapDelayMs + "ms", gapDelayMs >= 0L && gapDelayMs < 100L);
-        // 큐가 150ms 넘게 비면 drain 은 다음 말을 기다리려고 끝난다.
+        // 큐가 450ms(0.9.10) 넘게 비면 drain 은 다음 말을 기다리려고 끝난다.
         assertTrue("유휴 한도보다 빨리 끝났다: " + tookMs + "ms", tookMs >= AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
         assertTrue("너무 늦게 끝났다: " + tookMs + "ms", tookMs < 1000L);
+    }
+
+    @Test
+    public void drainWaitsThrough220msGapWithoutExiting() throws Exception {
+        // 0.9.10 — 예전 150ms 유휴 한도에서는 220ms 틈에 drain 이 빠져나가 collectBurst(180ms)를
+        // 다시 기다렸다. 이제 450ms 안의 틈은 같은 차례로 보고 그 자리에서 이어 쓴다.
+        final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
+        final AtomicLong generation = new AtomicLong(7L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final List<byte[]> written = Collections.synchronizedList(new ArrayList<byte[]>());
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final AtomicLong offeredAt = new AtomicLong();
+        final AtomicLong secondWriteAt = new AtomicLong();
+
+        queue.offer(chunk((byte) 1));
+        Thread producer = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(220L);
+                    offeredAt.set(System.nanoTime());
+                    queue.offer(chunk((byte) 2));
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            }
+        }, "gap-220-producer");
+        AudioEngine.PcmWriter writer = new AudioEngine.PcmWriter() {
+            @Override
+            public boolean write(byte[] pcm) {
+                if (written.size() == 1) {
+                    secondWriteAt.set(System.nanoTime());
+                }
+                written.add(pcm);
+                return true;
+            }
+        };
+
+        producer.start();
+        long started = System.nanoTime();
+        boolean keepGoing = AudioEngine.drainQueue(queue, 7L, generation, running, writer);
+        long tookMs = (System.nanoTime() - started) / 1_000_000L;
+        producer.join(2000L);
+
+        assertNull(failure.get());
+        assertTrue("220ms 틈은 drain 안에서 이어 써야 한다", keepGoing);
+        assertEquals("두 조각을 모두 써야 한다", 2, written.size());
+        assertEquals((byte) 1, written.get(0)[0]);
+        assertEquals((byte) 2, written.get(1)[0]);
+        long gapDelayMs = (secondWriteAt.get() - offeredAt.get()) / 1_000_000L;
+        assertTrue("220ms 뒤 조각이 너무 늦게 쓰였다: " + gapDelayMs + "ms",
+                gapDelayMs >= 0L && gapDelayMs < 120L);
+        // 150ms(예전 한도)에서는 빠져나갔을 시각을 넘겨서도 썼고, 450ms 뒤에 끝났다.
+        assertTrue("유휴 한도보다 빨리 끝났다: " + tookMs + "ms", tookMs >= AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
+        assertTrue("너무 늦게 끝났다: " + tookMs + "ms", tookMs < 1500L);
     }
 
     @Test
@@ -409,6 +469,73 @@ public class AudioBufferTest {
         assertFalse(AudioEngine.writePcm(writer, chunk((byte) 1), 4L, generation,
                 new AtomicBoolean(false)));
         assertEquals(0, calls.get());
+    }
+
+    // ---- 3d. 0.9.10 — 실제 재생 중 여부 (turnComplete 가 먼저 와도 마이크 잠금 유지) ----
+
+    @Test
+    public void playbackActiveWhileThreadPlayingOrQueueHasChunks() {
+        // 재생 스레드가 조각을 쓰거나 drain 중이면 활성
+        assertTrue(AudioEngine.playbackActive(true, false, false, false, 0L, 1000L, 1100L));
+        assertTrue(AudioEngine.playbackActive(false, true, false, false, 0L, 1000L, 1100L));
+        // 아직 쓰지 않고 큐에 쌓여 있는 조각이 있으면 활성
+        assertTrue(AudioEngine.playbackActive(false, false, true, false, 0L, 1000L, 1100L));
+        assertTrue(AudioEngine.playbackActive(false, false, false, true, 0L, 1000L, 1100L));
+        // 다 비었고 마지막 쓰기도 없으면 비활성
+        assertFalse(AudioEngine.playbackActive(false, false, false, false, 0L, 1000L, 1100L));
+    }
+
+    @Test
+    public void playbackActiveKeepsTailAfterLastWrite() {
+        long lastWrite = 5000L;
+        long tail = MicDiagnostics.PHONE_ECHO_TAIL_MS;
+        // 꼬리 시간이 AudioTrack 버퍼(48,000바이트 = 약 1.0초)보다 길어야 한다.
+        assertEquals(1100L, tail);
+        assertTrue(tail >= AudioEngine.TRACK_BUFFER_BYTES / 48L);
+        // 마지막 쓰기 직후·꼬리 안: 활성(마이크 잠금 유지)
+        assertTrue(AudioEngine.playbackActive(false, false, false, false, lastWrite, lastWrite + 1L, tail));
+        assertTrue(AudioEngine.playbackActive(false, false, false, false, lastWrite, lastWrite + tail - 1L, tail));
+        // 꼬리 시간이 지나면 비활성(마이크 언락)
+        assertFalse(AudioEngine.playbackActive(false, false, false, false, lastWrite, lastWrite + tail, tail));
+        assertFalse(AudioEngine.playbackActive(false, false, false, false, lastWrite, lastWrite + tail + 500L, tail));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void engineIsPlaybackActiveReflectsQueuePlayingAndLastWrite() throws Exception {
+        AudioEngine engine = new AudioEngine(app);
+        long tail = MicDiagnostics.PHONE_ECHO_TAIL_MS;
+        assertFalse("아무것도 재생하지 않으면 비활성", engine.isPlaybackActive(1000L, tail));
+
+        // 큐에 조각이 남아 있으면 활성
+        Field queueField = AudioEngine.class.getDeclaredField("commQueue");
+        queueField.setAccessible(true);
+        LinkedBlockingQueue<byte[]> queue = (LinkedBlockingQueue<byte[]>) queueField.get(engine);
+        queue.offer(chunk((byte) 1));
+        assertTrue("대기 중인 조각이 있으면 활성", engine.isPlaybackActive(1000L, tail));
+        queue.clear();
+        assertFalse(engine.isPlaybackActive(1000L, tail));
+
+        // 재생 스레드가 쓰는 중이면 활성
+        Field playingField = AudioEngine.class.getDeclaredField("commPlaying");
+        playingField.setAccessible(true);
+        playingField.setBoolean(engine, true);
+        assertTrue("재생 스레드가 쓰는 중이면 활성", engine.isPlaybackActive(1000L, tail));
+        playingField.setBoolean(engine, false);
+
+        // 미디어 트랙(통역 상대방)도 같은 규칙
+        Field mediaField = AudioEngine.class.getDeclaredField("mediaPlaying");
+        mediaField.setAccessible(true);
+        mediaField.setBoolean(engine, true);
+        assertTrue("미디어 트랙 재생 중이면 활성", engine.isPlaybackActive(1000L, tail));
+        mediaField.setBoolean(engine, false);
+
+        // 마지막 쓰기 뒤 꼬리 시간 안이면 활성, 지나면 비활성
+        Field writeField = AudioEngine.class.getDeclaredField("lastWriteAtMs");
+        writeField.setAccessible(true);
+        writeField.setLong(engine, 1000L);
+        assertTrue("마지막 쓰기 뒤 꼬리 안이면 활성", engine.isPlaybackActive(1000L + tail - 1L, tail));
+        assertFalse("마지막 쓰기 뒤 꼬리가 지나면 비활성", engine.isPlaybackActive(1000L + tail, tail));
     }
 
     // ---- 4. 기본 모델·마이그레이션 ----

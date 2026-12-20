@@ -102,6 +102,17 @@ import java.util.concurrent.atomic.AtomicLong;
  *    재생 스레드를 끝내는 것은 running 이 꺼졌을 때(!running)뿐이다.
  *  - createTrack() 은 트랙을 만든 직후 track.play() 를 부르고(실패하면 null), startOutput() 은
  *    성공한 트랙마다 재생 스레드를 띄운다.
+ *
+ * 0.9.10 — 말 중간 끊김·자기 목소리 에코로 끊김("끊기고 쪼개져, 그러다가 다시 시작하고 반복하고").
+ *  - DRAIN_IDLE_TIMEOUT_MS 150 → 450ms: Gemini Live 는 한 차례 안에서도 150~350ms 틈을 두고
+ *    조각을 보낸다. 150ms 에 drain() 이 빠져나가면 바깥 루프가 collectBurst(180ms)를 다시
+ *    기다려 말 중간이 멈췄다. 450ms 동안은 같은 차례로 보고 조각이 오는 즉시 이어 쓴다.
+ *    DRAIN_POLL_STEP_MS 는 40ms 그대로라 interruptPlayback() 은 40ms 안에 알아챈다.
+ *  - 재생 활동 추적: commPlaying/mediaPlaying(재생 스레드가 조각을 쓰거나 drain 중)과
+ *    lastWriteAtMs(AudioTrack.write() 가 바이트를 받아들인 마지막 시각)를 기록해
+ *    isPlaybackActive(nowMs, tailMs) 로 "스피커에 아직 소리가 남아 있는지"를 정확히 알린다.
+ *    LiveSessionService 는 turnComplete 뒤에도 이 값이 참이면 마이크 업링크를 계속 잠가,
+ *    30초 동화를 5초에 다 받아 turnComplete 가 먼저 와도 이야기 도중 마이크가 열리지 않는다.
  */
 public class AudioEngine {
 
@@ -136,8 +147,10 @@ public class AudioEngine {
     /**
      * 0.9.8 — drain() 이 큐가 빈 동안 새 조각을 기다려 주는 최대 유휴 시간(ms).
      * 이보다 짧은 웹소켓 틈은 drain 을 빠져나가지 않고 바로 이어 쓴다.
+     * 0.9.10 — 150 → 450ms. Gemini Live 는 한 차례 안에서도 150~350ms 틈을 두고 조각을 보내
+     * 150ms 에 빠져나가면 collectBurst(180ms)를 다시 기다리느라 말 중간이 멈췄다.
      */
-    static final int DRAIN_IDLE_TIMEOUT_MS = 150;
+    static final int DRAIN_IDLE_TIMEOUT_MS = 450;
     /** 0.9.8 — drain() 이 다음 조각을 기다리는 한 번의 폴링 간격(ms). interruptPlayback() 을 이 안에 알아챈다. */
     static final int DRAIN_POLL_STEP_MS = 40;
     /** 0.9.9 — AudioTrack.write() 가 0 을 돌려줄 때 다시 시도하는 최대 횟수(10ms × 20 = 200ms). */
@@ -221,6 +234,19 @@ public class AudioEngine {
     private AudioTrack mediaTrack;
     private Thread mediaThread;
     private final LinkedBlockingQueue<byte[]> mediaQueue = new LinkedBlockingQueue<>();
+
+    /**
+     * 0.9.10 — 재생 스레드가 지금 조각을 쓰거나 collectBurst/drain 중인지(통화·미디어 트랙 각각).
+     * drain 이 끝나면 false. turnComplete 가 먼저 와도 이 값·큐·lastWriteAtMs 로 실제 재생 여부를 안다.
+     */
+    private volatile boolean commPlaying = false;
+    private volatile boolean mediaPlaying = false;
+    /**
+     * 0.9.10 — AudioTrack.write() 가 바이트를 받아들인 마지막 시각(SystemClock.elapsedRealtime()).
+     * 그 뒤 AudioTrack 하드웨어 버퍼(최대 1.0초 = 48,000바이트)에 소리가 남아 있으므로 꼬리 시간과
+     * 함께 스피커가 실제로 끝났는지 판단한다.
+     */
+    private volatile long lastWriteAtMs = 0L;
 
     public AudioEngine(Context context) {
         this.context = context.getApplicationContext();
@@ -682,11 +708,11 @@ public class AudioEngine {
         mediaTrack = createTrack(false);
         boolean ok = false;
         if (commTrack != null) {
-            commThread = startPlayer(commTrack, commQueue, "audio-play-comm");
+            commThread = startPlayer(commTrack, commQueue, "audio-play-comm", false);
             ok = true;
         }
         if (mediaTrack != null) {
-            mediaThread = startPlayer(mediaTrack, mediaQueue, "audio-play-media");
+            mediaThread = startPlayer(mediaTrack, mediaQueue, "audio-play-media", true);
             ok = true;
         }
         return ok;
@@ -904,7 +930,8 @@ public class AudioEngine {
      */
     private Thread startPlayer(final AudioTrack track,
                                final LinkedBlockingQueue<byte[]> queue,
-                               final String name) {
+                               final String name,
+                               final boolean media) {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -925,28 +952,72 @@ public class AudioEngine {
                         continue;
                     }
                     long generation = interruptGeneration.get();
-                    byte[] burst;
+                    // 0.9.10 — 이 조각을 모으고 쓰고 drain 하는 동안은 스피커로 소리가 나가는 중이다.
+                    setPlaying(media, true);
                     try {
-                        burst = collectBurst(queue, chunk, JITTER_PREBUFFER_BYTES,
-                                JITTER_PREBUFFER_MAX_WAIT_MS);
-                    } catch (InterruptedException e) {
-                        break;
-                    }
-                    if (interruptGeneration.get() != generation) {
-                        // 모으는 사이 사용자가 말을 시작해 재생을 비웠다 → 모아 둔 조각을 버린다.
-                        continue;
-                    }
-                    if (!write(track, burst, generation)) {
-                        break;
-                    }
-                    if (!drain(track, queue, generation)) {
-                        break;
+                        byte[] burst;
+                        try {
+                            burst = collectBurst(queue, chunk, JITTER_PREBUFFER_BYTES,
+                                    JITTER_PREBUFFER_MAX_WAIT_MS);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
+                        if (interruptGeneration.get() != generation) {
+                            // 모으는 사이 사용자가 말을 시작해 재생을 비웠다 → 모아 둔 조각을 버린다.
+                            continue;
+                        }
+                        if (!write(track, burst, generation)) {
+                            break;
+                        }
+                        if (!drain(track, queue, generation)) {
+                            break;
+                        }
+                    } finally {
+                        // 0.9.10 — drain 이 끝났다(유휴 한도 초과·인터럽트·종료). 이제 스피커에는
+                        // 하드웨어 버퍼에 남은 소리만 있고, 그 꼬리는 lastWriteAtMs 로 판단한다.
+                        setPlaying(media, false);
                     }
                 }
+                setPlaying(media, false);
             }
         }, name);
         thread.start();
         return thread;
+    }
+
+    private void setPlaying(boolean media, boolean playing) {
+        if (media) {
+            mediaPlaying = playing;
+        } else {
+            commPlaying = playing;
+        }
+    }
+
+    /**
+     * 0.9.10 — 지금(nowMs) 스피커로 소리가 나오고 있는지 판단하는 순수 함수.
+     * <ul>
+     *   <li>재생 스레드가 조각을 쓰거나 drain 중(commPlaying/mediaPlaying) → 소리 나오는 중</li>
+     *   <li>아직 재생하지 않고 큐에 쌓여 있는 조각이 있음 → 소리 나올 예정</li>
+     *   <li>마지막 쓰기(lastWriteAtMs) 뒤 tailMs 안 → AudioTrack 하드웨어 버퍼에 소리가 남아 있음</li>
+     * </ul>
+     */
+    public static boolean playbackActive(boolean commPlaying, boolean mediaPlaying,
+                                         boolean commQueued, boolean mediaQueued,
+                                         long lastWriteAtMs, long nowMs, long tailMs) {
+        if (commPlaying || mediaPlaying || commQueued || mediaQueued) {
+            return true;
+        }
+        return lastWriteAtMs > 0L && nowMs - lastWriteAtMs < tailMs;
+    }
+
+    /**
+     * 0.9.10 — 이 엔진이 지금 스피커로 소리를 내고 있는지(또는 tailMs 안에 냈는지).
+     * LiveSessionService 가 turnComplete 뒤에도 마이크 업링크를 계속 잠글지 정하는 데 쓴다.
+     */
+    public boolean isPlaybackActive(long nowMs, long tailMs) {
+        return playbackActive(commPlaying, mediaPlaying,
+                !commQueue.isEmpty(), !mediaQueue.isEmpty(),
+                lastWriteAtMs, nowMs, tailMs);
     }
 
     /**
@@ -983,8 +1054,8 @@ public class AudioEngine {
 
     /**
      * 0.9.8 — 큐에 이미 도착해 있는 조각을 쉬지 않고 이어서 쓴다.
-     * 150ms 안의 짧은 웹소켓 틈은 기다렸다가 새 조각이 오는 즉시 이어 쓰고,
-     * 150ms 넘게 조용할 때만 말이 끝난 것으로 보고 다음 말을 기다린다.
+     * 0.9.10 — DRAIN_IDLE_TIMEOUT_MS(450ms) 안의 짧은 웹소켓 틈은 기다렸다가 새 조각이 오는
+     * 즉시 이어 쓰고, 450ms 넘게 조용할 때만 말이 끝난 것으로 보고 다음 말을 기다린다.
      */
     private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, final long generation) {
         if (track == null) {
@@ -1003,9 +1074,9 @@ public class AudioEngine {
      * 0.9.8 — drain() 의 핵심 로직(기기 없이 시험할 수 있게 분리).
      * <ul>
      *   <li>조각이 이미 있으면 바로 쓰고, 없으면 DRAIN_POLL_STEP_MS(40ms) 씩만 기다리며
-     *       interruptGeneration·running 을 확인한다(대기가 150ms 로 길어도 인터럽트는 40ms 안에 알아챈다).</li>
-     *   <li>DRAIN_IDLE_TIMEOUT_MS(150ms) 동안 새 조각이 없으면 true 를 돌려주어 바깥 루프가
-     *       다음 말을 기다리게 한다. 150ms 보다 짧은 틈은 drain 안에서 바로 이어 쓴다.</li>
+     *       interruptGeneration·running 을 확인한다(대기가 450ms 로 길어도 인터럽트는 40ms 안에 알아챈다).</li>
+     *   <li>DRAIN_IDLE_TIMEOUT_MS(450ms) 동안 새 조각이 없으면 true 를 돌려주어 바깥 루프가
+     *       다음 말을 기다리게 한다. 450ms 보다 짧은 틈은 drain 안에서 바로 이어 쓴다.</li>
      *   <li>interruptGeneration 이 바뀌면 남은 조각을 버리고 true(다음 말 대기)를 돌려준다.</li>
      *   <li>running 이 꺼지면(또는 interrupt) false 를 돌려주어 재생 스레드를 끝낸다.</li>
      * </ul>
@@ -1060,7 +1131,7 @@ public class AudioEngine {
      * 0.9.9 — 실제 AudioTrack 을 writePcm() 이 쓰는 경계로 감싼다.
      * 0.9.8 처럼 트랙이 멈춰 있으면 다시 play() 하고, 쓰기 오류 뒤에도 play() 로 살려 본다.
      */
-    private static final class AudioTrackPcmWriter implements PcmTrackWriter {
+    private final class AudioTrackPcmWriter implements PcmTrackWriter {
         private final AudioTrack track;
 
         AudioTrackPcmWriter(AudioTrack track) {
@@ -1069,7 +1140,12 @@ public class AudioEngine {
 
         @Override
         public int write(byte[] pcm, int offset, int length) {
-            return track.write(pcm, offset, length);
+            int written = track.write(pcm, offset, length);
+            if (written > 0) {
+                // 0.9.10 — 마지막으로 소리가 트랙 버퍼에 들어간 시각(꼬리 판단용).
+                lastWriteAtMs = SystemClock.elapsedRealtime();
+            }
+            return written;
         }
 
         @Override
@@ -1252,6 +1328,8 @@ public class AudioEngine {
         mediaQueue.clear();
         flush(commTrack);
         flush(mediaTrack);
+        // 0.9.10 — 버퍼를 비웠으니 남은 소리 없음(꼬리 때문에 마이크가 늦게 열리지 않게).
+        lastWriteAtMs = 0L;
     }
 
     private void flush(AudioTrack track) {
@@ -1273,6 +1351,9 @@ public class AudioEngine {
         uplinkMuted = false;
         inputPeak = 0;
         lastVoiceAtMs = 0L;
+        commPlaying = false;
+        mediaPlaying = false;
+        lastWriteAtMs = 0L;
         forceSpeaker = false;
         bluetoothOutput = null;
         bluetoothOutputKey = "";

@@ -81,6 +81,14 @@ public class LiveSessionService extends Service {
 
         void onOutputText(String text);
 
+        /**
+         * 0.9.10 — AI 출력 자막이 한 차례 안에서 이어지는 조각일 때. 화면은 직전 "AI:" 줄에
+         * 접두어·줄바꿈 없이 이어 붙인다. 기본 구현은 onOutputText 로 넘겨 기존 화면이 깨지지 않는다.
+         */
+        default void onOutputTextContinuation(String text) {
+            onOutputText(text);
+        }
+
         void onError(String message);
 
         /** 사진 촬영 진행 상황(1~4단계). */
@@ -161,7 +169,11 @@ public class LiveSessionService extends Service {
      * (테스트 JVM 을 죽이지 않게).
      */
     static boolean exitKillsProcess = true;
-    private final StringBuilder sessionText = new StringBuilder();
+    /**
+     * 0.9.10 — 세션 자막. AI 출력 조각을 한 차례(turn)마다 하나의 "AI: " 줄로 합친다
+     * (예전에는 조각마다 "AI: " 줄이 새로 생겨 한 문장이 6줄로 쪼개졌다).
+     */
+    private final TranscriptLines sessionText = new TranscriptLines();
 
     // ---- 대면 통역 상태 ----
     private volatile boolean interpreterMode = false;
@@ -171,8 +183,10 @@ public class LiveSessionService extends Service {
     private boolean turnOpen = false;
     /** 0.7.5 — 모든 모드에서 모델 목소리가 나오는 동안 참(자유 대화·통역·운전 공통). */
     private volatile boolean modelSpeaking = false;
-    /** 0.7.5 — 말이 끝난 뒤 스피커 잔향이 사라질 때까지 약 350ms 동안 업링크를 더 잠근다. */
+    /** 0.7.5 — 말이 끝난 뒤 스피커 잔향이 사라질 때까지 약 1.1초(0.9.10) 동안 업링크를 더 잠근다. */
     private volatile boolean echoTail = false;
+    /** 0.9.10 — 재생이 아직 끝나지 않았을 때 releaseUplink 를 다시 확인하는 간격(ms). */
+    static final long RELEASE_UPLINK_POLL_MS = 250L;
     private boolean outputRouteLocked = false;
     private final StringBuilder heardText = new StringBuilder();
     private final StringBuilder translatedText = new StringBuilder();
@@ -226,11 +240,22 @@ public class LiveSessionService extends Service {
     /**
      * 0.7.5 — 말이 끝나고 잔향 꼬리 시간이 지나면 업링크 잠금을 다시 판단한다.
      * 그 사이 새 모델 오디오가 시작됐으면(modelSpeaking=true) 이 꼬리 타이머는 아무 일도 하지 않는다.
+     * 0.9.10 — turnComplete 가 먼저 와도(30초 동화를 5초에 다 받는 경우) 스피커에서 소리가 아직
+     * 나오고 있으면(AudioEngine.isPlaybackActive: 재생 중·대기 조각·마지막 쓰기 뒤 1.1초)
+     * echoTail 을 그대로 두고 250ms 뒤에 다시 확인한다. 이야기 도중 마이크가 열려
+     * 스피커 소리가 마이크로 들어가 자기 말을 끊고 반복하던 문제를 막는다.
      */
     private final Runnable releaseUplink = new Runnable() {
         @Override
         public void run() {
             if (modelSpeaking) {
+                return;
+            }
+            AudioEngine active = audio;
+            if (active != null
+                    && active.isPlaybackActive(SystemClock.elapsedRealtime(),
+                            MicDiagnostics.PHONE_ECHO_TAIL_MS)) {
+                main.postDelayed(this, RELEASE_UPLINK_POLL_MS);
                 return;
             }
             echoTail = false;
@@ -725,7 +750,7 @@ public class LiveSessionService extends Service {
         }
 
         running = true;
-        sessionText.setLength(0);
+        sessionText.clear();
         resetInterpreterState();
         resetRecentTranscript();
         pendingEnd = false;
@@ -1591,7 +1616,7 @@ public class LiveSessionService extends Service {
      * 0.9.4 — 마이크 업링크(마이크 → Gemini)를 지금 잠가야 하는지 한 곳에서 정한다.
      * <ol>
      *   <li>소리가 <b>에코 위험 출력</b>으로 나가고(<b>폰 스피커</b>: 폰 경로 · 폰 스피커 강제 · 통역 상대용 미디어 출력,
-     *       또는 <b>오픈이어 안경 스피커</b>: 라우팅됨) 모델이 말하는 중이거나 잔향 꼬리(약 350ms)가 남았을 때
+     *       또는 <b>오픈이어 안경 스피커</b>: 라우팅됨) 모델이 말하는 중이거나 잔향 꼬리(약 1.1초, 0.9.10)가 남았을 때
      *       — 모든 모드 공통. 0.9.4: W630T 같은 오픈이어 안경은 다리 스피커가 안경 마이크 바로 옆이라
      *       제니 목소리가 마이크로 들어가 같은 문장을 반복하는 에코 루프를 만들기 때문에, 안경으로
      *       대화할 때도 모델 발화 중에는 업링크를 잠근다</li>
@@ -1624,7 +1649,9 @@ public class LiveSessionService extends Service {
 
     /**
      * 0.7.5 — 모델 목소리가 끝났을 때를 기록한다. modelSpeaking 은 바로 false 로 돌리고,
-     * 폰 스피커 잔향이 남지 않도록 echoTail 을 약 350ms 유지한 뒤 releaseUplink 가 풀어 준다.
+     * 폰 스피커 잔향이 남지 않도록 echoTail 을 약 1.1초(0.9.10) 유지한 뒤 releaseUplink 가 풀어 준다.
+     * 0.9.10 — releaseUplink 는 AudioEngine.isPlaybackActive() 가 참이면 250ms 마다 다시 확인해,
+     * turnComplete 뒤에도 스피커에 남은 소리가 다 빠질 때까지 마이크를 잠가 둔다.
      */
     private void endModelSpeech() {
         boolean hadSpeech = modelSpeaking || echoTail;
@@ -1762,6 +1789,21 @@ public class LiveSessionService extends Service {
                 for (Listener value : listeners) {
                     try {
                         value.onOutputText(text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    /** 0.9.10 — 같은 AI 자막 줄에 이어 붙일 조각. */
+    private void dispatchOutputTextContinuation(final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onOutputTextContinuation(text);
                     } catch (Exception ignored) {
                     }
                 }
@@ -1998,8 +2040,8 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onAnswer(String text) {
-            sessionText.append("나: ").append(lastPhotoQuestion).append('\n');
-            sessionText.append("AI: ").append(text).append('\n');
+            sessionText.appendLine("나", lastPhotoQuestion);
+            sessionText.appendLine("AI", text);
             dispatchPhotoAnswer(text);
             updateNotificationText("사진 답변 도착");
         }
@@ -2326,8 +2368,8 @@ public class LiveSessionService extends Service {
 
     /** 대화가 끝나면 노트로 남긴다. (기록 화면에서 다시 볼 수 있다) */
     private void saveNote() {
-        String text = sessionText.toString();
-        sessionText.setLength(0);
+        String text = sessionText.text();
+        sessionText.clear();
         if (text.trim().isEmpty()) {
             return;
         }
@@ -2570,7 +2612,8 @@ public class LiveSessionService extends Service {
         public void onInputTranscript(String text) {
             // 0.9.6 — 모드 전환 도구 호출이 정말 사용자 명령인지 대조하려고 최근 입력 자막을 기억한다.
             recordUserTranscript(text);
-            sessionText.append("나: ").append(text).append('\n');
+            // 0.9.10 — 사용자 발화가 시작되면 열려 있던 AI 줄은 닫는다(다음 AI 출력은 새 "AI: " 줄).
+            sessionText.appendLine("나", text);
             dispatchInputText(text);
             if (interpreterMode) {
                 handleInterpreterInput(text);
@@ -2579,8 +2622,13 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onOutputTranscript(String text) {
-            sessionText.append("AI: ").append(text).append('\n');
-            dispatchOutputText(text);
+            // 0.9.10 — 한 차례 안에서 이어지는 자막 조각은 같은 "AI: " 줄에 합친다.
+            boolean newLine = sessionText.appendOutput(text);
+            if (newLine) {
+                dispatchOutputText(text);
+            } else {
+                dispatchOutputTextContinuation(text);
+            }
             if (photoLiveNoticePending) {
                 // 0.8.8 — 사진 답이 나온 뒤에는 "이어서 말로 물어보세요" 안내로 바꿔 준다.
                 photoLiveNoticePending = false;
@@ -2599,6 +2647,8 @@ public class LiveSessionService extends Service {
             }
             // 0.7.5 — 모든 모드에서 모델 발화를 끝처리하고 잔향 꼬리 뒤에 업링크를 연다.
             endModelSpeech();
+            // 0.9.10 — 끊긴 차례의 AI 자막 줄을 닫는다(다음 AI 출력은 새 줄).
+            sessionText.endOutput();
             if (interpreterMode) {
                 // 말이 끊긴 경우에도 다음 말은 새 차례로 잡는다.
                 turnOpen = false;
@@ -2608,6 +2658,8 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+            // 0.9.10 — 차례가 끝나면 "AI: " 자막 줄을 닫는다(다음 차례는 새 줄에서 시작).
+            sessionText.endOutput();
             if (pendingEnd) {
                 // "이제 그만" — 마지막 인사가 끝났으니 대화를 닫는다.
                 main.post(new Runnable() {
