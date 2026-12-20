@@ -35,7 +35,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends AppCompatActivity implements LiveSessionService.Listener {
+public class MainActivity extends AppCompatActivity implements LiveSessionService.Listener, GlassesBle.Listener {
 
     private static final String TAG = "MainActivity";
     private static final int REQUEST_PERMISSIONS = 101;
@@ -49,6 +49,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private View statusDot;
     private TextView micStatusText;
     private TextView glassesText;
+    /** 1.0.2 — 메인 화면 안경 배터리 표시(🔋 85% / ⚡ 85%). */
+    private TextView glassesBatteryText;
     private TextView photoStageText;
     private TextView transcriptText;
     /** 0.8.3 — 메인 화면 전체를 감싸는 바깥 스크롤. */
@@ -112,6 +114,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         statusDot = findViewById(R.id.statusDot);
         micStatusText = findViewById(R.id.micStatusText);
         glassesText = findViewById(R.id.glassesText);
+        glassesBatteryText = findViewById(R.id.glassesBatteryText);
         photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
         mainScroll = findViewById(R.id.mainScroll);
@@ -120,9 +123,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         bargeInButton = findViewById(R.id.bargeInButton);
         presetSpinner = findViewById(R.id.presetSpinner);
         interpreterButton = findViewById(R.id.interpreterButton);
-        cameraButton = findViewById(R.id.cameraButton);
-        cameraPreview = findViewById(R.id.cameraPreview);
-        cameraStatusText = findViewById(R.id.cameraStatusText);
+        // 1.0.2 — 메인 화면에서 '폰 카메라 실시간' 카드를 제거해 cameraButton·cameraPreview·
+        // cameraStatusText 는 activity_main.xml 에 없다(필드는 null 로 남고 아래 코드는 모두 null-safe).
         wakeButton = findViewById(R.id.wakeButton);
         wakeTitleText = findViewById(R.id.wakeTitleText);
         wakeStatusText = findViewById(R.id.wakeStatusText);
@@ -246,12 +248,16 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
         setupPresetSpinner();
 
-        cameraButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                togglePhoneCamera();
-            }
-        });
+        // 1.0.2 — 메인 화면에서 '폰 카메라 실시간' 카드를 제거해 cameraButton 이 없다(findViewById = null).
+        // 음성 명령(toggle_phone_camera) 경로는 남아 있으므로 나머지 폰 카메라 코드도 null-safe 로 둔다.
+        if (cameraButton != null) {
+            cameraButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    togglePhoneCamera();
+                }
+            });
+        }
 
         startButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -324,6 +330,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
 
         glassesBle = GlassesBle.get(this);
+        // 1.0.2 — 안경 배터리 알림·상태를 메인 화면에서 바로 받는다.
+        glassesBle.addListener(this);
         PhotoAsk.warmUp(this);
         setupMediaSession();
         refreshGlassesLine();
@@ -354,6 +362,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         AppState.setScreen(AppState.SCREEN_MAIN);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
         refreshGlassesLine();
+        updateGlassesBatteryFromCache();
         if (presetSpinner.getSelectedItemPosition() != Prefs.preset(this)) {
             presetSpinner.setSelection(Prefs.preset(this));
         }
@@ -420,6 +429,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
         mediaCallback = null;
         if (glassesBle != null) {
+            glassesBle.removeListener(this);
             glassesBle.destroy();
         }
         super.onDestroy();
@@ -1725,33 +1735,78 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     private void checkGlasses() {
         glassesText.setText("안경 상태 확인 중…");
-        GlassesBle.Listener bleListener = new GlassesBle.Listener() {
-            @Override
-            public void onScan(boolean scanning) {
-            }
-
-            @Override
-            public void onStatus(final String summary) {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        glassesText.setText(summary);
-                    }
-                });
-            }
-
-            @Override
-            public void onNote(final String text) {
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        glassesText.setText(text);
-                    }
-                });
-            }
-        };
-        glassesBle.startScan(bleListener);
+        // 1.0.2 — MainActivity 자체가 GlassesBle.Listener 라서 onStatus·onNote·onGlassesBattery 로 받는다.
+        glassesBle.startScan(this);
         glassesBle.connectToSaved();
+    }
+
+    // ---- 1.0.2 — GlassesBle.Listener: 안경 상태·배터리 ----
+
+    @Override
+    public void onScan(boolean scanning) {
+    }
+
+    @Override
+    public void onStatus(final String summary) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (glassesText != null) {
+                    glassesText.setText(summary);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onNote(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (glassesText != null) {
+                    glassesText.setText(text);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onGlassesBattery(final int percent, final boolean charging) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateGlassesBattery(percent, charging);
+            }
+        });
+    }
+
+    /** 안경이 연결돼 배터리 값이 들어오면 🔋 85% (충전 중이면 ⚡ 85%) 를 보여 주고, 없으면 숨긴다. */
+    private void updateGlassesBattery(int percent, boolean charging) {
+        if (glassesBatteryText == null) {
+            return;
+        }
+        if (percent < 0 || percent > 100) {
+            glassesBatteryText.setText("");
+            glassesBatteryText.setVisibility(View.GONE);
+            return;
+        }
+        glassesBatteryText.setText(getString(
+                charging ? R.string.main_glasses_battery_charging : R.string.main_glasses_battery,
+                percent));
+        glassesBatteryText.setVisibility(View.VISIBLE);
+    }
+
+    private void updateGlassesBatteryFromCache() {
+        if (glassesBle == null) {
+            updateGlassesBattery(-1, false);
+            return;
+        }
+        Integer percent = glassesBle.lastBatteryPercent();
+        if (percent == null) {
+            updateGlassesBattery(-1, false);
+        } else {
+            updateGlassesBattery(percent, glassesBle.lastBatteryCharging());
+        }
     }
 
     private void refreshGlassesLine() {

@@ -30,6 +30,12 @@ public final class HeyCyanProtocol {
     public static final int CMD_DEVICE_NOTIFY = 0x73;
     /** 0.9.19 — 0x73 알림 type 0x02: 사진 준비 완료(Prism Pro W1/C0998m 의 b9 == 2). */
     public static final int NOTIFY_PHOTO_READY = 0x02;
+    /** 1.0.2 — 0x73 알림 type 0x05: 배터리 잔량(payload[1]) + 충전 여부(payload[2]). */
+    public static final int NOTIFY_BATTERY = 0x05;
+    /** 1.0.2 — 배터리 조회/응답 opcode 0x42(벤더 SDK ACTION_GLASSES_BATTERY, syncBattery). */
+    public static final int CMD_BATTERY = 0x42;
+    /** 1.0.2 — 0x41 타입 3 배터리 응답(방어적 지원, payload {02,01,03,percent,charging}). */
+    public static final int CAM_SUB_BATTERY = 0x03;
 
     /** 사진 찍기 (payload {02,01,01}). */
     public static final int CAM_SUB_PHOTO = 0x01;
@@ -95,6 +101,14 @@ public final class HeyCyanProtocol {
         return frame(CMD_CAMERA, new byte[] {0x02, 0x01, (byte) CAM_SUB_PHOTO});
     }
 
+    /**
+     * 1.0.2 — 배터리 조회 명령. 벤더 SDK LargeDataHandler.syncBattery() 와 같은 프레임이다
+     * (opcode 0x42, payload {00, 00}). 응답은 같은 opcode 0x42 로 payload[0]=잔량, payload[1]=충전 여부.
+     */
+    public static byte[] batteryRequestFrame() {
+        return frame(CMD_BATTERY, new byte[] {0x00, 0x00});
+    }
+
     /** 사진 조각 하나를 달라는 요청. */
     public static byte[] pictureRequestFrame(int index) {
         return frame(CMD_PICTURE, new byte[] {0x01, (byte) (index & 0xFF),
@@ -144,6 +158,69 @@ public final class HeyCyanProtocol {
          */
         public boolean isPhotoBurstMode() {
             return isPhotoReadyReport() && payload.length >= 6 && (payload[5] & 0xFF) == 1;
+        }
+
+        /** 1.0.2 — 0x73 type 0x05 배터리 알림인지(Prism Pro W1/C0998m 의 b9 == 5). */
+        public boolean isBatteryNotify() {
+            return opcode == CMD_DEVICE_NOTIFY && payload != null && payload.length >= 2
+                    && (payload[0] & 0xFF) == NOTIFY_BATTERY;
+        }
+
+        /**
+         * 1.0.2 — 배터리 잔량(0~100). 배터리 프레임이 아니거나 범위 밖이면 -1.
+         *
+         * <ul>
+         *   <li>0x73 type 0x05: payload {05, percent, charging != 0}</li>
+         *   <li>0x42 (벤더 SDK ACTION_GLASSES_BATTERY 응답): payload {percent, charging != 0}</li>
+         *   <li>0x41 type 0x03 (방어적): payload {02, 01, 03, percent, charging} 또는 {02, 03, percent, charging}</li>
+         * </ul>
+         */
+        public int batteryPercent() {
+            if (isBatteryNotify()) {
+                return validPercent(payload[1]);
+            }
+            if (opcode == CMD_BATTERY && payload != null && payload.length >= 1) {
+                return validPercent(payload[0]);
+            }
+            if (opcode == CMD_CAMERA && payload != null) {
+                if (payload.length >= 5 && (payload[0] & 0xFF) == 0x02
+                        && (payload[1] & 0xFF) == 0x01
+                        && (payload[2] & 0xFF) == CAM_SUB_BATTERY) {
+                    return validPercent(payload[3]);
+                }
+                if (payload.length >= 4 && (payload[0] & 0xFF) == 0x02
+                        && (payload[1] & 0xFF) == CAM_SUB_BATTERY) {
+                    return validPercent(payload[2]);
+                }
+            }
+            return -1;
+        }
+
+        /** 1.0.2 — 배터리 프레임의 충전 여부(payload 의 충전 바이트 != 0). 배터리 프레임이 아니면 false. */
+        public boolean batteryCharging() {
+            if (isBatteryNotify()) {
+                return payload.length >= 3 && (payload[2] & 0xFF) != 0;
+            }
+            if (opcode == CMD_BATTERY && payload != null && payload.length >= 2) {
+                return (payload[1] & 0xFF) != 0;
+            }
+            if (opcode == CMD_CAMERA && payload != null) {
+                if (payload.length >= 5 && (payload[0] & 0xFF) == 0x02
+                        && (payload[1] & 0xFF) == 0x01
+                        && (payload[2] & 0xFF) == CAM_SUB_BATTERY) {
+                    return (payload[4] & 0xFF) != 0;
+                }
+                if (payload.length >= 4 && (payload[0] & 0xFF) == 0x02
+                        && (payload[1] & 0xFF) == CAM_SUB_BATTERY) {
+                    return (payload[3] & 0xFF) != 0;
+                }
+            }
+            return false;
+        }
+
+        private static int validPercent(byte raw) {
+            int percent = raw & 0xFF;
+            return percent <= 100 ? percent : -1;
         }
 
         /** 사진 조각의 전체 개수. 아직 모르면 -1. */

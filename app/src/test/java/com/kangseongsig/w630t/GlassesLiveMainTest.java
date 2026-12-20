@@ -239,6 +239,13 @@ public class GlassesLiveMainTest {
         GlassesLiveController.testFrameCapture = null;
         GlassesLivePreview.stop();
         AppExit.finishAll();
+        // 1.0.2 — GlassesBle 싱글턴은 테스트마다 새 Application 컨텍스트로 다시 만든다.
+        try {
+            Field shared = GlassesBle.class.getDeclaredField("shared");
+            shared.setAccessible(true);
+            shared.set(null, null);
+        } catch (Exception ignored) {
+        }
         grantAllPermissions();
     }
 
@@ -272,6 +279,12 @@ public class GlassesLiveMainTest {
         LiveSessionService.exitKillsProcess = true;
         AppExit.finishAll();
         GlassesLivePreview.stop();
+        try {
+            Field shared = GlassesBle.class.getDeclaredField("shared");
+            shared.setAccessible(true);
+            shared.set(null, null);
+        } catch (Exception ignored) {
+        }
     }
 
     private void grantAllPermissions() {
@@ -378,6 +391,119 @@ public class GlassesLiveMainTest {
         assertEquals("🛑 영상 끄기", stop.getText().toString());
         assertEquals("📸 이 장면 물어보기", ask.getText().toString());
         assertFalse("영상이 나오기 전에는 묻기 버튼이 꺼져 있다", ask.isEnabled());
+    }
+
+    // ---- 1b. 1.0.2 — 메인 화면 '폰 카메라 실시간' 카드 제거 ----
+
+    private static boolean hasText(View view, String needle) {
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && text.toString().contains(needle)) {
+                return true;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasText(group.getChildAt(i), needle)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void mainScreenHidesOrRemovesPhoneCameraCard() throws Exception {
+        MainActivity activity = buildMain();
+        layout(activity.getWindow().getDecorView(), 360, 640);
+
+        String[] removedIds = new String[]{"phoneCameraCard", "cameraButton", "cameraPreview", "cameraStatusText"};
+        for (String id : removedIds) {
+            assertEquals("1.0.2 — activity_main.xml 에서 " + id + " 가 완전히 제거되어 id 가 없다",
+                    0, app.getResources().getIdentifier(id, "id", app.getPackageName()));
+        }
+
+        String title = app.getString(R.string.main_phone_camera);
+        assertTrue("문자열 제목은 '폰 카메라 실시간' 을 포함한다", title.contains("폰 카메라 실시간"));
+        assertFalse("메인 화면 어디에도 '폰 카메라 실시간' 항목이 보이지 않는다",
+                hasText(activity.getWindow().getDecorView(), title));
+        assertFalse("메인 화면 어디에도 '폰 카메라' 문구가 보이지 않는다",
+                hasText(activity.getWindow().getDecorView(), "폰 카메라"));
+
+        assertNotNull("나머지 메인 화면(안경 실시간 화면 버튼)은 그대로다",
+                activity.findViewById(R.id.glassesLiveButton));
+
+        // 뷰가 없는 상태에서도 폰 카메라 관련 콜백·UI 갱신이 null-safe 하게 지나간다.
+        activity.onPhoneCameraChanged(false);
+        idleMain();
+        activity.onPhoneCameraChanged(true);
+        idleMain();
+        Method updateCameraUi = MainActivity.class.getDeclaredMethod("updateCameraUi");
+        updateCameraUi.setAccessible(true);
+        updateCameraUi.invoke(activity);
+        idleMain();
+    }
+
+    // ---- 1c. 1.0.2 — 메인 화면 안경 배터리 표시 ----
+
+    @Test
+    public void mainScreenShowsGlassesBatteryPercentAndCharging() {
+        MainActivity activity = buildMain();
+        idleMain();
+        TextView battery = activity.findViewById(R.id.glassesBatteryText);
+        assertNotNull("메인 화면 안경 배터리 표시 뷰", battery);
+        assertEquals("배터리 값이 오기 전에는 숨김", View.GONE, battery.getVisibility());
+
+        activity.onGlassesBattery(85, false);
+        idleMain();
+        assertEquals("배터리만 있으면 🔋 85%", "🔋 85%", battery.getText().toString());
+        assertEquals(View.VISIBLE, battery.getVisibility());
+
+        activity.onGlassesBattery(85, true);
+        idleMain();
+        assertEquals("충전 중이면 ⚡ 85%", "⚡ 85%", battery.getText().toString());
+        assertEquals(View.VISIBLE, battery.getVisibility());
+
+        activity.onGlassesBattery(-1, false);
+        idleMain();
+        assertEquals("안경 연결이 끊기면 숨긴다", View.GONE, battery.getVisibility());
+        assertEquals("배터리 글자도 비운다", "", battery.getText().toString());
+    }
+
+    @Test
+    public void glassesBleBatteryNotifyUpdatesMainScreenImmediately() {
+        MainActivity activity = buildMain();
+        idleMain();
+        TextView battery = activity.findViewById(R.id.glassesBatteryText);
+        GlassesBle ble = GlassesBle.get(app);
+        ble.addListener(activity);
+
+        // 0x73 type 5 배터리 알림: 72%, 충전 중
+        ble.handleBatteryNotifyChunk(HeyCyanProtocol.frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY,
+                new byte[] {0x05, 72, 0x01}));
+        idleMain();
+        assertEquals("0x73 type 5 → ⚡ 72%", "⚡ 72%", battery.getText().toString());
+        assertEquals(View.VISIBLE, battery.getVisibility());
+        assertEquals(Integer.valueOf(72), ble.lastBatteryPercent());
+        assertTrue(ble.lastBatteryCharging());
+
+        ble.handleBatteryNotifyChunk(HeyCyanProtocol.frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY,
+                new byte[] {0x05, 55, 0x00}));
+        idleMain();
+        assertEquals("0x73 type 5 → 🔋 55%", "🔋 55%", battery.getText().toString());
+
+        // 범위 밖 값은 무시되어 화면이 그대로다.
+        ble.handleBatteryNotifyChunk(HeyCyanProtocol.frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY,
+                new byte[] {0x05, (byte) 150, 0x01}));
+        idleMain();
+        assertEquals("범위 밖 배터리 값은 무시", "🔋 55%", battery.getText().toString());
+
+        ble.clearBattery(true);
+        idleMain();
+        assertEquals("연결 해제 → 배터리 숨김", View.GONE, battery.getVisibility());
+        assertEquals("", battery.getText().toString());
+        assertNull(ble.lastBatteryPercent());
     }
 
     // ---- 2. 프롬프트·도구 선언 ----

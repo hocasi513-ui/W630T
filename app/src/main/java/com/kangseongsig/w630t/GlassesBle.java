@@ -60,6 +60,12 @@ public class GlassesBle {
         /** 0.7.0 — 스캔 중 HeyCyan 계열 이름이 보이면 알려 준다(목록에서 골라 등록할 수 있게). */
         default void onCandidate(String name, String address) {
         }
+
+        /**
+         * 1.0.2 — 안경 배터리 잔량(0~100)과 충전 여부. 연결이 끊겨 초기화되면 percent = -1.
+         */
+        default void onGlassesBattery(int percent, boolean charging) {
+        }
     }
 
     /** 연결이 준비됐는지(또는 실패했는지) 한 번 알려 주는 콜백. */
@@ -112,6 +118,8 @@ public class GlassesBle {
      * 콜백이 바로 와도 이 간격만큼은 쉬어 안경 BLE 수신 버퍼가 넘치지 않게 한다.
      */
     static final long WRITE_MIN_INTERVAL_MS = 8L;
+    /** 1.0.2 — 연결 중 배터리 조회 명령(0x42)을 보내는 간격. */
+    static final long BATTERY_POLL_INTERVAL_MS = 60_000L;
 
     private static GlassesBle shared;
 
@@ -140,7 +148,11 @@ public class GlassesBle {
     private volatile boolean heyCyanReady = false;
     private volatile int mtu = 23;
 
-    private Integer batteryPercent = null;
+    /** 1.0.2 — 마지막으로 받은 안경 배터리 잔량(0~100, 모르면 null)과 충전 여부. */
+    private volatile Integer lastBatteryPercent = null;
+    private volatile boolean lastBatteryCharging = false;
+    /** 1.0.2 — 0x73 알림 조각에서 배터리 프레임을 이어 붙여 읽기 위한 리더. */
+    private final HeyCyanProtocol.FrameReader batteryFrameReader = new HeyCyanProtocol.FrameReader();
     private String firmware = null;
     private String model = null;
     private String deviceName = null;
@@ -161,6 +173,18 @@ public class GlassesBle {
         @Override
         public void run() {
             completeLink(false, "안경 연결 시간이 초과되었습니다. 안경 전원과 거리를 확인해 주세요.");
+        }
+    };
+
+    /** 1.0.2 — 연결 중 배터리 잔량을 주기적으로 묻는다. */
+    private final Runnable batteryPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isConnected() || !heyCyanReady) {
+                return;
+            }
+            requestBattery();
+            handler.postDelayed(this, BATTERY_POLL_INTERVAL_MS);
         }
     };
 
@@ -393,7 +417,9 @@ public class GlassesBle {
     private void connect(BluetoothDevice device) {
         closeGatt();
         deviceName = safeName(device);
-        batteryPercent = null;
+        lastBatteryPercent = null;
+        lastBatteryCharging = false;
+        batteryFrameReader.reset();
         firmware = null;
         model = null;
         heyCyanReady = false;
@@ -420,6 +446,8 @@ public class GlassesBle {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false;
                 heyCyanReady = false;
+                stopBatteryPolling();
+                clearBattery(true);
                 // 0.9.19 — 기다리던 write 를 깨우고, 다음 연결에서는 화질 명령을 다시 보내게 한다.
                 abortPendingWrites();
                 GlassesCamera.resetAppliedQuality();
@@ -450,10 +478,12 @@ public class GlassesBle {
                     Log.w(TAG, "requestMtu denied", e);
                 }
                 report("안경 연결됨 · 촬영 준비 " + (heyCyanReady ? "완료" : "일부 없음"));
+                startBatteryPolling();
             } else {
                 report("안경 서비스를 찾지 못했습니다");
             }
 
+            // 1.0.2 — 표준 BLE Battery Service(0x180F / 0x2A19)가 있으면 읽고 알림(notify)도 받는다.
             BluetoothGattService batteryService = g.getService(SERVICE_BATTERY);
             if (batteryService != null) {
                 BluetoothGattCharacteristic level =
@@ -464,6 +494,7 @@ public class GlassesBle {
                     } catch (SecurityException e) {
                         Log.w(TAG, "read battery denied", e);
                     }
+                    enableNotifications(g, level);
                 }
             }
 
@@ -512,8 +543,8 @@ public class GlassesBle {
             UUID uuid = characteristic.getUuid();
             byte[] value = characteristic.getValue();
             if (uuid.equals(CHAR_BATTERY_LEVEL) && value != null && value.length > 0) {
-                batteryPercent = value[0] & 0xFF;
-                report("배터리 " + batteryPercent + "%");
+                // 1.0.2 — 표준 Battery Service 읽기. 충전 여부는 알려 주지 않으므로 기존 값을 유지한다.
+                updateBatteryFromStandardService(value[0] & 0xFF);
             } else if (uuid.equals(CHAR_FIRMWARE) && value != null) {
                 firmware = new String(value).trim();
                 report("펌웨어 " + firmware);
@@ -560,9 +591,16 @@ public class GlassesBle {
         if (characteristic == null || value == null || value.length == 0) {
             return;
         }
+        if (CHAR_BATTERY_LEVEL.equals(characteristic.getUuid())) {
+            // 1.0.2 — 표준 Battery Service 의 알림/notify (0x2A19, 1바이트 잔량).
+            updateBatteryFromStandardService(value[0] & 0xFF);
+            return;
+        }
         if (!CHAR_HEYCYAN_NOTIFY.equals(characteristic.getUuid())) {
             return;
         }
+        // 1.0.2 — 0x73 type 5 배터리 알림이면 잔량·충전 여부를 먼저 반영한다.
+        handleBatteryNotifyChunk(value);
         NotifyListener listener = notifyListener;
         if (listener != null) {
             try {
@@ -747,12 +785,109 @@ public class GlassesBle {
         }
     }
 
+    // ---- 1.0.2 — 안경 배터리 잔량·충전 ----
+
+    /** 마지막으로 받은 배터리 잔량(0~100). 모르거나 연결이 끊겼으면 null. */
+    public Integer lastBatteryPercent() {
+        return lastBatteryPercent;
+    }
+
+    /** 마지막으로 받은 충전 여부. */
+    public boolean lastBatteryCharging() {
+        return lastBatteryCharging;
+    }
+
+    /** 배터리 조회 명령(0x42)을 보낸다. 벤더 SDK syncBattery 와 같은 프레임이다. */
+    public void requestBattery() {
+        if (isConnected() && writeChar != null) {
+            write(HeyCyanProtocol.batteryRequestFrame());
+        }
+    }
+
+    private void startBatteryPolling() {
+        handler.removeCallbacks(batteryPollRunnable);
+        handler.post(batteryPollRunnable);
+    }
+
+    private void stopBatteryPolling() {
+        handler.removeCallbacks(batteryPollRunnable);
+    }
+
+    /**
+     * 0x73 알림 조각에서 배터리 프레임을 해석한다(조각이 나뉘어 와도 FrameReader 로 이어 붙인다).
+     * 시험에서도 같은 경로를 부른다.
+     */
+    boolean handleBatteryNotifyChunk(byte[] value) {
+        if (value == null || value.length == 0) {
+            return false;
+        }
+        boolean found = false;
+        for (HeyCyanProtocol.Frame frame : batteryFrameReader.feed(value)) {
+            int percent = frame.batteryPercent();
+            if (percent >= 0) {
+                updateBattery(percent, frame.batteryCharging(), true);
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /** 표준 Battery Service(0x180F/0x2A19)의 잔량. 충전 여부는 알려 주지 않아 기존 값을 유지한다. */
+    void updateBatteryFromStandardService(int percent) {
+        updateBattery(percent, false, false);
+    }
+
+    private void updateBattery(int percent, boolean charging, boolean chargingKnown) {
+        if (percent < 0 || percent > 100) {
+            Log.w(TAG, "battery percent out of range: " + percent);
+            return;
+        }
+        boolean nextCharging = chargingKnown ? charging
+                : (lastBatteryPercent != null ? lastBatteryCharging : false);
+        boolean changed = lastBatteryPercent == null || lastBatteryPercent != percent
+                || lastBatteryCharging != nextCharging;
+        lastBatteryPercent = percent;
+        lastBatteryCharging = nextCharging;
+        report("배터리 " + percent + "%" + (nextCharging ? " · 충전 중" : ""));
+        if (changed) {
+            dispatchBattery(percent, nextCharging);
+        }
+    }
+
+    /** 연결이 끊기거나 닫힐 때 배터리 값을 비운다. notifyListeners 면 percent=-1 로 알린다. */
+    void clearBattery(boolean notifyListeners) {
+        lastBatteryPercent = null;
+        lastBatteryCharging = false;
+        batteryFrameReader.reset();
+        if (notifyListeners) {
+            dispatchBattery(-1, false);
+        }
+    }
+
+    private void dispatchBattery(final int percent, final boolean charging) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener listener : listeners) {
+                    try {
+                        listener.onGlassesBattery(percent, charging);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
     private void report(String extra) {
         StringBuilder builder = new StringBuilder();
         builder.append(deviceName == null || deviceName.isEmpty() ? "안경" : deviceName);
         builder.append(" · ").append(extra);
-        if (batteryPercent != null) {
-            builder.append(" · 배터리 ").append(batteryPercent).append("%");
+        Integer battery = lastBatteryPercent;
+        if (battery != null) {
+            builder.append(" · 배터리 ").append(battery).append("%");
+            if (lastBatteryCharging) {
+                builder.append(" (충전 중)");
+            }
         }
         if (firmware != null && !firmware.isEmpty()) {
             builder.append(" · FW ").append(firmware);
@@ -914,6 +1049,8 @@ public class GlassesBle {
         gatt = null;
         connected = false;
         heyCyanReady = false;
+        stopBatteryPolling();
+        clearBattery(false);
         notifyChar = null;
         writeChar = null;
         // 0.9.19 — 기다리던 응답형 write 를 깨우고, 다음 연결에서는 화질 명령을 다시 보내게 한다.
@@ -937,6 +1074,7 @@ public class GlassesBle {
      */
     public void destroy() {
         stopScan();
+        stopBatteryPolling();
         unregisterDiscovery();
         handler.removeCallbacks(connectTimeout);
         pendingLink = null;
