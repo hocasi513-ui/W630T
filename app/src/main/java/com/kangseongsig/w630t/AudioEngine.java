@@ -11,6 +11,7 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -102,6 +103,13 @@ import java.util.concurrent.atomic.AtomicLong;
  *    재생 스레드를 끝내는 것은 running 이 꺼졌을 때(!running)뿐이다.
  *  - createTrack() 은 트랙을 만든 직후 track.play() 를 부르고(실패하면 null), startOutput() 은
  *    성공한 트랙마다 재생 스레드를 띄운다.
+ *
+ * 0.9.12 — 소음 억제(NoiseSuppressor) 보조 효과.
+ *  - AcousticEchoCanceler 와 나란히, 기기에서 NoiseSuppressor 가 쓸 수 있으면 지금 AudioRecord 세션에
+ *    보조로 붙인다(예외 안전). 마이크를 닫거나 다시 열 때 releaseNoiseSuppressor() 로 함께 해제한다.
+ *  - AI 안경 자동 보호: 지금 블루투스 출력이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue 등)인지
+ *    알려 주는 bluetoothOutputLabel()/isGlassesBluetoothOutput(...) 을 추가해, 풀듀플렉스를 켜 두어도
+ *    LiveSessionService 가 안경에서는 모델 발화 중 업링크를 잠글 수 있게 한다.
  *
  * 0.9.10 — 말 중간 끊김·자기 목소리 에코로 끊김("끊기고 쪼개져, 그러다가 다시 시작하고 반복하고").
  *  - DRAIN_IDLE_TIMEOUT_MS 150 → 450ms: Gemini Live 는 한 차례 안에서도 150~350ms 틈을 두고
@@ -217,6 +225,8 @@ public class AudioEngine {
     private final Object inputLock = new Object();
     private volatile AudioRecord record;
     private volatile AcousticEchoCanceler echoCanceler;
+    /** 0.9.12 — 기기에서 쓸 수 있으면 AudioRecord 세션에 함께 붙이는 소음 억제 효과. */
+    private volatile NoiseSuppressor noiseSuppressor;
     private volatile int inputSource = MediaRecorder.AudioSource.MIC;
     private volatile int inputPeak = 0;
     private volatile long lastVoiceAtMs = 0L;
@@ -444,6 +454,7 @@ public class AudioEngine {
             preferBuiltinMic(candidate);
         }
         attachEchoCanceler(candidate);
+        attachNoiseSuppressor(candidate);
         try {
             candidate.startRecording();
         } catch (Exception e) {
@@ -601,6 +612,7 @@ public class AudioEngine {
                 preferBuiltinMic(fresh);
             }
             attachEchoCanceler(fresh);
+            attachNoiseSuppressor(fresh);
             try {
                 fresh.startRecording();
             } catch (Exception e) {
@@ -661,8 +673,55 @@ public class AudioEngine {
         }
     }
 
+    /**
+     * 0.9.12 — 기기에서 NoiseSuppressor 를 지원하면 지금 AudioRecord 세션에 보조로 붙인다.
+     * AcousticEchoCanceler 와 마찬가지로 일부 기기는 MIC 소스에 효과를 걸지 못하거나 생성 중
+     * 예외를 던지므로 Throwable 까지 잡고 절대 앱을 멈추지 않는다.
+     */
+    private void attachNoiseSuppressor(AudioRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        releaseNoiseSuppressor();
+        try {
+            if (!NoiseSuppressor.isAvailable()) {
+                Log.i(TAG, "NoiseSuppressor not available on this device");
+                return;
+            }
+            NoiseSuppressor suppressor = NoiseSuppressor.create(rec.getAudioSessionId());
+            if (suppressor == null) {
+                Log.i(TAG, "NoiseSuppressor.create returned null");
+                return;
+            }
+            suppressor.setEnabled(true);
+            noiseSuppressor = suppressor;
+            Log.i(TAG, "NoiseSuppressor attached, enabled=" + suppressor.getEnabled()
+                    + " session=" + rec.getAudioSessionId());
+        } catch (Throwable t) {
+            Log.w(TAG, "NoiseSuppressor attach failed", t);
+            releaseNoiseSuppressor();
+        }
+    }
+
+    private void releaseNoiseSuppressor() {
+        NoiseSuppressor suppressor = noiseSuppressor;
+        noiseSuppressor = null;
+        if (suppressor == null) {
+            return;
+        }
+        try {
+            suppressor.setEnabled(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            suppressor.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void closeQuietly(AudioRecord rec) {
         releaseEchoCanceler();
+        releaseNoiseSuppressor();
         if (rec == null) {
             return;
         }
@@ -878,6 +937,36 @@ public class AudioEngine {
      */
     public boolean isBluetoothOutputActive() {
         return !communicationRoute && !forceSpeaker && bluetoothOutput != null;
+    }
+
+    /**
+     * 0.9.12 — 지금 블루투스 출력으로 잡아 둔 기기의 이름(제품명). 없으면 빈 문자열.
+     * 오픈이어 AI 안경 판별(MicDiagnostics.isOpenEarGlasses)에 쓴다.
+     */
+    public String bluetoothOutputLabel() {
+        AudioDeviceInfo info = bluetoothOutput;
+        if (info == null) {
+            return "";
+        }
+        try {
+            CharSequence name = info.getProductName();
+            return name == null ? "" : name.toString().trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * 0.9.12 — 지금 소리가 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue 등 또는 저장해 둔 안경)으로
+     * 나가는지. 안경 SCO 경로(communicationRoute)면 참이고, SCO 없이 A2DP 로만 붙어 있어도
+     * 출력 기기 이름이나 저장된 안경 이름·주소로 안경을 알아본다.
+     *
+     * <p>같은 오픈이어 안경이라도 Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 false 여서
+     * 풀듀플렉스를 켜면 그대로 말로 끊을 수 있다.
+     */
+    public boolean isGlassesBluetoothOutput(String savedGlassesName, String savedGlassesAddress) {
+        return MicDiagnostics.isOpenEarGlasses(communicationRoute, bluetoothOutputLabel(),
+                savedGlassesName, savedGlassesAddress);
     }
 
     /** 일반 대화(comm) 트랙에 적용할 preferred device 정책(진단·테스트용). */
@@ -1369,6 +1458,7 @@ public class AudioEngine {
         }
         closeQuietly(rec);
         releaseEchoCanceler();
+        releaseNoiseSuppressor();
 
         if (commThread != null) {
             commThread.interrupt();

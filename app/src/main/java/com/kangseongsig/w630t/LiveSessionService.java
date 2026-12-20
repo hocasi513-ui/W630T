@@ -1630,6 +1630,9 @@ public class LiveSessionService extends Service {
      * W630T·AG66 오픈이어 안경은 SCO 없이 A2DP 로만 붙을 때가 있어 routedToGlasses=false +
      * bluetoothOutputActive=true 가 되는데, 0.9.4~0.9.10 은 이를 "이어폰 풀듀플렉스"로 보고 잠금을
      * 꺼 버려 안경 다리 스피커 소리가 안경 마이크로 그대로 들어갔다("나: 서로의 특별한" 반복).
+     * 0.9.12 — 풀듀플렉스를 켜 두어도 지금 소리가 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue 등,
+     * SCO 라우팅이든 A2DP 든)으로 나가면 자동으로 업링크를 잠근다(effectiveFullDuplex=false).
+     * Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 풀듀플렉스가 유지된다.
      * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
      * 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고, 1초 진단 타이머도 다시 불러 상태를 맞춘다.
      */
@@ -1648,7 +1651,11 @@ public class LiveSessionService extends Service {
                 bluetoothEarphones);
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
-        boolean fullDuplex = Prefs.fullDuplex(this);
+        // 0.9.12 — 지금 소리가 오픈이어 AI 안경으로 나가면 풀듀플렉스 설정과 무관하게 에코 잠금을 유지한다.
+        boolean openEarGlassesActive = routedToGlasses
+                || engine.isGlassesBluetoothOutput(
+                        Prefs.glassesName(this), Prefs.glassesAddress(this));
+        boolean fullDuplex = Prefs.fullDuplex(this) && !openEarGlassesActive;
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
                 modelSpeaking, echoTail, echoRiskOut, guardBusy, fullDuplex));
     }

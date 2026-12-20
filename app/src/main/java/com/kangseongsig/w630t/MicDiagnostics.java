@@ -1,5 +1,7 @@
 package com.kangseongsig.w630t;
 
+import java.util.Locale;
+
 /**
  * 0.7.2 — 대화 중 "마이크 소리가 실제로 들어가는지"를 메인 화면에 1초마다 보여 주기 위한 판단 규칙.
  *
@@ -38,6 +40,14 @@ public final class MicDiagnostics {
      * 기본은 false — 출력 종류와 무관하게 모델 발화 중·재생 꼬리에는 업링크를 잠근다.
      */
     public static final boolean FULL_DUPLEX_DEFAULT = false;
+
+    /**
+     * 0.9.12 — 오픈이어 AI 안경으로 알아볼 블루투스 이름 접두사(대소문자·공백·기호 무시).
+     * W630T·AG66(HeyCyan/EYEVUE 계열)과 저장해 둔 안경을 판별한다.
+     */
+    private static final String[] OPEN_EAR_GLASSES_PREFIXES = {
+            "W630T", "AG66", "HEYCYAN", "EYEVUE", "CYAN", "SMARTGLASSES"
+    };
 
     private MicDiagnostics() {
     }
@@ -180,6 +190,90 @@ public final class MicDiagnostics {
             return false;
         }
         return !fullDuplexOptIn || echoRiskOutput;
+    }
+
+    /**
+     * 0.9.12 — 이름에서 대소문자·공백·기호를 없애 비교하기 좋게 만든다("W630T_A3E2" → "W630TA3E2").
+     */
+    static String compactLabel(String label) {
+        if (label == null) {
+            return "";
+        }
+        String upper = label.trim().toUpperCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(upper.length());
+        for (int i = 0; i < upper.length(); i++) {
+            char c = upper.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 0.9.12 — 블루투스 이름이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·Cyan·SmartGlasses)인지.
+     * "W630T_A3E2"·"AG66"·"HeyCyan"·"EyeVue-AG66"·"Smart Glasses" 는 참,
+     * "Galaxy Buds3 Pro"·"AirPods" 는 거짓이다.
+     */
+    public static boolean isOpenEarGlassesName(String label) {
+        String compact = compactLabel(label);
+        if (compact.isEmpty()) {
+            return false;
+        }
+        for (String prefix : OPEN_EAR_GLASSES_PREFIXES) {
+            if (compact.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 지금 연결된 출력 이름이 저장해 둔 안경 이름·주소와 같은 기기인지(짧은 별칭 포함). */
+    private static boolean matchesSavedGlasses(String activeLabel, String saved) {
+        String active = compactLabel(activeLabel);
+        String savedCompact = compactLabel(saved);
+        if (active.isEmpty() || savedCompact.isEmpty()) {
+            return false;
+        }
+        if (active.equals(savedCompact)) {
+            return true;
+        }
+        // 저장된 이름이 짧은 별칭(예: "W630T")이고 실제 제품명이 "W630T_A3E2" 인 경우.
+        return savedCompact.length() >= 4
+                && (active.contains(savedCompact) || savedCompact.contains(active));
+    }
+
+    /**
+     * 0.9.12 — 지금 소리가 오픈이어 AI 안경으로 나가고 있는지.
+     *
+     * <ul>
+     *   <li>안경 SCO 라우팅(routedToGlasses) → 참</li>
+     *   <li>지금 블루투스 출력 이름(activeBtLabel)이 안경 접두사에 맞거나 저장해 둔 안경 이름·주소와
+     *       같은 기기 → 참</li>
+     *   <li>지금 출력 이름을 아는데 안경이 아닌 다른 기기(갤럭시 버즈·에어팟)면 → 거짓</li>
+     *   <li>출력 이름을 알 수 없을 때(일부 기기·시험 환경)는 저장해 둔 안경 이름·주소 접두사로 판단 → 참</li>
+     * </ul>
+     *
+     * <p>안경 SCO 없이 A2DP 로만 붙은 W630T·AG66(routedToGlasses=false)도 여기서 참으로 잡아,
+     * 사용자가 풀듀플렉스를 켜 두어도 에코 잠금을 유지할 수 있게 한다.
+     */
+    public static boolean isOpenEarGlasses(boolean routedToGlasses, String activeBtLabel,
+                                           String savedGlassesName, String savedGlassesAddress) {
+        if (routedToGlasses) {
+            return true;
+        }
+        if (!compactLabel(activeBtLabel).isEmpty()) {
+            if (isOpenEarGlassesName(activeBtLabel)) {
+                return true;
+            }
+            if (matchesSavedGlasses(activeBtLabel, savedGlassesName)
+                    || matchesSavedGlasses(activeBtLabel, savedGlassesAddress)) {
+                return true;
+            }
+            // 지금 소리를 내보내는 블루투스 기기는 안경이 아니라 다른 기기(버즈·에어팟 등)다.
+            return false;
+        }
+        return isOpenEarGlassesName(savedGlassesName) || isOpenEarGlassesName(savedGlassesAddress);
     }
 
     public static int evaluate(boolean muted, boolean ready, boolean heardRecently,

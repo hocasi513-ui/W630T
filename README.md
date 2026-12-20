@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.11)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.12)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🛡️ 소음 억제 · AI 안경 자동 보호 (0.9.12)** | ① **소음 억제(`NoiseSuppressor`)** — `AudioEngine` 이 `AcousticEchoCanceler` 와 나란히, 기기에서 `NoiseSuppressor.isAvailable()` 이면 지금 `AudioRecord` 세션에 `NoiseSuppressor.create(rec.getAudioSessionId())` · `setEnabled(true)` 로 붙이고(`catch (Throwable)` 안전), 마이크를 닫거나 다시 열 때(`closeQuietly`·`stop`) `releaseNoiseSuppressor()` 로 함께 해제합니다. ② **AI 안경 자동 보호** — 설정의 풀듀플렉스("AI가 말하는 중에도 마이크 열기")를 켜 두어도, 지금 출력이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·Cyan·SmartGlasses 또는 저장해 둔 안경 이름·주소)이면 `LiveSessionService.refreshUplinkMute()` 가 `effectiveFullDuplex = Prefs.fullDuplex && !openEarGlasses` 로 모델 발화 중·재생 꼬리에 자동으로 업링크를 잠급니다(SCO 라우팅이든 A2DP 든). `MicDiagnostics.isOpenEarGlasses(...)` · `AudioEngine.bluetoothOutputLabel()` · `isGlassesBluetoothOutput(...)` 추가. Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 풀듀플렉스를 유지합니다. 단위 시험 401개. |
 | **🔇 안경 블루투스 에코 완전 차단 — A2DP 안경에서도 AI 말 중 마이크 잠금 (0.9.11)** | 성식 님 보고: 안경으로 대화하면 `나: 서로의 특별한` 이 세 번 반복됨(오픈이어 안경 소리가 마이크로 그대로 들어감). **원인** — W630T 안경이 SCO 없이 A2DP 로만 연결되면 `routedToGlasses=false` 인데 `engine.isBluetoothOutputActive()=true` 라, `MicDiagnostics.isEchoRiskOutput(...)` 이 "에코 위험 출력 아님(귀에 꽂는 이어폰)"으로 판단해 `uplinkMuted=false` 로 열어 두었음. **수정** — `MicDiagnostics.uplinkMuted`/`playbackMute`(5인자, `fullDuplexOptIn` 추가)가 기본(`FULL_DUPLEX_DEFAULT=false`)으로 출력 종류(폰 스피커·안경 SCO·A2DP 오픈이어 안경·블루투스 이어폰)와 무관하게 `modelSpeaking`·`echoTail` 동안 업링크를 무조건 잠금. `LiveSessionService.refreshUplinkMute()` 가 `Prefs.fullDuplex(this)`(기본 false)를 읽어 전달. 명시적 풀듀플렉스 설정(설정 화면 스위치 "AI가 말하는 중에도 마이크 열기", 기본 꺼짐)을 켰을 때만 예전 이어폰 판정으로 연다. 단위 시험 398개(A2DP 안경 서비스 시험 포함). |
 | **🔊 끊김·에코 자기 끊김·조각난 AI 자막 수정 (0.9.10)** | 성식 님 보고: "끊기고 쪼개져, 그러다가 다시 시작하고 반복하고", 화면에는 `AI: … 찾으며` → `나: 찾으며` (30초 동화를 말하는 도중 마이크가 열려 스피커 소리를 다시 먹음), 한 문장이 `AI:` 여러 줄로 쪼개짐. ① **말 중간 끊김** — `AudioEngine.DRAIN_IDLE_TIMEOUT_MS` 150 → **450ms**(`DRAIN_POLL_STEP_MS` 40ms 유지 — 인터럽트는 40ms 안에 감지). Gemini Live 가 한 차례 안에서 보내는 150~350ms 틈마다 `drain()` 이 빠져나가 `collectBurst()`(180ms)를 다시 기다리던 말 중간 멈춤 수정 ② **에코 꼬리** — `MicDiagnostics.PHONE_ECHO_TAIL_MS` 350 → **1100ms**: `AudioTrack` 버퍼가 48,000바이트(약 1.0초)라 마지막 쓰기 뒤에도 최대 1초 소리가 남는다. 350ms 에 마이크를 열면 그 소리가 마이크로 들어가 Gemini 가 자기 말을 끊고 반복함 ③ **30초 동화 버그** — `AudioEngine` 이 `commPlaying`/`mediaPlaying`(재생 스레드가 쓰거나 drain 중)과 `lastWriteAtMs`(`write()` 가 바이트를 받아들인 마지막 시각)를 추적하고 `isPlaybackActive(nowMs, PHONE_ECHO_TAIL_MS)` 로 "스피커에 소리가 남았는지"를 알림. `LiveSessionService.releaseUplink` 는 이 값이 참이면 `echoTail` 을 유지하고 **250ms 마다 다시 확인** — 30초 동화를 5~8초에 다 받아 `turnComplete` 가 먼저 와도(AudioTrack 버퍼 + `commQueue` 에 20초 넘게 소리가 남은 채) 재생이 끝나고 꼬리 시간이 지날 때까지 마이크를 잠근다 ④ **조각난 AI 자막** — `TranscriptLines` 로 한 차례 안의 AI 출력 조각을 하나의 `AI: ` 줄로 합침(`onOutputTranscript` 첫 조각만 `onOutputText`, 이어지는 조각은 `onOutputTextContinuation`). 메인 화면 대화창·자동 노트(`sessionText`) 모두 한 줄로 표시. `turnComplete`·`onInterrupted`·`나:` 발화·사진 답변에서만 줄을 닫음(통역 모드 `handleInterpreterOutput`·`LogActivity` 그대로) ⑤ 단위 시험 395개(새 14개: `AudioBufferTest` 4·`TranscriptTurnTest` 10) |
 | **🔇 무음 버그 수정 — 글자만 나오고 목소리 안 나옴 (0.9.9)** | 0.9.8 에서 넣은 `AudioEngine.write()` 반환값 확인이 만든 회귀를 고쳤습니다. ① **원인** — 0.9.8 `write()` 는 `AudioTrack.write()` 가 `0` 을 돌려주면(버퍼가 찬 순간·블루투스 SCO·삼성 폰·`interruptPlayback()` 직후 등에서 흔함) 곧바로 `false` 를 돌려주었고, `startPlayer()` 는 `false` 를 받으면 `break` 로 재생 스레드(`commThread`/`mediaThread`)를 영구히 끝냈습니다. 한 번 끝나면 그 세션 내내 채팅 글자만 오가고 소리는 다시 나오지 않았습니다. ② **수정** — `writePcm()` 을 분리해 `written == 0` 이면 `WRITE_RETRY_SLEEP_MS`(10ms) 쉬며 `WRITE_RETRY_MAX`(20회)까지 다시 쓰고, 기다리는 동안 `interruptGeneration` 이 바뀌면 남은 조각을 버리고 `true`(스레드 유지), 재시도를 다 써도 0 이면 그 조각만 건너뛰고 `true` ③ `written < 0`(오류 코드)이나 예외는 경고만 남기고 `track.play()` 로 복구한 뒤 `true` ④ 재생 스레드를 끝내는 것은 `running` 이 꺼졌을 때뿐 ⑤ `createTrack()` 의 `track.play()` 와 `startOutput()` 의 스레드 시작 확인. `AudioBufferTest` 에 `writePcm` 시험 5개 추가(단위 시험 381개) |
@@ -226,7 +227,15 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호)
+
+### 0.9.12 — 소음 억제(NoiseSuppressor) · AI 안경 자동 보호
+
+- **소음 억제** — `AudioEngine` 에 `NoiseSuppressor` 필드와 `attachNoiseSuppressor(AudioRecord)` · `releaseNoiseSuppressor()` 를 추가했다. `attachEchoCanceler()` 와 나란히 `NoiseSuppressor.isAvailable()` → `NoiseSuppressor.create(rec.getAudioSessionId())` → `setEnabled(true)` 로 붙이고, 지원하지 않거나 생성 중 예외가 나도 `catch (Throwable)` 로 앱을 멈추지 않는다. 마이크를 닫거나 다시 열 때(`closeQuietly` · `stop` · `switchToMicSource`) AEC 와 함께 해제한다.
+- **AI 안경 자동 보호** — `MicDiagnostics.isOpenEarGlasses(routedToGlasses, activeBtLabel, savedGlassesName, savedGlassesAddress)` 추가. 안경 SCO 라우팅이면 참, 지금 블루투스 출력 이름이 `W630T`·`AG66`·`HeyCyan`·`EyeVue`·`Cyan`·`SmartGlasses` 접두사(대소문자·공백·기호 무시)에 맞거나 저장해 둔 안경 이름·주소와 같은 기기면 참이다. 지금 출력 이름을 아는데 안경이 아닌 다른 기기(Galaxy Buds·AirPods)면 거짓, 출력 이름을 모르면 저장해 둔 안경 정보로 보수적으로 판단한다. `AudioEngine.bluetoothOutputLabel()` · `isGlassesBluetoothOutput(...)` 도 노출했다.
+- **서비스** — `LiveSessionService.refreshUplinkMute()` 가 `openEarGlassesActive = routedToGlasses || engine.isGlassesBluetoothOutput(Prefs.glassesName(this), Prefs.glassesAddress(this))` 를 계산해 `fullDuplex = Prefs.fullDuplex(this) && !openEarGlassesActive` 를 `MicDiagnostics.uplinkMuted(modelSpeaking, echoTail, echoRiskOut, guardBusy, fullDuplex)` 로 넘긴다. W630T·AG66 이 SCO 없이 A2DP 로만 붙어 있어도 풀듀플렉스를 켜 두면 이제 자동으로 모델 발화 중·재생 꼬리에 업링크가 잠긴다. 설정 문구도 "오픈이어 안경(W630T·AG66)이나 폰 스피커에서는 자동으로 마이크가 잠기며, 귀에 꽂는 블루투스 이어폰에서만 풀듀플렉스가 유지됩니다" 로 정리했다.
+- **단위 시험 3개 추가** — `EchoFixTest` (2): `isOpenEarGlassesDetectsGlassesButNotEarbuds`(W630T_A3E2·AG66·HeyCyan·EyeVue·Cyan·Smart Glasses·저장한 이름·주소·짧은 별칭·routedToGlasses=true 는 참, Galaxy Buds3 Pro·AirPods·AirPods Pro 2·빈 값은 거짓), `openEarGlassesStayMutedEvenWhenFullDuplexPrefIsOn`(풀듀플렉스를 켜도 W630T A2DP 는 발화 중·꼬리 중 잠금, 버즈는 열림). `TranscriptTurnTest` (1): `openEarGlassesA2dpStaysMutedEvenWithFullDuplexPref` — Robolectric A2DP 장치의 제품명을 W630T_A3E2 · AG66 · 저장한 이름("My Glasses") · Galaxy Buds3 Pro 로 바꾸며 `Prefs.fullDuplex=true` 에서 서비스 `refreshUplinkMute()` 결과를 확인.
+- 버전: `versionName "0.9.12"`, `versionCode 39`.
 
 ### 0.9.11 — 안경 블루투스 에코 완전 차단 (A2DP 안경에서도 AI 말 중 마이크 잠금)
 
@@ -413,6 +422,15 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.12)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **401개 전부 통과** (0.9.11의 398개 + `EchoFixTest` 2개 + `TranscriptTurnTest` 1개), 실패 0·건너뜀 0
+  - `EchoFixTest` (14개): **`isOpenEarGlassesDetectsGlassesButNotEarbuds`** — W630T_A3E2 · AG66 · HeyCyan · EyeVue · Cyan · Smart Glasses · 저장한 안경 이름/주소/짧은 별칭 · routedToGlasses=true 는 참, Galaxy Buds3 Pro · AirPods · AirPods Pro 2 · 빈 값은 거짓; **`openEarGlassesStayMutedEvenWhenFullDuplexPrefIsOn`** — 풀듀플렉스 켬에서 W630T A2DP 는 modelSpeaking·echoTail 중 잠금, Galaxy Buds 는 열림
+  - `TranscriptTurnTest` (12개): **`openEarGlassesA2dpStaysMutedEvenWithFullDuplexPref`** — Robolectric A2DP 장치 제품명을 W630T_A3E2 → AG66 → "My Glasses"(저장한 안경 이름) → Galaxy Buds3 Pro 로 바꾸며 `Prefs.fullDuplex=true` 에서 서비스 `onModelAudio`·`onTurnComplete` 가 안경에서는 업링크를 잠그고 버즈에서는 연다
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.11과 같음), `clean :app:assembleDebug` 성공(`versionName 0.9.12`, `versionCode 39`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.12.apk` — **56,149,639바이트**(64MiB 상한보다 10,959,225바이트 아래), SHA-256 `e2cb24c9b89867019c9fa7cfff7fab3d648c3ed7b09cc6c546d3f2c05dc20154`
+- **실기기 미검증**: 실제 W630T/AG66 안경에서 풀듀플렉스를 켠 채 AI 말 중·꼬리에 마이크가 잠기는지, `NoiseSuppressor` 가 실제로 붙어 소음이 줄어드는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.11)
 

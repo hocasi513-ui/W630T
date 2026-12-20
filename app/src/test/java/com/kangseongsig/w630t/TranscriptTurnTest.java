@@ -432,6 +432,94 @@ public class TranscriptTurnTest {
         m.invoke(target);
     }
 
+    /** Robolectric A2DP 출력 장치의 제품명(getProductName)을 바꿔 실제 기기 이름을 흉내 낸다. */
+    private static void setBluetoothProductName(AudioDeviceInfo info, String productName)
+            throws Exception {
+        Field portField = AudioDeviceInfo.class.getDeclaredField("mPort");
+        portField.setAccessible(true);
+        Object port = portField.get(info);
+        Field nameField = port.getClass().getSuperclass().getDeclaredField("mName");
+        nameField.setAccessible(true);
+        nameField.set(port, productName);
+    }
+
+    /**
+     * 0.9.12 — 풀듀플렉스를 켜 둔 채 W630T 안경이 SCO 없이 A2DP 로만 붙어도(안경 자동 보호) 서비스는
+     * 모델 발화 중·재생 꼬리에 업링크를 잠근다. 같은 조건의 일반 블루투스 이어폰(갤럭시 버즈)은
+     * 풀듀플렉스를 유지해 발화 중에도 마이크를 연다.
+     */
+    @Test
+    public void openEarGlassesA2dpStaysMutedEvenWithFullDuplexPref() throws Exception {
+        AudioManager manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        ShadowAudioManager shadowAudio = Shadows.shadowOf(manager);
+        AudioDeviceInfo a2dp = AudioDeviceInfoBuilder.newBuilder()
+                .setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build();
+        setBluetoothProductName(a2dp, "W630T_A3E2");
+        shadowAudio.addOutputDevice(a2dp, true);
+
+        // 앱에 W630T 안경이 등록돼 있고 사용자가 풀듀플렉스를 켜 둔 상태다.
+        Prefs.setGlasses(app, "W630T_A3E2", "AA:BB:CC:DD:EE:FF");
+        Prefs.setFullDuplex(app, true);
+
+        createService();
+        AudioEngine engine = new AudioEngine(app);
+        assertTrue("엔진 시작", engine.start(null, false, false));
+        try {
+            assertTrue("A2DP 출력이 잡혀 bluetoothOutputActive=true",
+                    engine.isBluetoothOutputActive());
+            assertFalse("SCO 안경 라우팅은 아니다", engine.isGlassesRoute());
+            assertEquals("W630T_A3E2", engine.bluetoothOutputLabel());
+            assertTrue("A2DP 출력이지만 W630T 안경으로 판정 [label="
+                            + engine.bluetoothOutputLabel() + "]",
+                    engine.isGlassesBluetoothOutput(Prefs.glassesName(app), Prefs.glassesAddress(app)));
+            setField(service, "audio", engine);
+            setField(service, "router", null);
+            assertTrue("풀듀플렉스 설정은 켜져 있다", Prefs.fullDuplex(app));
+
+            service.liveListener.onModelAudio(chunk((byte) 3));
+            assertTrue("modelSpeaking", (Boolean) field(service, "modelSpeaking"));
+            assertTrue("풀듀플렉스를 켜도 W630T A2DP 에서는 발화 중 업링크를 잠근다",
+                    engine.isUplinkMuted());
+
+            service.liveListener.onTurnComplete();
+            assertTrue("재생 꼬리 동안에도 잠근다", engine.isUplinkMuted());
+
+            setField(service, "modelSpeaking", Boolean.FALSE);
+            setField(service, "echoTail", Boolean.FALSE);
+            refreshUplinkMute(service);
+            assertFalse("발화·꼬리 종료 후에는 연다", engine.isUplinkMuted());
+
+            // 같은 풀듀플렉스 설정에서도 AG66 도 자동 보호된다.
+            setBluetoothProductName(a2dp, "AG66");
+            assertTrue("AG66 A2DP 를 안경으로 판정",
+                    engine.isGlassesBluetoothOutput(Prefs.glassesName(app), Prefs.glassesAddress(app)));
+            setField(service, "modelSpeaking", Boolean.TRUE);
+            refreshUplinkMute(service);
+            assertTrue("AG66 도 발화 중 업링크를 잠근다", engine.isUplinkMuted());
+
+            // 저장해 둔 안경 이름과 지금 출력 이름이 같은 기기면(접두사에 없는 이름이어도) 안경으로 본다.
+            Prefs.setGlasses(app, "My Glasses", "");
+            setBluetoothProductName(a2dp, "My Glasses");
+            assertTrue("저장한 안경 이름과 같은 출력 이름",
+                    engine.isGlassesBluetoothOutput(Prefs.glassesName(app), Prefs.glassesAddress(app)));
+            refreshUplinkMute(service);
+            assertTrue("저장한 안경 이름의 기기에서도 잠근다", engine.isUplinkMuted());
+
+            // 일반 블루투스 이어폰(갤럭시 버즈)이면 풀듀플렉스를 유지한다.
+            // (앱에 안경은 등록돼 있지만 지금 소리가 나가는 기기는 버즈다.)
+            Prefs.setGlasses(app, "W630T_A3E2", "AA:BB:CC:DD:EE:FF");
+            setBluetoothProductName(a2dp, "Galaxy Buds3 Pro");
+            assertFalse("갤럭시 버즈는 안경으로 판정하지 않는다",
+                    engine.isGlassesBluetoothOutput(Prefs.glassesName(app), Prefs.glassesAddress(app)));
+            refreshUplinkMute(service);
+            assertFalse("갤럭시 버즈에서는 발화 중에도 마이크를 연다", engine.isUplinkMuted());
+        } finally {
+            Prefs.setFullDuplex(app, false);
+            Prefs.setGlasses(app, "", "");
+            engine.stop();
+        }
+    }
+
     @Test
     public void uplinkStaysMutedThroughTailAfterLastWrite() throws Exception {
         createService();

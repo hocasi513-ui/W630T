@@ -14,6 +14,8 @@ import org.robolectric.annotation.Config;
  * 0.9.4 — 오픈이어 안경(W630T) 스피커 에코 루프 방지 검증 추가.
  * 0.9.11 — A2DP 로만 연결된 오픈이어 안경(routedToGlasses=false + bluetoothOutputActive=true)도
  *          모델 발화 중·재생 꼬리에는 업링크를 잠그는지 검증(기본 풀듀플렉스 꺼짐).
+ * 0.9.12 — 풀듀플렉스를 켜 두어도 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·저장된 안경)에서는
+ *          업링크를 자동으로 잠그고(안경 자동 보호), 갤럭시 버즈·에어팟은 풀듀플렉스를 유지하는지 검증.
  *
  * <p>폰 스피커로 제니 목소리가 나가는 중에는 마이크 업링크를 잠가, 그 소리가 폰 마이크로
  * 되돌아가 Gemini 가 사용자 말 끊기(interrupted)로 오인하지 않게 한다.
@@ -175,6 +177,72 @@ public class EchoFixTest {
         assertTrue("다른 앱 통화/녹음 중에는 경로와 무관하게 잠근다",
                 MicDiagnostics.uplinkMuted(false, false, echoRisk, true));
         assertTrue(MicDiagnostics.uplinkMuted(true, true, echoRisk, true));
+    }
+
+    @Test
+    public void isOpenEarGlassesDetectsGlassesButNotEarbuds() {
+        // 0.9.12 — 오픈이어 AI 안경 판별.
+        assertTrue("안경 SCO 라우팅이면 안경",
+                MicDiagnostics.isOpenEarGlasses(true, "", "", ""));
+        assertTrue("W630T_A3E2(A2DP)",
+                MicDiagnostics.isOpenEarGlasses(false, "W630T_A3E2", "", ""));
+        assertTrue("AG66", MicDiagnostics.isOpenEarGlasses(false, "AG66", "", ""));
+        assertTrue("HeyCyan 계열",
+                MicDiagnostics.isOpenEarGlasses(false, "HeyCyan_Glasses", "", ""));
+        assertTrue("EyeVue 계열",
+                MicDiagnostics.isOpenEarGlasses(false, "EyeVue-AG66", "", ""));
+        assertTrue("Cyan 계열", MicDiagnostics.isOpenEarGlasses(false, "Cyan", "", ""));
+        assertTrue("Smart Glasses",
+                MicDiagnostics.isOpenEarGlasses(false, "Smart Glasses", "", ""));
+        assertTrue("출력 이름을 모를 때 저장된 안경 이름이 W630T",
+                MicDiagnostics.isOpenEarGlasses(false, "", "W630T_A3E2", ""));
+        assertTrue("출력 이름을 모를 때 저장된 안경 주소가 안경 접두사",
+                MicDiagnostics.isOpenEarGlasses(false, "", "", "AG66"));
+        assertTrue("저장된 안경 이름과 지금 출력 이름이 같은 이름",
+                MicDiagnostics.isOpenEarGlasses(false, "My Glasses", "My Glasses", ""));
+        assertTrue("저장된 짧은 별칭(W630T)과 실제 제품명(W630T_A3E2)",
+                MicDiagnostics.isOpenEarGlasses(false, "W630T_A3E2", "W630T", ""));
+        assertTrue("저장된 안경 주소와 지금 출력 이름(주소)이 같음",
+                MicDiagnostics.isOpenEarGlasses(false, "AA:BB:CC:DD:EE:FF", "",
+                        "AA:BB:CC:DD:EE:FF"));
+        assertFalse("Galaxy Buds3 Pro 는 안경이 아니다",
+                MicDiagnostics.isOpenEarGlasses(false, "Galaxy Buds3 Pro", "", ""));
+        assertFalse("AirPods 는 안경이 아니다",
+                MicDiagnostics.isOpenEarGlasses(false, "AirPods", "", ""));
+        assertFalse("AirPods Pro 2 는 안경이 아니다",
+                MicDiagnostics.isOpenEarGlasses(false, "AirPods Pro 2", "", ""));
+        assertFalse("안경을 저장해 두어도 지금 나가는 기기가 버즈면 안경이 아니다",
+                MicDiagnostics.isOpenEarGlasses(false, "Galaxy Buds3 Pro", "W630T_A3E2",
+                        "AA:BB:CC:DD:EE:FF"));
+        assertFalse("아무것도 없으면 안경이 아니다",
+                MicDiagnostics.isOpenEarGlasses(false, "", "", ""));
+        assertFalse("null 도 안전하게 거짓",
+                MicDiagnostics.isOpenEarGlasses(false, null, null, null));
+    }
+
+    @Test
+    public void openEarGlassesStayMutedEvenWhenFullDuplexPrefIsOn() {
+        // 0.9.12 — 풀듀플렉스를 켜도(W630T A2DP 흐름을 재현) 오픈이어 안경이면 자동으로 잠근다.
+        boolean w630tActive = MicDiagnostics.isOpenEarGlasses(false, "W630T_A3E2", "W630T_A3E2", "");
+        boolean budsActive = MicDiagnostics.isOpenEarGlasses(false, "Galaxy Buds3 Pro", "", "");
+        assertTrue("W630T A2DP 는 안경으로 판정", w630tActive);
+        assertFalse("Galaxy Buds3 Pro 는 안경이 아님", budsActive);
+
+        // A2DP 안경은 isEchoRiskOutput 에서는 '이어폰'으로 보이지만(bluetoothEarphones=true),
+        // 안경이므로 effectiveFullDuplex=false 로 넘겨 발화 중·꼬리 중 모두 잠근다.
+        boolean a2dpRisk = MicDiagnostics.isEchoRiskOutput(false, false, false, true);
+        boolean glassesFullDuplex = true && !w630tActive;
+        boolean budsFullDuplex = true && !budsActive;
+        assertTrue("풀듀플렉스 켬 + W630T A2DP: 발화 중 잠금",
+                MicDiagnostics.uplinkMuted(true, false, a2dpRisk, false, glassesFullDuplex));
+        assertTrue("풀듀플렉스 켬 + W630T A2DP: 꼬리 동안 잠금",
+                MicDiagnostics.uplinkMuted(false, true, a2dpRisk, false, glassesFullDuplex));
+        assertFalse("풀듀플렉스 켬 + W630T A2DP: 발화·꼬리 끝나면 해제",
+                MicDiagnostics.uplinkMuted(false, false, a2dpRisk, false, glassesFullDuplex));
+        assertFalse("풀듀플렉스 켬 + Galaxy Buds: 발화 중에도 열림",
+                MicDiagnostics.uplinkMuted(true, false, a2dpRisk, false, budsFullDuplex));
+        assertFalse("풀듀플렉스 켬 + Galaxy Buds: 꼬리에도 열림",
+                MicDiagnostics.uplinkMuted(false, true, a2dpRisk, false, budsFullDuplex));
     }
 
     @Test
