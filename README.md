@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.12)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.13)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **✋ 물리 말 끊기 — 안경 다리 터치 · 화면 [✋ 말 끊기] (0.9.13)** | AI가 말하는 중에 **안경 다리(템플)를 톡 누르거나** 화면의 **[✋ 말 끊기]** 버튼을 누르면 대화 세션은 그대로 둔 채 AI 목소리만 즉시 멈추고 마이크를 바로 엽니다. `LiveSessionService.isAiCurrentlySpeaking()` 이 `modelSpeaking`·`echoTail`·실제 재생 활동(`AudioEngine.isPlaybackActive(..., 1.1초 꼬리)`)을 모두 보고, `bargeInNow()` 가 재생 큐·버퍼를 비우고 `modelSpeaking`/`echoTail`/`releaseUplink` 를 지워 **1.1초 잔향 꼬리 없이** 업링크 잠금을 풉니다. 열린 `AI:` 자막 줄과 통역 차례(`turnOpen`·`outputRouteLocked`)도 닫습니다. 안경 터치가 미디어 키(재생/일시정지)로 들어오면 AI 말 중에는 말만 끊고, AI가 조용하면 예전처럼 대화를 종료합니다. 화면 버튼은 대화 중에만 보이고 눌립니다. 상태 줄·알림에 "말씀하세요 (AI 말을 멈췄습니다)"를 잠시 보여 줍니다. `BargeInTest` 12개 추가, 단위 시험 413개. |
 | **🛡️ 소음 억제 · AI 안경 자동 보호 (0.9.12)** | ① **소음 억제(`NoiseSuppressor`)** — `AudioEngine` 이 `AcousticEchoCanceler` 와 나란히, 기기에서 `NoiseSuppressor.isAvailable()` 이면 지금 `AudioRecord` 세션에 `NoiseSuppressor.create(rec.getAudioSessionId())` · `setEnabled(true)` 로 붙이고(`catch (Throwable)` 안전), 마이크를 닫거나 다시 열 때(`closeQuietly`·`stop`) `releaseNoiseSuppressor()` 로 함께 해제합니다. ② **AI 안경 자동 보호** — 설정의 풀듀플렉스("AI가 말하는 중에도 마이크 열기")를 켜 두어도, 지금 출력이 오픈이어 AI 안경(W630T·AG66·HeyCyan·EyeVue·Cyan·SmartGlasses 또는 저장해 둔 안경 이름·주소)이면 `LiveSessionService.refreshUplinkMute()` 가 `effectiveFullDuplex = Prefs.fullDuplex && !openEarGlasses` 로 모델 발화 중·재생 꼬리에 자동으로 업링크를 잠급니다(SCO 라우팅이든 A2DP 든). `MicDiagnostics.isOpenEarGlasses(...)` · `AudioEngine.bluetoothOutputLabel()` · `isGlassesBluetoothOutput(...)` 추가. Galaxy Buds·AirPods 처럼 귀를 막는 이어폰은 풀듀플렉스를 유지합니다. 단위 시험 401개. |
 | **🔇 안경 블루투스 에코 완전 차단 — A2DP 안경에서도 AI 말 중 마이크 잠금 (0.9.11)** | 성식 님 보고: 안경으로 대화하면 `나: 서로의 특별한` 이 세 번 반복됨(오픈이어 안경 소리가 마이크로 그대로 들어감). **원인** — W630T 안경이 SCO 없이 A2DP 로만 연결되면 `routedToGlasses=false` 인데 `engine.isBluetoothOutputActive()=true` 라, `MicDiagnostics.isEchoRiskOutput(...)` 이 "에코 위험 출력 아님(귀에 꽂는 이어폰)"으로 판단해 `uplinkMuted=false` 로 열어 두었음. **수정** — `MicDiagnostics.uplinkMuted`/`playbackMute`(5인자, `fullDuplexOptIn` 추가)가 기본(`FULL_DUPLEX_DEFAULT=false`)으로 출력 종류(폰 스피커·안경 SCO·A2DP 오픈이어 안경·블루투스 이어폰)와 무관하게 `modelSpeaking`·`echoTail` 동안 업링크를 무조건 잠금. `LiveSessionService.refreshUplinkMute()` 가 `Prefs.fullDuplex(this)`(기본 false)를 읽어 전달. 명시적 풀듀플렉스 설정(설정 화면 스위치 "AI가 말하는 중에도 마이크 열기", 기본 꺼짐)을 켰을 때만 예전 이어폰 판정으로 연다. 단위 시험 398개(A2DP 안경 서비스 시험 포함). |
 | **🔊 끊김·에코 자기 끊김·조각난 AI 자막 수정 (0.9.10)** | 성식 님 보고: "끊기고 쪼개져, 그러다가 다시 시작하고 반복하고", 화면에는 `AI: … 찾으며` → `나: 찾으며` (30초 동화를 말하는 도중 마이크가 열려 스피커 소리를 다시 먹음), 한 문장이 `AI:` 여러 줄로 쪼개짐. ① **말 중간 끊김** — `AudioEngine.DRAIN_IDLE_TIMEOUT_MS` 150 → **450ms**(`DRAIN_POLL_STEP_MS` 40ms 유지 — 인터럽트는 40ms 안에 감지). Gemini Live 가 한 차례 안에서 보내는 150~350ms 틈마다 `drain()` 이 빠져나가 `collectBurst()`(180ms)를 다시 기다리던 말 중간 멈춤 수정 ② **에코 꼬리** — `MicDiagnostics.PHONE_ECHO_TAIL_MS` 350 → **1100ms**: `AudioTrack` 버퍼가 48,000바이트(약 1.0초)라 마지막 쓰기 뒤에도 최대 1초 소리가 남는다. 350ms 에 마이크를 열면 그 소리가 마이크로 들어가 Gemini 가 자기 말을 끊고 반복함 ③ **30초 동화 버그** — `AudioEngine` 이 `commPlaying`/`mediaPlaying`(재생 스레드가 쓰거나 drain 중)과 `lastWriteAtMs`(`write()` 가 바이트를 받아들인 마지막 시각)를 추적하고 `isPlaybackActive(nowMs, PHONE_ECHO_TAIL_MS)` 로 "스피커에 소리가 남았는지"를 알림. `LiveSessionService.releaseUplink` 는 이 값이 참이면 `echoTail` 을 유지하고 **250ms 마다 다시 확인** — 30초 동화를 5~8초에 다 받아 `turnComplete` 가 먼저 와도(AudioTrack 버퍼 + `commQueue` 에 20초 넘게 소리가 남은 채) 재생이 끝나고 꼬리 시간이 지날 때까지 마이크를 잠근다 ④ **조각난 AI 자막** — `TranscriptLines` 로 한 차례 안의 AI 출력 조각을 하나의 `AI: ` 줄로 합침(`onOutputTranscript` 첫 조각만 `onOutputText`, 이어지는 조각은 `onOutputTextContinuation`). 메인 화면 대화창·자동 노트(`sessionText`) 모두 한 줄로 표시. `turnComplete`·`onInterrupted`·`나:` 발화·사진 답변에서만 줄을 닫음(통역 모드 `handleInterpreterOutput`·`LogActivity` 그대로) ⑤ 단위 시험 395개(새 14개: `AudioBufferTest` 4·`TranscriptTurnTest` 10) |
@@ -227,7 +228,17 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기)
+
+### 0.9.13 — 물리 말 끊기 (안경 다리 터치 · 화면 [✋ 말 끊기])
+
+AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어, 말이나 잔향 꼬리를 기다려야만 다음 말을 할 수 있었습니다. 이제 안경 다리를 톡 누르거나 화면 버튼을 눌러 **세션을 유지한 채 AI 말만 즉시 끊고** 바로 말할 수 있습니다.
+
+- **서비스** — `LiveSessionService.isAiCurrentlySpeaking()` 은 `running && (modelSpeaking || echoTail || audio.isPlaybackActive(SystemClock.elapsedRealtime(), MicDiagnostics.PHONE_ECHO_TAIL_MS))` 로 지금 소리가 나오는지(또는 재생 큐·마지막 쓰기 뒤 1.1초 꼬리가 남았는지) 판단한다. `bargeInNow()` 는 대화 중이 아니면 `false` 를 돌려주고, 대화 중이면 `audio.interruptPlayback()` 으로 재생 큐·AudioTrack 버퍼를 즉시 비운 뒤 `modelSpeaking=false`, `echoTail=false`, `releaseUplink` 콜백 제거, `refreshUplinkMute()` 로 업링크를 **꼬리 없이 바로** 연다. `sessionText.endOutput()` 으로 열린 `AI:` 자막 줄을 닫고, 통역 모드면 `turnOpen=false`·`outputRouteLocked=false` 로 다음 차례를 새로 잡게 한다. 상태 줄·알림에는 "말씀하세요 (AI 말을 멈췄습니다)"를 표시하고 2.5초 뒤 다른 상태가 없으면 "대화 중"으로 돌아간다. 세션은 계속 `running=true` 다.
+- **안경 다리 터치(MediaSession)** — `MainActivity.setupMediaSession()` 의 `onPlay()`·`onPause()` 가 공통으로 `handleMediaPlay()`·`handleMediaPause()` 를 부른다. 대화 중이고 `service.isAiCurrentlySpeaking()` 이면 `service.bargeInNow()` 로 **말만 끊고**, 대화 중이지만 AI가 조용하면 예전처럼 `stopLive()` 로 대화를 종료한다. 대화가 꺼져 있을 때 재생 키는 예전처럼 `startLive()` 로 대화를 시작한다.
+- **화면 버튼** — `activity_main.xml` 의 [대화 시작/종료] 바로 아래에 `bargeInButton`(`✋ 말 끊기`)을 두었다. `renderRunning()` 이 대기 중에는 `GONE`·비활성, 대화 중에는 `VISIBLE`·활성으로 바꿔 평소에는 화면을 차지하지 않는다. 누르면 현재 서비스의 `bargeInNow()` 를 부른다.
+- **단위 시험 12개 추가** — `BargeInTest`: 대화 중이 아닐 때 거절, `modelSpeaking` 에서 말 끊기(세션 유지·재생 큐 비움·업링크 즉시 해제·상태 알림), `echoTail` 에서 지연 `releaseUplink` 취소, `isPlaybackActive`(재생 큐·마지막 쓰기 꼬리)만 남은 경우, 열린 AI 자막 줄 닫기, 통역 차례·출력 방향 잠금 초기화, 2.5초 뒤 상태 복귀, 대화 중에만 보이는 [✋ 말 끊기] 버튼과 클릭 동작, MediaSession 재생·일시정지 키의 말 끊기/종료 분기.
+- 버전: `versionName "0.9.13"`, `versionCode 40`.
 
 ### 0.9.12 — 소음 억제(NoiseSuppressor) · AI 안경 자동 보호
 
@@ -422,6 +433,14 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.13)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **413개 전부 통과** (0.9.12의 401개 + `BargeInTest` 12개), 실패 0·건너뜀 0
+  - `BargeInTest` (12개, Robolectric): `stoppedSessionCannotBargeInOrReportSpeaking`(running=false 거절), `modelSpeakingBargeInFlushesUnlocksAndKeepsSessionRunning`(재생 큐 비움·업링크 즉시 해제·running 유지·상태 알림), `echoTailCountsAsSpeakingAndBargeInCancelsDelayedRelease`(꼬리 중에도 말하는 중, 지연 해제 취소), `activePlaybackAloneCountsAndBargeInClearsQueuedAudio`(재생 큐·마지막 쓰기 꼬리만으로 판정), `bargeInClosesOpenAiLineAndNextOutputStartsFresh`, `bargeInResetsInterpreterTurnAndOutputRouteLock`, `bargeInStatusIsShownBrieflyThenReturnsToLiveConversation`, `bargeInButtonIsHiddenWhileIdle`, `bargeInButtonVisibleWhileRunningAndClickInterruptsWithoutStoppingSession`, `mediaPlayAndPauseBargeInWhileAiIsSpeakingWithoutStoppingSession`, `mediaPauseEndsSessionWhenAiIsNotSpeaking`, `mediaPlayEndsSessionWhenAiIsNotSpeaking`
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.12와 같음), `clean :app:assembleDebug` 성공(`versionName 0.9.13`, `versionCode 40`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.13.apk` — **56,151,399바이트**(64MiB 상한보다 10,957,465바이트 아래), SHA-256 `0d04a569065367647b7b1f412f17b0d6fb0388433498655cca2bfdc3d6427379`
+- **실기기 미검증**: 실제 W630T 안경 다리 터치가 MediaSession `onPlay`/`onPause` 로 들어와 AI 말 중에는 말만 끊고 조용할 때는 대화를 종료하는지, [✋ 말 끊기] 뒤 즉시 말했을 때 Gemini 가 이전 말을 멈추고 새 차례로 답하는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.12)
 

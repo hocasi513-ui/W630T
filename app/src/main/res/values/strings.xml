@@ -7,6 +7,8 @@
     <string name="main_transcript_hint">여기에 대화 내용이 표시됩니다.</string>
     <string name="main_start">대화 시작</string>
     <string name="main_stop">대화 종료</string>
+    <string name="main_barge_in">✋ 말 끊기</string>
+    <string name="barge_in_status">말씀하세요 (AI 말을 멈췄습니다)</string>
     <string name="main_settings">설정</string>
     <string name="main_check_glasses">안경 확인</string>
     <string name="main_photo">📸 찍어서 물어보기</string>

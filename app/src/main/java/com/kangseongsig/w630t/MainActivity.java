@@ -50,6 +50,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private NestedScrollView mainScroll;
     private ScrollView transcriptScroll;
     private Button startButton;
+    /** 0.9.13 — 대화 중에만 보이는 [✋ 말 끊기]. */
+    private Button bargeInButton;
     private Spinner presetSpinner;
     private Button interpreterButton;
     private Button cameraButton;
@@ -93,6 +95,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         mainScroll = findViewById(R.id.mainScroll);
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
+        bargeInButton = findViewById(R.id.bargeInButton);
         presetSpinner = findViewById(R.id.presetSpinner);
         interpreterButton = findViewById(R.id.interpreterButton);
         cameraButton = findViewById(R.id.cameraButton);
@@ -197,6 +200,18 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 toggleSession();
             }
         });
+
+        if (bargeInButton != null) {
+            bargeInButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    LiveSessionService service = LiveSessionService.current();
+                    if (LiveSessionService.isRunning() && service != null) {
+                        service.bargeInNow();
+                    }
+                }
+            });
+        }
 
         findViewById(R.id.settingsButton).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -434,7 +449,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 interpreter ? R.color.accent : R.color.text_primary));
     }
 
-    /** 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끈다(펌웨어에 따라 동작). */
+    /**
+     * 안경 조이스틱/버튼이 미디어 키로 들어오면 대화를 켜고 끄거나, AI가 말하는 중이면
+     * 세션을 유지한 채 AI 말만 바로 끊는다(0.9.13).
+     */
     private void setupMediaSession() {
         mediaSession = new MediaSession(this, "w630t-live");
         mediaSession.setCallback(new MediaSession.Callback() {
@@ -443,9 +461,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        if (!LiveSessionService.isRunning()) {
-                            startLive();
-                        }
+                        handleMediaPlay();
                     }
                 });
             }
@@ -455,7 +471,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        stopLive();
+                        handleMediaPause();
                     }
                 });
             }
@@ -463,6 +479,32 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         mediaSession.setActive(true);
+    }
+
+    /** 0.9.13 — 재생 키: 대화 중 AI가 말하면 말만 끊고, 대화 중이 아니면 시작한다. */
+    void handleMediaPlay() {
+        if (!LiveSessionService.isRunning()) {
+            startLive();
+            return;
+        }
+        bargeInOrStopLive();
+    }
+
+    /** 0.9.13 — 일시정지 키: 대화 중 AI가 말하면 말만 끊고, 아니면 대화를 종료한다. */
+    void handleMediaPause() {
+        if (LiveSessionService.isRunning()) {
+            bargeInOrStopLive();
+        }
+    }
+
+    /** AI가 지금 말하거나 재생 꼬리가 남아 있으면 [✋ 말 끊기], 아니면 세션 종료. */
+    private void bargeInOrStopLive() {
+        LiveSessionService service = LiveSessionService.current();
+        if (service != null && service.isAiCurrentlySpeaking()) {
+            service.bargeInNow();
+        } else {
+            stopLive();
+        }
     }
 
     private String[] requiredPermissions() {
@@ -1234,6 +1276,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         startButton.setBackgroundResource(isRunning
                 ? R.drawable.bg_button_stop : R.drawable.bg_button_primary);
         startButton.setTextColor(ContextCompat.getColor(this, R.color.on_accent));
+        if (bargeInButton != null) {
+            // 0.9.13 — 대화 중에만 [✋ 말 끊기]를 보여 주고 누를 수 있게 한다(대기 중에는 숨김).
+            bargeInButton.setVisibility(isRunning ? View.VISIBLE : View.GONE);
+            bargeInButton.setEnabled(isRunning);
+        }
         if (statusDot != null) {
             boolean connecting = isRunning && status != null && status.contains("연결");
             statusDot.setBackgroundResource(!isRunning ? R.drawable.bg_dot_idle

@@ -187,6 +187,8 @@ public class LiveSessionService extends Service {
     private volatile boolean echoTail = false;
     /** 0.9.10 — 재생이 아직 끝나지 않았을 때 releaseUplink 를 다시 확인하는 간격(ms). */
     static final long RELEASE_UPLINK_POLL_MS = 250L;
+    /** 0.9.13 — 물리 말 끊기 안내 문구를 잠시 보여 준 뒤 대화 중으로 돌아가는 시간(ms). */
+    static final long BARGE_IN_STATUS_RESET_MS = 2500L;
     private boolean outputRouteLocked = false;
     private final StringBuilder heardText = new StringBuilder();
     private final StringBuilder translatedText = new StringBuilder();
@@ -264,6 +266,20 @@ public class LiveSessionService extends Service {
         }
     };
 
+    /** 0.9.13 — "말씀하세요" 안내를 잠시 뒤 평소 대화 중 상태로 되돌린다. */
+    private final Runnable clearBargeInStatus = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) {
+                return;
+            }
+            if (getString(R.string.barge_in_status).equals(lastStatus)) {
+                status("대화 중", true);
+                updateNotificationText("대화 중");
+            }
+        }
+    };
+
     public static void addListener(Listener value) {
         if (value != null && !listeners.contains(value)) {
             listeners.add(value);
@@ -309,6 +325,53 @@ public class LiveSessionService extends Service {
 
     public static String wakeStatus() {
         return wakeStatus;
+    }
+
+    /**
+     * 0.9.13 — 지금 AI 목소리가 나오고 있거나 재생 꼬리가 남아 있는지.
+     * 물리 버튼(안경 다리 터치 → MediaSession)과 화면 [✋ 말 끊기] 버튼이
+     * "세션 종료"가 아니라 "AI 말만 끊기"를 고를지 판단하는 데 쓴다.
+     */
+    public boolean isAiCurrentlySpeaking() {
+        if (!running) {
+            return false;
+        }
+        AudioEngine active = audio;
+        return modelSpeaking || echoTail || (active != null
+                && active.isPlaybackActive(SystemClock.elapsedRealtime(),
+                        MicDiagnostics.PHONE_ECHO_TAIL_MS));
+    }
+
+    /**
+     * 0.9.13 — AI 말을 즉시 멈추고 마이크를 바로 연다(세션은 유지).
+     * 재생 큐·버퍼를 비우고 modelSpeaking·echoTail·releaseUplink 를 모두 지워
+     * 1.1초 잔향 꼬리도 기다리지 않는다. 열린 AI 자막 줄은 닫아 다음 차례가 새 줄로 시작한다.
+     *
+     * @return 이 서비스가 대화 중이어서 실제로 끊었으면 true
+     */
+    public boolean bargeInNow() {
+        if (!running) {
+            return false;
+        }
+        AudioEngine active = audio;
+        if (active != null) {
+            active.interruptPlayback();
+        }
+        modelSpeaking = false;
+        echoTail = false;
+        main.removeCallbacks(releaseUplink);
+        refreshUplinkMute();
+        sessionText.endOutput();
+        if (interpreterMode) {
+            turnOpen = false;
+            outputRouteLocked = false;
+        }
+        String message = getString(R.string.barge_in_status);
+        status(message, true);
+        updateNotificationText(message);
+        main.removeCallbacks(clearBargeInStatus);
+        main.postDelayed(clearBargeInStatus, BARGE_IN_STATUS_RESET_MS);
+        return true;
     }
 
     @Nullable
@@ -1025,6 +1088,7 @@ public class LiveSessionService extends Service {
     void resetStateForRestart() {
         pendingEnd = false;
         main.removeCallbacks(forceEnd);
+        main.removeCallbacks(clearBargeInStatus);
         resetInterpreterState();
         resetRecentTranscript();
     }
@@ -1332,6 +1396,7 @@ public class LiveSessionService extends Service {
         modelSpeaking = false;
         echoTail = false;
         main.removeCallbacks(releaseUplink);
+        main.removeCallbacks(clearBargeInStatus);
         outputRouteLocked = false;
         routeForCounterpart = false;
         heardText.setLength(0);
@@ -2350,6 +2415,7 @@ public class LiveSessionService extends Service {
             speakerTts.stop();
         }
         main.removeCallbacks(releaseUplink);
+        main.removeCallbacks(clearBargeInStatus);
         main.removeCallbacks(forceEnd);
         pendingEnd = false;
         pendingModeNotice = null;
@@ -2750,6 +2816,7 @@ public class LiveSessionService extends Service {
         resetLatestGlassesFrame();
         wakeYielded = false;
         main.removeCallbacks(micDiagTick);
+        main.removeCallbacks(clearBargeInStatus);
         main.removeCallbacks(forceEnd);
         main.removeCallbacks(stopForContention);
         // killProcess 는 지우지 않는다 — 완전 종료 뒤 서비스가 내려가도
