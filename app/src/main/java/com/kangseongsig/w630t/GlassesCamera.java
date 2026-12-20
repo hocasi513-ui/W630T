@@ -39,13 +39,16 @@ public class GlassesCamera {
 
     private static final long LINK_TIMEOUT_MS = 18_000L;
     /**
-     * 0.9.18 — 촬영 명령 뒤 사진 준비 신호를 기다리는 최대 시간(v0.9.15의 4초로 원복).
-     * 0.9.16~0.9.17에서 800ms(카메라 보고 뒤 150ms)로 줄였더니 W630T 안경이 사진을 준비하기
-     * 전에 download()로 넘어가 BLE 연결이 끊겼으므로 4초를 안정적으로 기다린다.
+     * 0.9.19 — 촬영 명령 뒤 사진 준비 알림(0x73 type 0x02)이 오지 않을 때만 기다리는 안전 폴백(4초).
+     * Prism Pro 처럼 0x73 type 0x02(사진 준비)가 오면 이 4초를 기다리지 않고 즉시 download() 로
+     * 넘어가고, 알림이 끝내 오지 않는 펌웨어에서만 4초 뒤 그대로 진행한다.
      */
     static final long PHOTO_READY_WAIT_MS = 4_000L;
-    /** 0.9.18 — 화질 지정 명령과 촬영 명령 사이 간격(v0.9.15의 250ms로 원복). */
-    static final long QUALITY_SETTLE_MS = 250L;
+    /**
+     * 0.9.19 — 화질 지정 명령을 실제로 보낸 경우에만 그 뒤 촬영 명령까지 기다리는 간격.
+     * 같은 화질이면 화질 명령과 이 대기 모두 생략하고 곧바로 촬영 명령만 보낸다(Prism Pro 와 같음).
+     */
+    static final long QUALITY_SETTLE_MS = 150L;
     /**
      * 0.9.18 — 전송이 멈췄다고 보고 누락 조각을 재요청하기까지 기다리는 시간
      * (v0.9.15의 3초로 원복).
@@ -53,18 +56,30 @@ public class GlassesCamera {
     static final long TRANSFER_STALL_MS = 3_000L;
     private static final long TRANSFER_DEADLINE_MS = 90_000L;
     /**
-     * 한 번에 미리 요청해 두는 조각 수. 0.9.16 에서 8로 늘렸더니 W630T 안경의
-     * BLE 수신 버퍼가 넘쳐 첫 조각(0번)만 오고 나머지가 빠지므로 4를 유지한다(0.9.15와 같은 값).
+     * 0.9.19 — 일반(순차) 수신에서 한 번에 미리 요청해 두는 조각 수.
+     * Prism Pro(1.0.0.24)의 0xFD 수집 코드(s5.C2501m)는 창 없이, 조각을 받을 때마다 바로
+     * 다음 번호 1개만 요청한다(M(index + 1)). 0.9.16 에서 8로 늘렸더니 W630T 안경의 BLE 수신
+     * 버퍼가 넘쳐 첫 조각만 오고 끊겼고 4에서도 실기기 전송이 불안정했으므로, 같은 안경에서
+     * 검증된 Prism Pro 와 같은 값 1을 쓴다(빠진 조각은 TRANSFER_STALL_MS 뒤 Recovery 직접 재요청).
+     * 버스트 모드(burstMode == true)에서는 이 창을 아예 쓰지 않고 안경이 연속으로 밀어 준다.
      */
-    static final int AHEAD = 4;
+    static final int AHEAD = 1;
     /** 프레임 큐를 들여다보는 최대 간격. */
     static final long POLL_STEP_MS = 250L;
     private static final int MAX_IMAGE_BYTES = 4 * 1024 * 1024;
     /** 안경이 빈 전송 세션을 닫았다고 알려 올 때 다시 시도할 수 있는 최대 횟수. */
     static final int MAX_EMPTY_SESSIONS = 12;
 
+    /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
+    private static final QualityState QUALITY_STATE = new QualityState();
+
     public static boolean isBusy() {
         return BUSY.get();
+    }
+
+    /** 0.9.19 — 안경 BLE 연결이 끊기거나 새로 붙을 때 마지막 적용 화질 기억을 지운다. */
+    static void resetAppliedQuality() {
+        QUALITY_STATE.reset();
     }
 
     /** 사진 한 장을 찍어 콜백으로 넘긴다. 이미 찍는 중이면 false. */
@@ -120,8 +135,8 @@ public class GlassesCamera {
             });
             try {
                 link();
-                shoot();
-                return download();
+                boolean burstMode = shoot();
+                return download(burstMode);
             } finally {
                 ble.setNotifyListener(null);
             }
@@ -160,24 +175,33 @@ public class GlassesCamera {
             stage.onStage(1, "1/4 안경 연결됨", 20);
         }
 
-        /** 2단계: 화질 지정 + 사진 찍기 명령. */
-        private void shoot() throws Exception {
+        /**
+         * 2단계: 화질 지정(마지막으로 적용한 화질과 다를 때만) + 사진 찍기 명령.
+         *
+         * 0.9.19 — Prism Pro 처럼 안경의 사진 준비 알림(0x73 type 0x02)이 오면 4초를 기다리지
+         * 않고 즉시 download() 로 넘어간다. 알림의 payload[5] == 1 이면 버스트(연속 푸시) 모드다.
+         * 0x73 type 0x02 가 끝내 오지 않으면 PHOTO_READY_WAIT_MS(4,000ms) 안전 폴백 뒤 일반 모드로 받는다.
+         * 카메라 상태 보고(0x41)는 로그만 남기고 기다림을 줄이지 않는다(0.9.18 유지).
+         *
+         * @return 버스트(연속 푸시) 모드인지
+         */
+        private boolean shoot() throws Exception {
             stage.onStage(2, "2/4 사진 찍는 중…", 30);
             frames.clear();
             reader.reset();
-            ble.write(HeyCyanProtocol.photoQualityFrame(quality));
-            Thread.sleep(QUALITY_SETTLE_MS);
+            // 0.9.19 — 화질 명령은 마지막으로 안경에 적용한 화질과 다를 때만 보낸다(중복 생략).
+            if (QUALITY_STATE.needsSend(quality)) {
+                ble.write(HeyCyanProtocol.photoQualityFrame(quality));
+                Thread.sleep(QUALITY_SETTLE_MS);
+                QUALITY_STATE.markApplied(quality);
+            }
             ble.write(HeyCyanProtocol.shutterFrame());
 
-            // 0.9.18 — v0.9.15처럼 사진 조각(0xFD)이 올 때만 조기 반환하고, 그 외에는
-            // PHOTO_READY_WAIT_MS(4,000ms) 동안 카메라 상태 보고(0x41)와 거절(03)을 확인한다.
-            // 0.9.16~0.9.17의 카메라 보고 뒤 조기 종료(150ms)는 사진 준비 전에 download()로
-            // 넘어가 W630T 안경 BLE 연결을 끊었으므로 되살리지 않는다.
             ReadyWait wait = new ReadyWait(System.currentTimeMillis());
             while (true) {
                 long step = wait.pollWaitMs(System.currentTimeMillis());
                 if (step <= 0) {
-                    return;
+                    return false;
                 }
                 HeyCyanProtocol.Frame frame = frames.poll(step, TimeUnit.MILLISECONDS);
                 int decision = wait.onFrame(frame, System.currentTimeMillis());
@@ -189,19 +213,33 @@ public class GlassesCamera {
                 if (frame != null && frame.isCameraReport()) {
                     Log.i(TAG, "camera report: " + hex(frame.payload));
                 }
+                if (decision == ReadyWait.PHOTO_READY) {
+                    // 0.9.19 — 안경이 사진을 다 준비했다: 4초를 더 기다리지 않고 바로 받는다.
+                    boolean burst = frame.isPhotoBurstMode();
+                    Log.i(TAG, "photo ready report: burst=" + burst
+                            + " payload=" + hex(frame.payload));
+                    return burst;
+                }
                 if (decision == ReadyWait.PICTURE) {
-                    // 이미 사진이 오고 있다: 대기 없이 바로 받는다.
+                    // 이미 사진이 오고 있다: 대기 없이 바로 받는다(버스트 아님).
                     frames.offer(frame);
-                    return;
+                    return false;
                 }
                 if (decision == ReadyWait.DONE) {
-                    return;
+                    return false;
                 }
             }
         }
 
-        /** 3단계: 사진 조각 받기. */
-        private byte[] download() throws Exception {
+        /**
+         * 3단계: 사진 조각 받기.
+         *
+         * @param burstMode 0x73 type 0x02 의 버스트 플래그. 참이면 시작할 때 전체 푸시 요청
+         *                  (0xFD {01, FF, FF, 01, 00})을 한 번만 보내고, 추가 requestWindow 없이
+         *                  안경이 연속으로 밀어 주는 0xFD 조각을 받는다. 거짓이면 예전처럼
+         *                  requestWindow 로 필요한 조각을 하나씩(AHEAD=1) 요청한다.
+         */
+        private byte[] download(boolean burstMode) throws Exception {
             stage.onStage(3, "3/4 사진 받는 중…", 40);
             HeyCyanProtocol.PictureAssembler assembler = new HeyCyanProtocol.PictureAssembler();
             int highest = -1;
@@ -211,7 +249,13 @@ public class GlassesCamera {
             int recoveries = 0;
             int emptySessions = 0;
 
-            nextToRequest = requestWindow(assembler, highest, nextToRequest);
+            if (burstMode) {
+                // 0.9.19 — Prism Pro s5.p.M(65535): 전체를 한 번에 밀어 달라고 한 번만 요청한다.
+                Log.i(TAG, "burst mode — requesting all picture packets at once");
+                ble.write(HeyCyanProtocol.requestAllPictureBurstFrame());
+            } else {
+                nextToRequest = requestWindow(assembler, highest, nextToRequest);
+            }
 
             while (System.currentTimeMillis() - started < TRANSFER_DEADLINE_MS) {
                 HeyCyanProtocol.Frame frame = frames.poll(250, TimeUnit.MILLISECONDS);
@@ -242,6 +286,15 @@ public class GlassesCamera {
                             lastPacketAt = System.currentTimeMillis();
                             continue;
                         }
+                    }
+                    if (burstMode) {
+                        // 0.9.19 — 버스트 모드에서 아직 아무 조각도 못 받았으면 전체 푸시 요청을 다시 보낸다.
+                        // (일부 받은 경우는 위에서 빠진 조각을 직접 다시 요청했다)
+                        Log.i(TAG, "stall — re-sending burst request (got "
+                                + assembler.receivedCount() + "/" + assembler.count() + ")");
+                        ble.write(HeyCyanProtocol.requestAllPictureBurstFrame());
+                        lastPacketAt = System.currentTimeMillis();
+                        continue;
                     }
                     int restart = assembler.hasCount() ? assembler.firstMissing() : 0;
                     if (restart < 0) {
@@ -280,7 +333,12 @@ public class GlassesCamera {
                         Thread.sleep(400);
                         nextToRequest = 0;
                         highest = -1;
-                        nextToRequest = requestWindow(assembler, highest, nextToRequest);
+                        if (burstMode) {
+                            // 0.9.19 — 버스트 모드에서는 전체 푸시 요청을 다시 보낸다.
+                            ble.write(HeyCyanProtocol.requestAllPictureBurstFrame());
+                        } else {
+                            nextToRequest = requestWindow(assembler, highest, nextToRequest);
+                        }
                         lastPacketAt = System.currentTimeMillis();
                     } else if (!assembler.isComplete()) {
                         // 일부 조각만 받은 채 세션이 닫혔다: 가장 앞의 빠진 조각을 바로 다시 요청한다.
@@ -319,7 +377,10 @@ public class GlassesCamera {
                     if (assembler.isComplete()) {
                         break;
                     }
-                    nextToRequest = requestWindow(assembler, highest, nextToRequest);
+                    if (!burstMode) {
+                        // 0.9.19 — 버스트 모드에서는 추가 요청 없이 안경이 연속 push 하는 조각을 받는다.
+                        nextToRequest = requestWindow(assembler, highest, nextToRequest);
+                    }
                 }
             }
 
@@ -438,7 +499,8 @@ public class GlassesCamera {
 
     /**
      * 0.9.17 — highest 조각까지 받았을 때 미리 요청할 마지막 조각 번호(포함).
-     * AHEAD(4) 만큼 앞선 조각까지 요청하되 전체 조각 수를 알면 그 범위를 넘지 않는다.
+     * AHEAD 만큼 앞선 조각까지 요청하되 전체 조각 수를 알면 그 범위를 넘지 않는다.
+     * (0.9.19 부터 AHEAD = 1 — 한 번에 다음 1개만 요청한다)
      */
     static int windowEnd(int highest, int count, boolean hasCount) {
         int wanted = highest + AHEAD;
@@ -447,14 +509,16 @@ public class GlassesCamera {
     }
 
     /**
-     * 0.9.18 — 촬영 명령 뒤 사진 준비 신호를 기다리는 동안의 판단(v0.9.15 기준으로 원복).
+     * 0.9.19 — 촬영 명령 뒤 사진 준비 신호를 기다리는 동안의 판단(0.9.18 기준 + 0x73 type 0x02).
      *
      * <ul>
+     *   <li>사진 준비 알림(0x73 type 0x02)이 오면 바로 PHOTO_READY — 4초를 기다리지 않고 그대로
+     *       download(burstMode) 로 넘어간다(Prism Pro W1/C0998m 의 b9 == 2 와 같은 트리거)</li>
      *   <li>사진 조각(0xFD)이 오면 바로 PICTURE — 대기 없이 받는다</li>
      *   <li>거절(03)이 오면 즉시 REFUSAL — 예외로 알린다</li>
-     *   <li>카메라 상태 보고(0x41)는 로그만 하고 대기 시간을 줄이지 않는다</li>
-     *   <li>아무 신호도 없거나 카메라 보고만 오면 PHOTO_READY_WAIT_MS(4,000ms)가 지나야
-     *       DONE — download()가 이어 받는다</li>
+     *   <li>카메라 상태 보고(0x41)와 다른 종류의 0x73 알림은 로그만 하고 대기 시간을 줄이지 않는다</li>
+     *   <li>아무 신호도 없거나 위 신호가 없으면 PHOTO_READY_WAIT_MS(4,000ms)가 지나야
+     *       DONE — download(false)가 이어 받는다</li>
      * </ul>
      * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
      */
@@ -464,6 +528,8 @@ public class GlassesCamera {
         static final int PICTURE = 1;
         static final int REFUSAL = 2;
         static final int DONE = 3;
+        /** 0.9.19 — 0x73 type 0x02 사진 준비 알림을 받았다(즉시 download 로). */
+        static final int PHOTO_READY = 4;
 
         private final long deadline;
 
@@ -491,11 +557,46 @@ public class GlassesCamera {
                 if (frame.isRefusal()) {
                     return REFUSAL;
                 }
+                if (frame.isPhotoReadyReport()) {
+                    // 0.9.19 — Prism Pro 처럼 사진 준비 알림을 받는 즉시 시작한다.
+                    return PHOTO_READY;
+                }
                 if (frame.isPicturePacket()) {
                     return PICTURE;
                 }
             }
             return remainingMs(nowMs) <= 0 ? DONE : WAIT;
+        }
+    }
+
+    /**
+     * 0.9.19 — 사진 화질 명령을 매 촬영마다 다시 보내지 않도록 마지막으로 안경에 적용한 화질을 기억한다.
+     *
+     * Prism Pro 는 화질을 설정에서 한 번만 바꾸고 촬영 때는 보내지 않으므로, 마지막으로 보낸 화질과
+     * 같으면 photoQualityFrame + QUALITY_SETTLE_MS 대기를 생략하고 곧바로 shutterFrame 만 보낸다.
+     * 연결이 끊겼다 다시 붙거나(GlassesBle 가 resetAppliedQuality 호출) 화질 값이 바뀌면 다시 보낸다.
+     */
+    static final class QualityState {
+
+        private int applied = -1;
+
+        /** 이 화질을 안경에 보내야 하는지(마지막으로 적용한 화질과 다를 때만 참). */
+        boolean needsSend(int quality) {
+            return quality != applied;
+        }
+
+        /** 화질 명령을 실제로 보낸 뒤 기록한다. */
+        void markApplied(int quality) {
+            applied = Math.max(0, Math.min(5, quality));
+        }
+
+        /** 연결이 끊기거나 화질이 바뀌면 처음 상태로 되돌린다. */
+        void reset() {
+            applied = -1;
+        }
+
+        int applied() {
+            return applied;
         }
     }
 

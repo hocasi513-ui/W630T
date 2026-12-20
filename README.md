@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.18)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.19)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **⚡ Prism Pro 빠른 촬영·버스트 이식 (0.9.19)** | Prism Pro(1.0.0.24) APK 분석에서 확인한 빠른 안경 사진 촬영·전송 방식을 안전 폴백과 함께 이식했습니다. ① **사진 준비 알림(`0x73` type `0x02`)으로 즉시 시작** — `HeyCyanProtocol.Frame.isPhotoReadyReport()`(payload[0] == 0x02, Prism Pro `W1/C0998m` 의 `b9 == 2`)와 `isPhotoBurstMode()`(payload[5] == 1, Prism Pro `frame[11] == 1`)를 추가하고, `GlassesCamera.ReadyWait` 는 이 알림이 오면 4초를 기다리지 않고 바로 `PHOTO_READY` → `download(burstMode)` 로 넘어갑니다. 알림이 없을 때만 기존 `PHOTO_READY_WAIT_MS = 4,000ms` 안전 폴백을 쓰고, 카메라 상태 보고(`0x41`)로는 조기 종료하지 않습니다. ② **버스트 전체 요청 `0xFD {01, FF, FF, 01, 00}`**(Prism Pro `s5.p.M(65535)`) — 버스트 플래그가 1이면 `download()` 시작 때 이 프레임을 한 번만 보내고, 조각 수신 중 추가 `requestWindow` 없이 안경이 연속 push 하는 `0xFD` 조각을 받습니다. 3초(`TRANSFER_STALL_MS`) 멈추면 기존 `Recovery` 누락 조각 재요청으로 폴백합니다. ③ **일반 순차 수신 `AHEAD` 4 → 1** — Prism Pro 처럼 조각 수신 직후 다음 1개만 요청해 W630T BLE 버퍼 넘침을 피합니다. ④ **촬영 전 화질 명령 생략** — `GlassesCamera.QualityState` 가 마지막 적용 화질을 기억해, 같은 화질이면 `photoQualityFrame` 과 `QUALITY_SETTLE_MS = 150ms` 대기를 생략하고 곧바로 `shutterFrame`(`{02, 01, 01}`)만 보냅니다(화질 변경·BLE 재연결 시에는 다시 보냄). ⑤ **BLE write 응답형·244바이트 캡** — `GlassesBle.write()` 가 최대 244바이트 조각(`WRITE_CHUNK_MAX`)을 `WRITE_TYPE_DEFAULT`(응답형)로 보내고 `onCharacteristicWrite` 콜백을 최대 5초까지 기다리며(고정 12ms sleep 제거), `GlassesBle.destroy()` 는 대화 중(`LiveSessionService.isRunning()`)이거나 앱이 앞에 보이면(`AppState.isVisible()`) BLE 연결을 끊지 않고 재활용합니다. `GlassesCameraBurstTest` 18개 추가·`GlassesCameraSpeedTest` 13개 갱신, 단위 시험 486개. |
 | **🛡️ 안경 BLE 전송 타이밍 v0.9.15 완전 원복 (0.9.18)** | 0.9.17 에서도 실기기에서 `3/4 사진 받는 중... (1/6)` 뒤 `안경 연결이 끊겼습니다` 오류가 나서, `GlassesCamera` 의 안경 BLE 전송 타이밍을 안정적이었던 **v0.9.15 값으로 완전히 되돌렸습니다**. `PHOTO_READY_WAIT_MS` 800ms → **4,000ms**, `QUALITY_SETTLE_MS` 100ms → **250ms**, `TRANSFER_STALL_MS` 2.5초 → **3초**, `AHEAD` **4** 유지. `shoot()` 는 v0.9.15 처럼 사진 조각(`0xFD`)이 올 때만 조기 반환하고, 카메라 상태 보고(`0x41`)로는 4초 전에 `download()` 로 넘어가지 않습니다(보고는 로그만 남기고 계속 대기, 거절 `03` 은 즉시 예외). 0.9.16 의 `GeminiPhotoAsk` `thinkingConfig { "thinkingBudget": 0 }`(2.5 모델, HTTP 400 이면 빼고 1회 재시도)은 안경 BLE 와 무관하게 안전하므로 그대로 유지합니다. `GlassesCameraSpeedTest` 13개를 원복 기준으로 갱신, 단위 시험 468개. |
 | **🩹 안경 사진 전송 끊김 긴급 수정 — BLE 조각 창 8 → 4 복구 (0.9.17)** | 0.9.16 에서 `GlassesCamera.AHEAD` 를 4 → 8 로 늘린 직후 실기기에서 `1/6조각`·`1/10조각` 처럼 첫 조각(0번)만 오고 나머지가 모두 빠지며 사진 전송이 실패했습니다. W630T 안경의 BLE 수신 버퍼가 미리 요청한 8개를 감당하지 못하는 것으로 보고 `AHEAD` 를 **4** 로 되돌렸습니다. 정지 판정 `TRANSFER_STALL_MS` 도 1.8초 → **2.5초**로 맞춰 재요청이 조금 늦어도 끝 조각을 놓치지 않게 했습니다. 0.9.16 의 속도 개선은 그대로 유지합니다 — `PHOTO_READY_WAIT_MS` 800ms · `QUALITY_SETTLE_MS` 100ms · `CAMERA_REPORT_GRACE_MS` 150ms · `ReadyWait`(사진 조각 즉시·거절 즉시·카메라 보고 150ms) · `GeminiPhotoAsk` `thinkingBudget: 0`(2.5 모델, HTTP 400 이면 1회 재시도). `GlassesCameraSpeedTest` 를 4 기준으로 갱신, 단위 시험 470개. |
 | **⚡ 사진 촬영·분석 속도 개선 — 4초 헛대기 제거 · BLE 파이프라이닝 · thinkingBudget 0 (0.9.16)** | **[📸 찍어서 물어보기]** 가 Prism Pro 보다 느리던 문제를 고쳤습니다. ① 촬영 명령 뒤 아무 신호도 없는데 **4초를 통째로 기다리던 헛대기**를 없앴습니다. `PHOTO_READY_WAIT_MS` 4,000 → **800ms**, 화질 지정과 촬영 명령 사이 250 → **100ms**(`QUALITY_SETTLE_MS`)로 줄이고, 카메라 상태 보고(`0x41`)가 오면 로그만 남기고 **150ms**(`CAMERA_REPORT_GRACE_MS`)만 더 본 뒤 `download()` 로 넘어갑니다(거절 `03` 은 즉시 예외, 사진 조각 `0xFD` 는 대기 없이 바로 수신). 안경이 셔터 직후 0.5~0.8초 안에 파일을 준비하므로 늦은 경우는 `download()` 의 빈 세션 재시도(`MAX_EMPTY_SESSIONS=12`)가 이어 받습니다. ② BLE 조각 파이프라인 창 `AHEAD` 4 → **8**, 누락 조각 재요청까지의 정지 판정 `TRANSFER_STALL_MS` 3,000 → **1,800ms** 로 전송·복구를 빠르게 했습니다(v0.8.7의 재시도 12회·직접 재요청 4개·EOI 완결 사진 살리기는 그대로). ③ `GeminiPhotoAsk` 가 모델 이름에 `2.5` 가 들어가면(`gemini-2.5-flash` 등) `generationConfig` 에 `thinkingConfig: { "thinkingBudget": 0 }` 을 넣어 답하기 전 thinking 토큰을 길게 쓰지 않게 했고, API 가 `400` 을 돌려주면 `thinkingConfig` 를 빼고 같은 모델을 **1회** 다시 시도합니다. ④ `PhotoLiveHandoff` 는 점검 결과 고정 대기 시간이 없었고(안전 타임아웃 30초만 유지), **BLE 촬영이 끝난 뒤에만 Live(SCO)를 여는 순서**도 그대로입니다. `GlassesCameraSpeedTest` 15개 추가·`GeminiPhotoAskTest` 4개 추가, 단위 시험 470개. |
@@ -115,7 +116,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 | 4 | `4/4 …` → 대화 중이면 세션에 사진을 넣어 음성 답변. 대기 중이면 `4/4 Gemini 라이브 대화 연결 중…` → `4/4 라이브 대화로 답변 중 — 답을 들은 뒤 이어서 말로 물어보세요` → 답이 나오면 `🎙️ 라이브 대화 중 — 이어서 말로 물어보세요` 로 바뀜. Live 연결 실패 시 `4/4 라이브 연결 실패 — Gemini에게 사진을 보내는 중…` → REST 답변 + TTS |
 
 - 사진은 안경에서 BLE로 받기 때문에 보통 3~15초 걸립니다(화질 4 기준, 약 20~60KB).
-- 0.9.18 부터는 촬영 명령 뒤 사진 준비를 v0.9.15 처럼 4초까지 기다리고(카메라 상태 보고 `0x41` 로는 조기 종료하지 않음), 화질·촬영 명령 간격은 250ms, 조각을 4개까지 미리 요청하며, 3초만 조용해도 빠진 조각을 다시 요청합니다(0.9.16~0.9.17 의 800ms·250ms→100ms·150ms 조기 종료·2.5초는 실기기에서 BLE 연결이 끊겨 v0.9.15 값으로 완전히 되돌렸습니다).
+- 0.9.19 부터는 촬영 명령 뒤 안경의 사진 준비 알림(`0x73` type `0x02`)을 받는 즉시 사진 받기를 시작합니다(4초 고정 대기 없음). 알림에 버스트 플래그(`payload[5] == 1`)가 있으면 `0xFD {01, FF, FF, 01, 00}` 전체 요청을 한 번 보내고 안경이 연속으로 보내는 조각을 받으며, 없으면 `AHEAD = 1` 로 조각 수신 직후 다음 1개만 요청합니다. 같은 화질이면 화질 명령(150ms 대기)을 생략합니다. 알림이 오지 않을 때만 4초(`PHOTO_READY_WAIT_MS`) 안전 폴백 뒤 일반 모드로 받습니다(0.9.18 의 4초·3초 안전 한도 유지).
 - 조각 하나가 빠져 전송이 멈추면(3초) 빠진 조각을 최대 4개까지 직접 다시 요청하고(최대 12회), 그래도 다 오지 않았어도 받은 바이트가 이미 `FF D8 ... FF D9`로 닫힌 정상 JPEG이면 그 사진을 살려서 씁니다(0.8.7).
 - 찍히는 사진은 안경 앱이 AI에게 보여 주는 것과 같은 BLE 미리보기 사진입니다(원본 갤러리 사진은 Wi-Fi 전송이 필요).
 - 촬영 직후 안경이 `03`(거절)을 보내면 최신 펌웨어의 기기 인증이 필요한 상태입니다. Prism Pro로 한 번 연결해 인증한 뒤 다시 시도해 주세요.
@@ -234,7 +235,19 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정 → 0.9.15 말로 대화 종료 보강 → 0.9.16 사진 촬영·분석 속도 개선 → 0.9.17 BLE 사진 조각 창 4 복구 → 0.9.18 BLE 전송 안정화 v0.9.15 원복)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정 → 0.9.9 무음 버그 수정 → 0.9.10 끊김·에코 자기 끊김·자막 수정 → 0.9.11 안경 블루투스 에코 완전 차단 → 0.9.12 소음 억제·안경 자동 보호 → 0.9.13 물리 말 끊기 → 0.9.14 안경 터치 MediaSession 수정 → 0.9.15 말로 대화 종료 보강 → 0.9.16 사진 촬영·분석 속도 개선 → 0.9.17 BLE 사진 조각 창 4 복구 → 0.9.18 BLE 전송 안정화 v0.9.15 원복 → 0.9.19 Prism Pro 빠른 촬영·버스트 이식)
+
+### 0.9.19 — Prism Pro 빠른 촬영·버스트 프로토콜 이식 (0x73 type 0x02 조기 시작 · 버스트 요청 · 화질 명령 생략)
+
+성식 님이 올려 주신 `Prism Pro-1.0.0.24_20261110-split-apks.zip` 정적 분석에서 확인한 빠른 사진 촬영·전송 비결을 안전 폴백과 함께 `에어 보이스 AI` 에 이식했습니다.
+
+- **사진 준비 알림(`0x73` type `0x02`)으로 즉시 시작** — `HeyCyanProtocol.Frame.isPhotoReadyReport()`(`opcode == 0x73 && payload[0] == 0x02`, Prism Pro `W1/C0998m` 의 `b9 == 2`)와 `isPhotoBurstMode()`(`payload[5] == 1`, Prism Pro `frame[11] == 1`)를 추가했습니다. `GlassesCamera.ReadyWait` 는 이 알림이 오면 4초를 기다리지 않고 바로 `PHOTO_READY` → `download(burstMode)` 로 넘어갑니다. 알림이 오지 않으면 기존 `PHOTO_READY_WAIT_MS = 4,000ms` 안전 폴백 뒤 일반 모드로 받고, 카메라 상태 보고(`0x41`)로는 조기 종료하지 않습니다(0.9.18 유지).
+- **버스트 전체 요청 프레임** — `HeyCyanProtocol.requestAllPictureBurstFrame()` = `0xFD` payload `{01, FF, FF, 01, 00}`(Prism Pro `s5.p.M(65535)`). 버스트 플래그가 1이면 `download()` 시작 때 이 프레임을 한 번만 보내고, 조각 수신 중에는 `requestWindow` 를 보내지 않고 안경이 연속 push 하는 `0xFD` 조각을 받습니다. 3초(`TRANSFER_STALL_MS`) 동안 멈추면 기존 `Recovery` 누락 조각 재요청 경로로 폴백합니다(아직 아무 조각도 없으면 버스트 요청을 다시 보냄).
+- **일반(순차) 수신 창 `AHEAD` 4 → 1** — Prism Pro(`s5.C2501m`)처럼 조각을 받을 때마다 다음 번호 1개만 즉시 요청합니다. 0.9.16 의 `AHEAD = 8` 버퍼 넘침과 0.9.17 의 불안정을 피하고, 같은 안경에서 검증된 Prism Pro 와 같은 값으로 맞췄습니다(빠진 조각은 3초 뒤 `Recovery` 직접 재요청).
+- **촬영 전 화질 명령 생략** — `GlassesCamera.QualityState` 가 프로세스 안에서 마지막으로 안경에 적용한 화질을 기억해, 같은 화질이면 `photoQualityFrame` 과 대기(`QUALITY_SETTLE_MS = 150ms`)를 생략하고 곧바로 `shutterFrame`(`{02, 01, 01}`)만 보냅니다. 화질이 바뀌거나 BLE 연결이 끊겼다 다시 붙으면 다시 보냅니다.
+- **BLE write 응답형 + 244바이트 캡** — `GlassesBle.write()` 가 Prism Pro 처럼 조각을 최대 244바이트로 자르고(`WRITE_CHUNK_MAX = 244`), `WRITE_TYPE_DEFAULT`(응답형)로 보낸 뒤 `onCharacteristicWrite` 콜백을 받을 때까지 기다립니다(최대 5초, 고정 12ms sleep 제거). `GlassesBle.destroy()` 는 대화 중(`LiveSessionService.isRunning()`)이거나 앱이 아직 앞에 보이면(`AppState.isVisible()`) BLE 연결을 끊지 않고 재활용합니다.
+- **단위 시험** — `GlassesCameraBurstTest` 18개 추가(`0x73 type 2`·버스트 플래그 파싱, `{01, FF, FF, 01, 00}` 프레임 바이트, `ReadyWait` 즉시 통과·4초 폴백, `QualityState` 중복 화질 생략, 244바이트 캡·5초 콜백 타임아웃), `GlassesCameraSpeedTest` 13개를 0.9.19 기준(150ms·AHEAD 1·4초 폴백)으로 갱신.
+- 버전: `versionName "0.9.19"`, `versionCode 46`.
 
 ### 0.9.18 — 안경 BLE 전송 안정화 원복 (v0.9.15 타이밍 · thinkingBudget 0 유지)
 
@@ -493,6 +506,15 @@ AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어,
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.19)
+
+- `gradle --offline --max-workers=1 clean :app:testDebugUnitTest` **486개 전부 통과** (35개 클래스, 0.9.18의 468개 + `GlassesCameraBurstTest` 18개), 실패 0·건너뜀 0
+  - `GlassesCameraBurstTest` (18개): `photoReadyReportWithoutBurstFlagParses`, `photoReadyReportWithBurstFlagParses`, `burstFlagNeedsSixPayloadBytes`, `burstFlagOtherThanOneIsBurst`, `otherNotifyTypesAreNotPhotoReady`, `nullOrEmptyPayloadIsNotPhotoReady`, `burstRequestFrameMatchesPrismProBytes`, `burstRequestFrameIsPictureOpcodeWithFiveBytePayload`, `readyWaitReturnsPhotoReadyImmediately`, `readyWaitPhotoReadyCarriesBurstFlag`, `readyWaitOtherNotifyDoesNotTriggerAndFallsBackAtFourSeconds`, `readyWaitAfterCameraReportStillAcceptsPhotoReady`, `qualityCommandIsSkippedWhenSameQualityWasApplied`, `qualityCommandIsSentAgainWhenQualityChanges`, `qualityCommandIsSentAgainAfterReconnect`, `qualityValueIsClampedToZeroThroughFive`, `bleWriteChunkIsCappedAt244Bytes`, `bleWriteWaitsForResponseCallbackUpToFiveSeconds`
+  - `GlassesCameraSpeedTest` (13개): `photoReadyWaitIsStillFourSecondFallback`, `qualityToShutterGapIs150msWhenQualityIsSent`, `transferStallIs3000msAndPipelineAheadIs1`, `stabilityLimitsAreUnchanged`, `pipelineWindowRequestsOnlyNextChunkAhead`, `pipelineWindowDoesNotGoPastKnownCount`, `pipelineWindowUsesAheadWhenCountIsUnknown`, `readyWaitEndsAfter4000msWhenNoReadyReportArrives`, `picturePacketReturnsRightAway`, `refusalReturnsImmediately`, `cameraReportDoesNotShortenWait`, `repeatedCameraReportsDoNotShortenOrExtendWait`, `cameraReportThenPictureStillReturnsPicture`
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.18과 같음), `:app:assembleDebug` 성공(`versionName 0.9.19`, `versionCode 46`), `apksigner verify` 로 이전 버전과 같은 디버그 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.19.apk` — **56,157,715바이트**(64MiB 상한보다 10,951,149바이트 아래), SHA-256 `aee5e30e18614693073794b1dcfd8b93175862b50990e2f3e0c0e3b0fb03bb1c`
+- **실기기 미검증**: 실제 W630T 안경·폰에서 ① 촬영 명령 뒤 `0x73` type `0x02` 알림이 실제로 오는지(그리고 payload[5] 버스트 플래그가 1인지), ② 버스트 요청 `0xFD {01, FF, FF, 01, 00}` 에 W630T 펌웨어가 연속 push 로 응답하는지, ③ 응답형 write(`WRITE_TYPE_DEFAULT`)와 `AHEAD = 1` 순차 수신이 끊김 없이 끝까지 받아지는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.18)
 
@@ -1143,9 +1165,9 @@ AI가 말하는 중에는 에코 방지로 마이크 업링크가 잠겨 있어,
   - 음성 명령은 Live API **함수 호출(tool)** 로 선언 → `toolCall` 수신 → `toolResponse` 회신 (`open_navigation`, `play_music`, `look_and_answer`, `switch_mode`, `end_session`, `open_screen`, `toggle_phone_camera`, `launch_app`, `search_in_app`)
   - 폰 카메라 프레임도 같은 경로(`realtimeInput.video`)로 1.8초마다 한 장씩 보냅니다
 - **사진 질문(REST)**: `POST /v1beta/models/{model}:generateContent` with `inlineData` image/jpeg, `maxOutputTokens` 4096. 모델은 `gemini-2.5-flash` → `gemini-2.0-flash` → `gemini-flash-latest` 순으로 시도(그 뒤 `listModels`의 안정 모델)하고 되는 것을 기억합니다. 429/500/503·빈 응답이면 다음 모델로 폴백합니다.
-- **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(WRITE NO RESPONSE), 알림 `de5bf729`
+- **안경 BLE**: HeyCyan 서비스 `de5bf728-d711-4e47-af26-65e3012a5dc7`, 쓰기 `de5bf72a`(0.9.19부터 응답형 `WRITE_TYPE_DEFAULT`, 244바이트 캡, `onCharacteristicWrite` 콜백 대기), 알림 `de5bf729`
   - 프레임: `BC | opcode | len(2 LE) | CRC16-MODBUS(payload)(2 LE) | payload`
-  - 촬영: `0x41` + `{02,01,06,q,q}`(화질) → `{02,01,01}`(사진), 사진 조각 요청 `0xFD` + `{01,idxLo,idxHi}`, 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터
+  - 촬영: 화질 명령 `0x41` + `{02,01,06,q,q}`(마지막 적용 화질과 다를 때만) → `{02,01,01}`(사진). 사진 준비 알림 `0x73` type `0x02`(payload[5] == 1 이면 버스트)가 오면 즉시 수신 시작, 버스트 요청 `0xFD` + `{01,FF,FF,01,00}` 1회, 일반 요청 `0xFD` + `{01,idxLo,idxHi}`(조각 수신마다 다음 1개, AHEAD 1), 응답 조각은 7~8바이트 전체 수, 9~10바이트 번호, 11바이트부터 데이터
   - Wi-Fi 전송(0.8.0): 전송 모드 `0x41` `{02,01,04,02}` → 핫스팟 알림 `0x41` `02 01 04 <state> <ssidLen> <pskLen> <ssid> <psk>`, 기기 알림 `0x73` type 8 = 안경 IPv4, HTTP `http://<ip>/files/media.config` → `http://<ip>/files/<name>`, 종료 `0x41` `{02,01,09}` (0.8.1: `AndroidManifest.xml` 에 `android:usesCleartextTraffic="true"` 로 이 평문 HTTP 허용)
   - 안드로이드 벤더 SDK(AAR)는 쓰지 않고 이 규약을 직접 구현했습니다(`HeyCyanProtocol.java`).
 - **오디오 라우팅**: HFP. Android 12+ `AudioManager.getAvailableCommunicationDevices()` → `setCommunicationDevice(SCO)`, 그 아래는 `startBluetoothSco()`

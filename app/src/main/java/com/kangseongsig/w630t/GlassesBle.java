@@ -21,6 +21,7 @@ import android.content.IntentFilter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
@@ -93,6 +94,13 @@ public class GlassesBle {
 
     private static final long CONNECT_TIMEOUT_MS = 15_000L;
     private static final int WANTED_MTU = 517;
+    /** 0.9.19 — 한 번에 쓰는 BLE 조각의 최대 크기(Prism Pro r5.C2374a 와 같은 244바이트). */
+    static final int WRITE_CHUNK_MAX = 244;
+    /**
+     * 0.9.19 — 응답형 write(WRITE_TYPE_DEFAULT) 뒤 onCharacteristicWrite 콜백을 기다리는 최대 시간.
+     * 이 시간 안에 콜백이 오지 않으면 경고만 남기고 다음 조각으로 넘어간다(Prism Pro 5초와 같음).
+     */
+    static final long WRITE_CALLBACK_TIMEOUT_MS = 5_000L;
 
     private static GlassesBle shared;
 
@@ -107,6 +115,9 @@ public class GlassesBle {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final ExecutorService writeExecutor = Executors.newSingleThreadExecutor();
+    private final Object writeLock = new Object();
+    /** 0.9.19 — 지금 onCharacteristicWrite 콜백을 기다리는 응답형 write 표식(단일 writeExecutor 라 하나뿐). */
+    private WriteAck pendingWriteAck;
 
     private BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
@@ -398,6 +409,9 @@ public class GlassesBle {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false;
                 heyCyanReady = false;
+                // 0.9.19 — 기다리던 write 를 깨우고, 다음 연결에서는 화질 명령을 다시 보내게 한다.
+                abortPendingWrites();
+                GlassesCamera.resetAppliedQuality();
                 report("안경 BLE 연결이 끊겼습니다");
                 completeLink(false, "안경 연결이 끊겼습니다. 안경 전원을 확인해 주세요.");
             }
@@ -509,6 +523,23 @@ public class GlassesBle {
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic characteristic) {
             dispatchNotify(characteristic, characteristic != null ? characteristic.getValue() : null);
         }
+
+        /** 0.9.19 — 응답형 write 가 끝난 것을 알려 준다(고정 12ms sleep 대신 이 콜백을 기다린다). */
+        @Override
+        public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic characteristic,
+                                          int status) {
+            if (characteristic == null || !CHAR_HEYCYAN_WRITE.equals(characteristic.getUuid())) {
+                return;
+            }
+            synchronized (writeLock) {
+                WriteAck ack = pendingWriteAck;
+                if (ack != null && !ack.done) {
+                    ack.status = status;
+                    ack.done = true;
+                    writeLock.notifyAll();
+                }
+            }
+        }
     };
 
     private void dispatchNotify(BluetoothGattCharacteristic characteristic, byte[] value) {
@@ -554,6 +585,10 @@ public class GlassesBle {
     /**
      * 안경으로 명령 프레임을 보낸다. MTU 에 맞춰 잘라서 차례로 쓴다.
      * 사진 요청은 8~9바이트라 한 번에 나간다.
+     *
+     * <p>0.9.19 — Prism Pro 처럼 조각을 최대 244바이트로 자르고(MTU-3 이 더 작으면 그만큼),
+     * WRITE_TYPE_DEFAULT(응답형)로 보낸 뒤 onCharacteristicWrite 콜백을 받을 때까지 기다린다.
+     * 예전처럼 조각마다 12ms 를 고정으로 쉬지 않는다(콜백은 보통 훨씬 빨리 온다).
      */
     public void write(byte[] frame) {
         if (frame == null || frame.length == 0) {
@@ -568,43 +603,113 @@ public class GlassesBle {
         writeExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                int chunkSize = Math.max(20, mtu - 3);
+                int chunkSize = chunkSizeForMtu(mtu);
                 for (int offset = 0; offset < frame.length; offset += chunkSize) {
                     int end = Math.min(frame.length, offset + chunkSize);
                     byte[] part = Arrays.copyOfRange(frame, offset, end);
+                    WriteAck ack = new WriteAck();
+                    synchronized (writeLock) {
+                        pendingWriteAck = ack;
+                    }
+                    boolean ok;
                     try {
-                        boolean ok;
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             int status = g.writeCharacteristic(ch, part,
-                                    BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
                             ok = status == 0; // BluetoothStatusCodes.SUCCESS
                         } else {
-                            ch.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                            ch.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
                             ch.setValue(part);
                             ok = g.writeCharacteristic(ch);
                         }
-                        if (!ok) {
-                            Log.w(TAG, "writeCharacteristic returned false");
-                        }
                     } catch (SecurityException e) {
+                        clearPendingAck(ack);
                         Log.w(TAG, "write denied", e);
                         return;
                     } catch (Exception e) {
+                        clearPendingAck(ack);
                         Log.w(TAG, "write failed", e);
                         return;
                     }
-                    sleep(12);
+                    if (!ok) {
+                        clearPendingAck(ack);
+                        Log.w(TAG, "writeCharacteristic returned false");
+                        return;
+                    }
+                    awaitWriteCallback(ack, part.length);
                 }
             }
         });
     }
 
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    /** 0.9.19 — 한 번에 쓰는 BLE 조각 크기. MTU-3 을 넘지 않게 하면서 244바이트를 넘지 않는다. */
+    static int chunkSizeForMtu(int mtu) {
+        return Math.min(WRITE_CHUNK_MAX, Math.max(20, mtu - 3));
+    }
+
+    private void clearPendingAck(WriteAck ack) {
+        synchronized (writeLock) {
+            if (pendingWriteAck == ack) {
+                pendingWriteAck = null;
+            }
         }
+    }
+
+    /** 0.9.19 — 응답형 write 가 끝날 때(onCharacteristicWrite)까지 잠시 기다린다. */
+    private void awaitWriteCallback(WriteAck ack, int length) {
+        long deadline = SystemClock.elapsedRealtime() + WRITE_CALLBACK_TIMEOUT_MS;
+        boolean done;
+        boolean aborted;
+        int status;
+        synchronized (writeLock) {
+            while (!ack.done && !ack.aborted && pendingWriteAck == ack) {
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    break;
+                }
+                try {
+                    writeLock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            if (pendingWriteAck == ack) {
+                pendingWriteAck = null;
+            }
+            done = ack.done;
+            aborted = ack.aborted;
+            status = ack.status;
+        }
+        if (aborted) {
+            return;
+        }
+        if (done) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                Log.w(TAG, "onCharacteristicWrite status " + status + " (" + length + "B)");
+            }
+        } else {
+            Log.w(TAG, "write callback timeout (" + length + "B)");
+        }
+    }
+
+    /** 0.9.19 — 연결이 끊길 때 기다리던 write 를 깨운다. */
+    private void abortPendingWrites() {
+        synchronized (writeLock) {
+            WriteAck ack = pendingWriteAck;
+            if (ack != null) {
+                ack.aborted = true;
+                pendingWriteAck = null;
+                writeLock.notifyAll();
+            }
+        }
+    }
+
+    /** 0.9.19 — 응답형 write 하나의 onCharacteristicWrite 결과. */
+    private static final class WriteAck {
+        boolean done;
+        boolean aborted;
+        int status = -1;
     }
 
     private void completeLink(boolean ready, String message) {
@@ -785,6 +890,9 @@ public class GlassesBle {
         heyCyanReady = false;
         notifyChar = null;
         writeChar = null;
+        // 0.9.19 — 기다리던 응답형 write 를 깨우고, 다음 연결에서는 화질 명령을 다시 보내게 한다.
+        abortPendingWrites();
+        GlassesCamera.resetAppliedQuality();
         if (g != null) {
             try {
                 g.disconnect();
@@ -797,15 +905,20 @@ public class GlassesBle {
         }
     }
 
-    /** 화면이 닫힐 때. 사진을 찍거나 Wi-Fi 로 가져오는 중이면 연결과 알림 수신은 그대로 둔다. */
+    /**
+     * 화면이 닫힐 때. 사진을 찍거나 Wi-Fi 로 가져오는 중이거나, 대화 중이거나 앱이 아직 앞에
+     * 보이면 연결과 알림 수신은 그대로 두고 재활용한다(0.9.19 — Prism Pro 처럼 BLE 상시 연결).
+     */
     public void destroy() {
         stopScan();
         unregisterDiscovery();
         handler.removeCallbacks(connectTimeout);
         pendingLink = null;
         listeners.clear();
-        if (!GlassesCamera.isBusy() && !GlassesWifiImporter.isBusy()
-                && !GlassesLivePreview.isBusy()) {
+        boolean keepConnection = GlassesCamera.isBusy() || GlassesWifiImporter.isBusy()
+                || GlassesLivePreview.isBusy()
+                || LiveSessionService.isRunning() || AppState.isVisible();
+        if (!keepConnection) {
             notifyListener = null;
             closeGatt();
         }

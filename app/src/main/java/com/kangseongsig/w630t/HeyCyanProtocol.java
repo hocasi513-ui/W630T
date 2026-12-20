@@ -26,6 +26,10 @@ public final class HeyCyanProtocol {
     public static final int CMD_CAMERA = 0x41;
     /** 사진(썸네일) 조각 전송. */
     public static final int CMD_PICTURE = 0xFD;
+    /** 0.9.19 — 기기 알림(배터리·Wi-Fi IP·사진 준비 등). payload[0] 이 알림 종류다. */
+    public static final int CMD_DEVICE_NOTIFY = 0x73;
+    /** 0.9.19 — 0x73 알림 type 0x02: 사진 준비 완료(Prism Pro W1/C0998m 의 b9 == 2). */
+    public static final int NOTIFY_PHOTO_READY = 0x02;
 
     /** 사진 찍기 (payload {02,01,01}). */
     public static final int CAM_SUB_PHOTO = 0x01;
@@ -97,6 +101,14 @@ public final class HeyCyanProtocol {
                 (byte) ((index >>> 8) & 0xFF)});
     }
 
+    /**
+     * 0.9.19 — 버스트(연속 푸시) 사진 전체 요청. Prism Pro s5.p.M(65535) 와 같은 프레임이다.
+     * 0xFD payload {01, FF, FF, 01, 00} 을 한 번 보내면 안경이 모든 조각을 연속으로 밀어 준다.
+     */
+    public static byte[] requestAllPictureBurstFrame() {
+        return frame(CMD_PICTURE, new byte[] {0x01, (byte) 0xFF, (byte) 0xFF, 0x01, 0x00});
+    }
+
     /** 수신한 프레임 하나. */
     public static final class Frame {
         public final int opcode;
@@ -115,6 +127,23 @@ public final class HeyCyanProtocol {
         /** 사진 조각(0xFD)인지. */
         public boolean isPicturePacket() {
             return opcode == CMD_PICTURE && payload != null && payload.length >= 5;
+        }
+
+        /**
+         * 0.9.19 — 0x73 type 0x02 사진 준비 알림인지(Prism Pro W1/C0998m 의 b9 == 2).
+         * 0x73 알림은 payload[0] 이 종류다(2 = 사진 준비, 8 = Wi-Fi IP 등).
+         */
+        public boolean isPhotoReadyReport() {
+            return opcode == CMD_DEVICE_NOTIFY && payload != null && payload.length >= 1
+                    && (payload[0] & 0xFF) == NOTIFY_PHOTO_READY;
+        }
+
+        /**
+         * 0.9.19 — 사진 준비 알림의 버스트(연속 푸시) 플래그. payload[5] == 1 이면 버스트 모드다
+         * (Prism Pro 의 frame[11] == 1, payload 길이 6 이상일 때만 참).
+         */
+        public boolean isPhotoBurstMode() {
+            return isPhotoReadyReport() && payload.length >= 6 && (payload[5] & 0xFF) == 1;
         }
 
         /** 사진 조각의 전체 개수. 아직 모르면 -1. */
