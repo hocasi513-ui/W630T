@@ -21,16 +21,25 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 0.7.4 — 제니 목소리 끊김(jitter/underrun) 수정 검증.
+ * 0.9.8 — "대답하는 목소리가 툭툭 끊겨" 수정: 버퍼 1.0초, 프리버퍼 300ms·최대 180ms,
+ *          drain() 이 짧은 틈(150ms 안)을 기다렸다 이어 쓰고 인터럽트에 40ms 안에 멈춘다.
  *
  * <ul>
- *   <li>재생 트랙 버퍼 크기: 24kHz mono PCM16 기준 약 0.5초(예전 0.17초의 3배 이상)</li>
- *   <li>지터 프리버퍼: 목표 9,600바이트(~200ms) · 최대 대기 120ms</li>
+ *   <li>재생 트랙 버퍼 크기: 24kHz mono PCM16 기준 약 1.0초(0.9.7의 0.5초의 2배)</li>
+ *   <li>지터 프리버퍼: 목표 14,400바이트(~300ms) · 최대 대기 180ms</li>
  *   <li>프리버퍼 수집 로직: 큐에 이미 온 조각은 바로 모으고, 늦게 오는 조각은 잠깐 기다린다</li>
+ *   <li>drain 이어 쓰기: 조각 사이 짧은 틈은 끊지 않고 이어 쓰고, interruptGeneration 이 바뀌면 곧바로 멈춘다</li>
  *   <li>기본 모델 gemini-3.8-live 와 예전 gemini-live-1 저장값의 한 번 마이그레이션</li>
  * </ul>
  */
@@ -48,43 +57,47 @@ public class AudioBufferTest {
     // ---- 1. 재생 트랙 버퍼 ----
 
     @Test
-    public void trackBufferGivesHalfSecondCushion() {
-        // 24kHz mono PCM16 = 초당 48,000바이트 → 24,000바이트 = 약 0.5초.
-        assertEquals(24000, AudioEngine.TRACK_BUFFER_BYTES);
+    public void trackBufferGivesFullSecondCushion() {
+        // 0.9.8 — 24kHz mono PCM16 = 초당 48,000바이트 → 48,000바이트 = 약 1.0초.
+        assertEquals(48000, AudioEngine.TRACK_BUFFER_BYTES);
         double seconds = AudioEngine.TRACK_BUFFER_BYTES / 48000.0;
-        assertTrue("버퍼가 0.5초 이상이어야 한다: " + seconds, seconds >= 0.5);
+        assertTrue("버퍼가 1.0초 이상이어야 한다: " + seconds, seconds >= 1.0);
     }
 
     @Test
-    public void trackBufferIsAtLeastFourTimesMinBufferAndNeverUnderHalfSecond() {
-        // 기기마다 다른 minBuffer 값에서도 24,000바이트 아래로 내려가지 않는다.
-        assertEquals(24000, AudioEngine.outputBufferBytes(3840));
-        assertEquals(24000, AudioEngine.outputBufferBytes(0));
-        assertEquals(24000, AudioEngine.outputBufferBytes(-1));
-        // 큰 minBuffer 기기에서는 4배를 쓴다.
-        assertEquals(32768, AudioEngine.outputBufferBytes(8192));
-        assertEquals(40000, AudioEngine.outputBufferBytes(10000));
+    public void trackBufferIsAtLeastFourTimesMinBufferAndNeverUnderOneSecond() {
+        // 기기마다 다른 minBuffer 값에서도 48,000바이트(1.0초) 아래로 내려가지 않는다.
+        assertEquals(48000, AudioEngine.outputBufferBytes(3840));
+        assertEquals(48000, AudioEngine.outputBufferBytes(0));
+        assertEquals(48000, AudioEngine.outputBufferBytes(-1));
+        assertEquals(48000, AudioEngine.outputBufferBytes(8192));
+        assertEquals(48000, AudioEngine.outputBufferBytes(12000));
+        // 4배가 48,000바이트를 넘는 큰 minBuffer 기기에서는 4배를 쓴다.
+        assertEquals(52000, AudioEngine.outputBufferBytes(13000));
     }
 
     @Test
-    public void trackBufferIsWellAboveOldSeventeenMillisecondsValue() {
-        // 0.7.3 까지는 Math.max(minBuffer*2, 8192) 였다(24kHz 기준 약 0.17초).
-        int oldSize = Math.max(3840 * 2, 8192);
+    public void trackBufferIsWellAboveOldHalfSecondValue() {
+        // 0.9.7 까지는 Math.max(minBuffer*4, 24000) 였다(24kHz 기준 약 0.5초).
+        int oldSize = Math.max(3840 * 4, 24000);
         int newSize = AudioEngine.outputBufferBytes(3840);
-        // 예전 0.17초 → 지금 0.5초 (약 3배).
+        // 예전 0.5초 → 지금 1.0초 (2배).
         assertTrue(newSize >= oldSize * 2);
-        assertTrue(newSize >= (int) (48000 * 0.5));
+        assertTrue(newSize >= (int) (48000 * 1.0));
     }
 
     // ---- 2. 지터 프리버퍼 상수 ----
 
     @Test
     public void prebufferSizeAndWaitAreInBriefRange() {
-        assertEquals(9600, AudioEngine.JITTER_PREBUFFER_BYTES);
-        assertEquals(120, AudioEngine.JITTER_PREBUFFER_MAX_WAIT_MS);
-        // 150~200ms 분량(24kHz PCM16 기준 7,200~9,600바이트) 안이어야 한다.
-        assertTrue(AudioEngine.JITTER_PREBUFFER_BYTES >= 7200);
-        assertTrue(AudioEngine.JITTER_PREBUFFER_BYTES <= 9600);
+        assertEquals(14400, AudioEngine.JITTER_PREBUFFER_BYTES);
+        assertEquals(180, AudioEngine.JITTER_PREBUFFER_MAX_WAIT_MS);
+        // 약 300ms 분량(24kHz PCM16 기준 14,400바이트)이어야 한다.
+        assertEquals(300.0, AudioEngine.JITTER_PREBUFFER_BYTES / 48000.0 * 1000.0, 0.01);
+        // drain() 유휴 한도·폴링 간격: 인터럽트를 40ms 안에 알아채고 150ms 넘게 조용할 때만 다음 말로 넘어간다.
+        assertEquals(150, AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
+        assertEquals(40, AudioEngine.DRAIN_POLL_STEP_MS);
+        assertTrue(AudioEngine.DRAIN_POLL_STEP_MS <= 40);
     }
 
     // ---- 3. 프리버퍼 수집 로직 ----
@@ -93,20 +106,20 @@ public class AudioBufferTest {
     public void collectBurstFillsToTargetWhenChunksAreAlreadyQueued() throws Exception {
         LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
         byte[] first = chunk((byte) 1);
-        for (byte i = 2; i <= 6; i++) {
+        for (byte i = 2; i <= 9; i++) {
             queue.offer(chunk(i));
         }
 
-        byte[] burst = AudioEngine.collectBurst(queue, first, 9600, 120);
+        byte[] burst = AudioEngine.collectBurst(queue, first, 14400, 180);
 
-        // first + 4조각 = 9,600바이트에서 멈춘다(더 기다리지 않는다).
-        assertEquals(9600, burst.length);
+        // first + 7조각 = 15,360바이트에서 목표(14,400)를 넘어 멈춘다(더 기다리지 않는다).
+        assertEquals(1920 * 8, burst.length);
         assertEquals((byte) 1, burst[0]);
         assertEquals((byte) 2, burst[1920]);
-        assertEquals((byte) 5, burst[1920 * 4]);
+        assertEquals((byte) 8, burst[1920 * 7]);
         // 아직 남은 조각은 큐에 그대로 있어 이어서 재생된다.
         assertEquals(1, queue.size());
-        assertEquals((byte) 6, queue.poll()[0]);
+        assertEquals((byte) 9, queue.poll()[0]);
     }
 
     @Test
@@ -157,6 +170,104 @@ public class AudioBufferTest {
         byte[] burst = AudioEngine.collectBurst(queue, new byte[0], 9600, 120);
         assertEquals(1920, burst.length);
         assertEquals((byte) 4, burst[0]);
+    }
+
+    // ---- 3b. 0.9.8 — drain() 이어 쓰기 ----
+
+    @Test
+    public void drainContinuesAcrossBriefGapWithoutDroppingChunks() throws Exception {
+        final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
+        final AtomicLong generation = new AtomicLong(3L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final List<byte[]> written = Collections.synchronizedList(new ArrayList<byte[]>());
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final AtomicLong offeredAt = new AtomicLong();
+        final AtomicLong secondWriteAt = new AtomicLong();
+
+        queue.offer(chunk((byte) 1));
+        Thread producer = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    // 웹소켓 조각 사이의 짧은 틈(60ms). 0.9.7 은 여기서 drain 이 빠져나가
+                    // 다음 말로 보고 collectBurst(최대 180ms)를 다시 기다렸다.
+                    Thread.sleep(60L);
+                    offeredAt.set(System.nanoTime());
+                    queue.offer(chunk((byte) 2));
+                    queue.offer(chunk((byte) 3));
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            }
+        }, "brief-gap-producer");
+
+        AudioEngine.PcmWriter writer = new AudioEngine.PcmWriter() {
+            @Override
+            public boolean write(byte[] pcm) {
+                if (written.size() == 1) {
+                    secondWriteAt.set(System.nanoTime());
+                }
+                written.add(pcm);
+                return true;
+            }
+        };
+
+        producer.start();
+        long started = System.nanoTime();
+        boolean keepGoing = AudioEngine.drainQueue(queue, 3L, generation, running, writer);
+        long tookMs = (System.nanoTime() - started) / 1_000_000L;
+        producer.join(2000L);
+
+        assertNull(failure.get());
+        // 짧은 틈에서 drain 을 빠져나오지 않고(다음 말로 넘어가지 않고) 세 조각을 순서대로 쓴다.
+        assertTrue("짧은 틈은 drain 안에서 이어 써야 한다", keepGoing);
+        assertEquals(3, written.size());
+        assertEquals((byte) 1, written.get(0)[0]);
+        assertEquals((byte) 2, written.get(1)[0]);
+        assertEquals((byte) 3, written.get(2)[0]);
+        // 늦게 온 조각은 도착하자마자(≤ 폴링 간격) 쓴다 — 180ms 프리버퍼를 다시 기다리지 않는다.
+        long gapDelayMs = (secondWriteAt.get() - offeredAt.get()) / 1_000_000L;
+        assertTrue("늦게 온 조각이 너무 늦게 쓰였다: " + gapDelayMs + "ms", gapDelayMs >= 0L && gapDelayMs < 100L);
+        // 큐가 150ms 넘게 비면 drain 은 다음 말을 기다리려고 끝난다.
+        assertTrue("유휴 한도보다 빨리 끝났다: " + tookMs + "ms", tookMs >= AudioEngine.DRAIN_IDLE_TIMEOUT_MS);
+        assertTrue("너무 늦게 끝났다: " + tookMs + "ms", tookMs < 1000L);
+    }
+
+    @Test
+    public void drainStopsPromptlyWhenInterruptGenerationChanges() throws Exception {
+        final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<>();
+        final AtomicLong generation = new AtomicLong(9L);
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final AtomicInteger written = new AtomicInteger();
+        final AtomicReference<Boolean> result = new AtomicReference<>();
+        AudioEngine.PcmWriter writer = new AudioEngine.PcmWriter() {
+            @Override
+            public boolean write(byte[] pcm) {
+                written.incrementAndGet();
+                return true;
+            }
+        };
+
+        Thread drain = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                result.set(AudioEngine.drainQueue(queue, 9L, generation, running, writer));
+            }
+        }, "drain-interrupt-test");
+        drain.start();
+        Thread.sleep(40L);
+        // interruptPlayback() 처럼 세대를 올리고 큐를 비운다.
+        long interruptAt = System.nanoTime();
+        generation.incrementAndGet();
+        queue.clear();
+        drain.join(2000L);
+
+        assertFalse(drain.isAlive());
+        long stopMs = (System.nanoTime() - interruptAt) / 1_000_000L;
+        // 유휴 한도(150ms)까지 기다리지 않고 폴링 간격(≤40ms) 안에 빠져나와야 한다.
+        assertTrue("인터럽트 뒤 drain 이 늦게 멈췄다: " + stopMs + "ms", stopMs < 120L);
+        assertTrue(result.get());
+        assertEquals(0, written.get());
     }
 
     // ---- 4. 기본 모델·마이그레이션 ----

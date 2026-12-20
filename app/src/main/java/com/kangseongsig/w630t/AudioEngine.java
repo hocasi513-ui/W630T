@@ -14,6 +14,7 @@ import android.media.audiofx.AcousticEchoCanceler;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -77,6 +78,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *    를 즉시 다시 적용한다(refreshCommTrackTarget): 강제 폰 스피커 → 폰 아래 스피커,
  *    안경 경로 → 기본 라우팅(안경 SCO), 블루투스 이어폰 연결 → 그 이어폰, 아무것도 없음 → 폰 아래 스피커.
  *  - 바뀐 상태를 RouteChangeListener 로 알려 LiveSessionService 가 업링크 에코 잠금을 바로 다시 계산한다.
+ *
+ * 0.9.8 — "대답하는 목소리가 툭툭 끊겨"(말 중간 멈춤) 수정.
+ *  - 예전 drain() 은 큐가 1ms 만 비어도 바로 빠져나왔고, 바깥 루프가 다시 collectBurst(최대 120ms)를
+ *    기다리느라 웹소켓 조각 사이의 짧은 틈마다 재생이 통째로 멈췄다(AudioTrack 언더런).
+ *  - 이제 drain() 은 DRAIN_IDLE_TIMEOUT_MS(150ms) 안의 짧은 틈이면 DRAIN_POLL_STEP_MS(40ms) 씩
+ *    폴링하며 새 조각이 오는 즉시 이어 쓴다. 150ms 넘게 조용할 때만 말이 끝난 것으로 본다.
+ *    interruptGeneration 은 40ms 안에 확인하므로 interruptPlayback() 도 곧바로 멈춘다.
+ *  - 재생 버퍼 24,000 → 48,000바이트(약 1.0초), 프리버퍼 9,600 → 14,400바이트(300ms),
+ *    시작 대기 120 → 180ms. 재생 스레드는 Process.THREAD_PRIORITY_AUDIO 로 올린다.
+ *  - track.write() 의 반환값(부분 쓰기·오류 코드)을 확인하고, 트랙이 멈춰 있으면 다시 재생한다.
  */
 public class AudioEngine {
 
@@ -99,14 +110,22 @@ public class AudioEngine {
     public static final int PREFER_BLUETOOTH = 2;
 
     /**
-     * 0.7.4 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
-     * 24,000바이트가 약 0.5초다. 예전 8,192바이트(약 0.17초)는 LTE 지터에 바로 말라 버렸다.
+     * 0.9.8 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
+     * 48,000바이트가 약 1.0초다. 0.7.4 의 24,000바이트(0.5초)는 블루투스 SCO/HFP·셀룰러
+     * 지터가 RTSP·UI 작업과 겹치면 금방 말라 버렸다.
      */
-    static final int TRACK_BUFFER_BYTES = 24000;
-    /** 0.7.4 — 프리버퍼 목표: 약 200ms 분량(24kHz PCM16 기준 9,600바이트). */
-    static final int JITTER_PREBUFFER_BYTES = 9600;
-    /** 0.7.4 — 목표를 다 채우지 못해도 이만큼(ms) 기다리면 재생을 시작한다(늦게 들리지 않게). */
-    static final int JITTER_PREBUFFER_MAX_WAIT_MS = 120;
+    static final int TRACK_BUFFER_BYTES = 48000;
+    /** 0.9.8 — 프리버퍼 목표: 약 300ms 분량(24kHz PCM16 기준 14,400바이트). */
+    static final int JITTER_PREBUFFER_BYTES = 14400;
+    /** 0.9.8 — 목표를 다 채우지 못해도 이만큼(ms) 기다리면 재생을 시작한다(늦게 들리지 않게). */
+    static final int JITTER_PREBUFFER_MAX_WAIT_MS = 180;
+    /**
+     * 0.9.8 — drain() 이 큐가 빈 동안 새 조각을 기다려 주는 최대 유휴 시간(ms).
+     * 이보다 짧은 웹소켓 틈은 drain 을 빠져나가지 않고 바로 이어 쓴다.
+     */
+    static final int DRAIN_IDLE_TIMEOUT_MS = 150;
+    /** 0.9.8 — drain() 이 다음 조각을 기다리는 한 번의 폴링 간격(ms). interruptPlayback() 을 이 안에 알아챈다. */
+    static final int DRAIN_POLL_STEP_MS = 40;
 
     /** 이 크기(±32767 기준) 이상이면 "말소리가 들어오고 있다"로 본다. */
     public static final int VOICE_PEAK_THRESHOLD = 300;
@@ -123,6 +142,11 @@ public class AudioEngine {
      */
     public interface RouteChangeListener {
         void onAudioRouteChanged(boolean bluetoothOutputActive);
+    }
+
+    /** 0.9.8 — drainQueue() 가 PCM 조각을 받아 쓰는 대상(실제 재생은 AudioTrack, 시험은 가짜 기록기). */
+    interface PcmWriter {
+        boolean write(byte[] pcm);
     }
 
     private final Context context;
@@ -809,7 +833,7 @@ public class AudioEngine {
     /**
      * 0.7.4 — 재생 트랙 버퍼 크기 계산. 기기 없이 시험하는 순수 함수.
      * minBuffer 는 AudioTrack.getMinBufferSize() 값(24kHz mono PCM16).
-     * 최소 24,000바이트(약 0.5초)를 보장해 짧은 네트워크 지터로 소리가 끊기지 않게 한다.
+     * 0.9.8 — 최소 48,000바이트(약 1.0초)를 보장해 짧은 네트워크 지터로 소리가 끊기지 않게 한다.
      */
     static int outputBufferBytes(int minBuffer) {
         int base = minBuffer > 0 ? minBuffer : 4096;
@@ -841,6 +865,8 @@ public class AudioEngine {
      * 재생 스레드. 0.7.4 — 큐가 비어 있던 뒤 들어온 첫 조각은 곧바로 쓰지 않고
      * 최대 120ms · 9,600바이트까지 프리버퍼에 모아 한 덩어리로 쓴 뒤, 큐에 남은 조각을
      * 쉬지 않고 이어서 쓴다. 이렇게 하면 네트워크가 조금 늦게 와도 AudioTrack 이 마르지 않는다.
+     * 0.9.8 — 프리버퍼 180ms · 14,400바이트로 늘리고, 재생 중 drain() 이 150ms 안의 짧은 틈을
+     * 기다렸다 이어 쓰게 했다. 재생 스레드는 오디오 우선순위로 올린다.
      */
     private Thread startPlayer(final AudioTrack track,
                                final LinkedBlockingQueue<byte[]> queue,
@@ -848,6 +874,11 @@ public class AudioEngine {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
+                // 0.9.8 — RTSP 영상·UI 작업이 바쁠 때도 재생 스레드가 밀리지 않게 오디오 우선순위로 올린다.
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                } catch (Throwable ignored) {
+                }
                 while (running.get()) {
                     byte[] chunk;
                     try {
@@ -887,6 +918,8 @@ public class AudioEngine {
     /**
      * 0.7.4 — 큐에 모인 조각을 목표 크기(targetBytes)나 대기 한도(maxWaitMs)까지 한 덩어리로 모은다.
      * 기기 없이 시험하는 순수 로직. 대기 시간은 실제 시간(System.nanoTime)으로 잰다.
+     * 0.9.8 — 이미 큐에 쌓여 바로 돌아온 폴링은 기다린 횟수에 세지 않는다. 그래야 목표
+     * (14,400바이트 = 7.5조각)까지 폴링 상한에 걸리지 않고 다 모은다. 기다렸는데 빈 폴링만 센다.
      */
     static byte[] collectBurst(LinkedBlockingQueue<byte[]> queue, byte[] first,
                               int targetBytes, int maxWaitMs) throws InterruptedException {
@@ -895,38 +928,91 @@ public class AudioEngine {
             out.write(first, 0, first.length);
         }
         long deadline = System.nanoTime() + Math.max(0, maxWaitMs) * 1_000_000L;
-        // 기기 시계가 멈춰 있어도(테스트 환경 등) 끝나도록 대기 횟수도 함께 제한한다.
-        int maxPolls = Math.max(1, Math.max(0, maxWaitMs) / 40 + 1);
-        int polls = 0;
-        while (out.size() < targetBytes && polls < maxPolls) {
+        // 기기 시계가 멈춰 있어도(테스트 환경 등) 끝나도록 빈 대기 횟수도 함께 제한한다.
+        int maxWaitPolls = Math.max(1, Math.max(0, maxWaitMs) / 40 + 1);
+        int waitPolls = 0;
+        while (out.size() < targetBytes && waitPolls < maxWaitPolls) {
             long leftNs = deadline - System.nanoTime();
             if (leftNs <= 0L) {
                 break;
             }
             long waitMs = Math.min(Math.max(1L, leftNs / 1_000_000L), 40L);
             byte[] more = queue.poll(waitMs, TimeUnit.MILLISECONDS);
-            polls++;
             if (more != null && more.length > 0) {
                 out.write(more, 0, more.length);
+            } else {
+                waitPolls++;
             }
         }
         return out.toByteArray();
     }
 
-    /** 큐에 이미 도착해 있는 조각을 쉬지 않고 이어서 쓴다(폴링 사이 쉼으로 생기는 끊김 방지). */
+    /**
+     * 0.9.8 — 큐에 이미 도착해 있는 조각을 쉬지 않고 이어서 쓴다.
+     * 150ms 안의 짧은 웹소켓 틈은 기다렸다가 새 조각이 오는 즉시 이어 쓰고,
+     * 150ms 넘게 조용할 때만 말이 끝난 것으로 보고 다음 말을 기다린다.
+     */
     private boolean drain(AudioTrack track, LinkedBlockingQueue<byte[]> queue, long generation) {
+        return drainQueue(queue, generation, interruptGeneration, running, new PcmWriter() {
+            @Override
+            public boolean write(byte[] pcm) {
+                return AudioEngine.this.write(track, pcm);
+            }
+        });
+    }
+
+    /**
+     * 0.9.8 — drain() 의 핵심 로직(기기 없이 시험할 수 있게 분리).
+     * <ul>
+     *   <li>조각이 이미 있으면 바로 쓰고, 없으면 DRAIN_POLL_STEP_MS(40ms) 씩만 기다리며
+     *       interruptGeneration·running 을 확인한다(대기가 150ms 로 길어도 인터럽트는 40ms 안에 알아챈다).</li>
+     *   <li>DRAIN_IDLE_TIMEOUT_MS(150ms) 동안 새 조각이 없으면 true 를 돌려주어 바깥 루프가
+     *       다음 말을 기다리게 한다. 150ms 보다 짧은 틈은 drain 안에서 바로 이어 쓴다.</li>
+     *   <li>interruptGeneration 이 바뀌면 남은 조각을 버리고 true(다음 말 대기)를 돌려준다.</li>
+     *   <li>running 이 꺼지면(또는 interrupt) false 를 돌려주어 재생 스레드를 끝낸다.</li>
+     * </ul>
+     */
+    static boolean drainQueue(LinkedBlockingQueue<byte[]> queue, long generation,
+                              AtomicLong interruptGeneration, AtomicBoolean running,
+                              PcmWriter writer) {
+        long idleTimeoutNs = DRAIN_IDLE_TIMEOUT_MS * 1_000_000L;
+        long lastChunkNs = System.nanoTime();
+        int emptyPolls = 0;
         while (running.get()) {
             if (interruptGeneration.get() != generation) {
                 // 쓰는 도중 interrupted 신호가 왔다 → 남은 조각은 버리고 다음 말을 기다린다.
                 queue.clear();
                 return true;
             }
-            byte[] next = queue.poll();
-            if (next == null) {
-                return true;
-            }
-            if (!write(track, next)) {
+            byte[] next;
+            try {
+                next = queue.poll(DRAIN_POLL_STEP_MS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
                 return false;
+            }
+            if (next != null) {
+                if (interruptGeneration.get() != generation) {
+                    // 기다리던 사이 interrupted 신호가 왔다 → 방금 받은 조각도 쓰지 않고 버린다.
+                    queue.clear();
+                    return true;
+                }
+                emptyPolls = 0;
+                lastChunkNs = System.nanoTime();
+                if (next.length == 0) {
+                    continue;
+                }
+                if (!writer.write(next)) {
+                    return false;
+                }
+                continue;
+            }
+            // 이번 폴링(≤40ms) 동안 새 조각이 없었다.
+            emptyPolls++;
+            long idleNs = System.nanoTime() - lastChunkNs;
+            if (idleNs >= idleTimeoutNs
+                    || emptyPolls * DRAIN_POLL_STEP_MS >= DRAIN_IDLE_TIMEOUT_MS) {
+                // 이만큼 조용하면 말이 끝난 것으로 본다(다음 말 첫 조각은 collectBurst 로 완충).
+                return true;
             }
         }
         return false;
@@ -937,8 +1023,27 @@ public class AudioEngine {
         if (pcm == null || pcm.length == 0) {
             return true;
         }
+        if (track == null) {
+            return false;
+        }
         try {
-            track.write(pcm, 0, pcm.length);
+            // 0.9.8 — 시스템이 트랙을 멈춰 두었으면 다시 재생 상태로 되돌린다.
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                track.play();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            // 0.9.8 — 반환값을 확인한다. 부분 쓰기는 이어 쓰고, 음수(오류)면 재생 스레드를 멈춘다.
+            int offset = 0;
+            while (offset < pcm.length) {
+                int written = track.write(pcm, offset, pcm.length - offset);
+                if (written <= 0) {
+                    Log.w(TAG, "write failed: " + written + " (" + offset + "/" + pcm.length + ")");
+                    return false;
+                }
+                offset += written;
+            }
             return true;
         } catch (Exception e) {
             Log.w(TAG, "write failed", e);

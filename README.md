@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.7)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.8)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🔊 AI 음성 툭툭 끊김 수정 (0.9.8)** | `실시간 대화` 에서 한 차례의 같은 AI 답변(예: `어느 날, 커다란` → `호랑이를 만난` → `영리한 토끼가` …)이 말 중간마다 툭툭 끊겨 들리던 문제를 고쳤습니다. ① **원인** — `AudioEngine.drain()` 이 비차단 `queue.poll()` 이 `null` 을 돌려주는 즉시 빠져나와 바깥 루프의 `collectBurst()`(최대 120ms)를 다시 기다리느라, 웹소켓 조각 사이의 1ms 틈도 재생이 100ms 넘게 멈춰 `AudioTrack` 이 말랐습니다. ② **짧은 틈은 이어 쓰기** — `drain()` 이 `DRAIN_POLL_STEP_MS`(40ms)씩 폴링하며 `DRAIN_IDLE_TIMEOUT_MS`(150ms) 동안 새 조각을 기다려, 150ms 안의 틈이면 조각이 오는 즉시 이어 쓰고 150ms 넘게 조용할 때만 말이 끝난 것으로 봅니다(인터럽트는 40ms 안에 알아챔). ③ **버퍼 확대** — 재생 트랙 24,000 → **48,000바이트(약 1.0초)**, 프리버퍼 9,600 → **14,400바이트(300ms)**, 시작 대기 120 → **180ms**. ④ **재생 스레드** — `Process.THREAD_PRIORITY_AUDIO` 로 올리고 `AudioTrack.write()` 반환값(부분 쓰기·오류)을 확인합니다 |
 | **🧹 모델 목록 정리 (0.9.7)** | 설정 → 모델 드롭다운을 **`gemini-3.8-live`** 와 **`직접 입력`** 두 개만 남겼습니다. 예전 목록의 `gemini-live-1`·`gemini-live-2.5-flash-native-audio`·`gemini-4-live` 는 뺐습니다. 예전 기본값 `gemini-live-1` 이 저장돼 있던 폰은 한 번만 `gemini-3.8-live` 로 자동 이전하며(기존 `Prefs.LEGACY_MODEL` 마이그레이션 유지), 예전에 다른 모델을 직접 골라 두었던 경우에는 `직접 입력` 칸에 그 이름이 그대로 보이고 보존됩니다 |
 | **🇰🇷 한국어 고정 · 통역 모드 오작동 수정 (0.9.6)** | 자유 대화·운전 중 잡음이나 외국어 단어가 섞여 들려도 Gemini 가 갑자기 일본어·중국어·영어로 답하던 문제와, 대화하다 끊기다 갑자기 통역 모드로 바뀌어 프로그램이 꼬이던 문제를 고쳤습니다. ① `default_prompt`·`preset_prompt_free`·`preset_prompt_drive` 에 **언어 규칙(최우선)** — 사용자가 특정 외국어 번역·문장을 직접 부탁하지 않는 한 절대 외국어로 답하지 말고 반드시 한국어로만 — 추가, 이미 저장된 AI 성격 문구에도 `Prefs` 가 `prompt_ko_lock_096` 로 **1회만** 덧붙임(직접 쓴 문구는 그대로 둠) ② `switch_mode`·`open_screen` 도구 설명을 "사용자가 직접 분명히 명령했을 때만"으로 조이고 `prompt_voice_commands` 에 잡음·외국어 이유로 `switch_mode`/`open_screen(interpreter)` 금지 문장과 `일반 모드`·`라이브 모드`·`기본 모드` → `switch_mode(mode="free")` 안내 추가 ③ `LiveSessionService` 가 최근 입력 자막(20초)에 `통역·운전·자유·일반·라이브·모드·바꿔·돌아가·켜·꺼…` 낱말이 전혀 없으면 `switch_mode`·`open_screen("interpreter")` 를 `rejected_no_user_request` 로 거부하고 세션을 다시 연결하지 않음(자막이 아직 없으면 막지 않음) ④ 모드 전환·재연결 뒤 **예전 클라이언트**의 늦은 콜백(오디오·도구 호출·연결 끊김)을 세대 번호(`GatedListener`)로 무시하고, 재시작 때 `modelSpeaking`·`echoTail`·차례·종료·자막 상태를 모두 비움 |
 | **📶 5G/LTE 자동 우회 · RTSP 자동 재연결 · 실시간 화면 중 사진 질문 (0.9.5)** | 0.9.4 실기기(Galaxy Z Fold + W630T_A3E2) 스크린샷에서 영상(`4/4 실시간 영상 수신 중 (1600×1200)`, `5G`)은 잘 나왔지만 ① [📸 이 장면 물어보기] → `이 장면을 묻지 못했습니다: Gemini에 연결하지 못했습니다: timeout` ② `안경 영상이 끊어졌습니다. (RTSP 수신 오류: Software caused connection abort)` ③ 라이브 대화 중 `🎙️ 라이브 오류: 안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.` 가 났습니다. ① **5G/LTE 우회** — AP 모드 동안 `ConnectivityManager.requestNetwork(TRANSPORT_CELLULAR + NET_CAPABILITY_INTERNET)` 로 셀룰러 네트워크를 요청해 캐시하고(`CellularNetworkHelper`), `GeminiPhotoAsk`(REST)·`GeminiLiveClient`(WebSocket) 의 OkHttp 클라이언트가 그 네트워크의 `Network.getSocketFactory()` 소켓과 `Network.getAllByName()` DNS 로 나갑니다(안경 핫스팟 `WifiNetworkSpecifier` 가 앱 기본망을 가져가도 5G/LTE 로 통신하며, 집 Wi-Fi 가 켜져 있어도 마찬가지). 셀룰러가 없으면 예전처럼 기본망으로 떨어지고, 화면 정리 때 요청을 해제합니다. ② **RTSP 자동 재연결** — `Software caused connection abort`·`Connection reset`·`ECONNRESET`·`Broken pipe`·`연결이 닫혔습니다` 같은 일시적 끊김이면 안경 데이터 경로가 살아 있는 동안 같은 주소(`rtsp://192.168.31.1:8554/ch0`)로 최대 3회(500ms 간격) 자동 재연결합니다. ③ **실시간 화면 중 `look_and_answer`** — 안경 실시간 화면이 RTSP 로 영상을 보내는 중에는 BLE 정지 사진 촬영(`GlassesCamera.capture`)을 시도하지 않고(안경 카메라가 바빠 실패하며 위 오류가 되던 문제), 최신 실시간 프레임이 있으면 질문과 함께 다시 보내고 모델에 "실시간 화면으로 바로 답하라"는 도구 응답을 돌려줍니다. 라이브 안내(`announceGlassesStream`)에도 `look_and_answer` 를 부르지 말라고 알립니다 |
@@ -222,7 +223,17 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정 → 0.9.7 모델 목록 정리 → 0.9.8 AI 음성 툭툭 끊김 수정)
+
+### 0.9.8 — AI 음성 툭툭 끊김 수정 (말 중간 멈춤)
+
+성식 님 보고: `실시간 대화` 에서 한 차례의 같은 AI 답변(`어느 날, 커다란` → `호랑이를 만난` → `영리한 토끼가` → `꾀를 내어 위기에서` → `벗어나는 이야기를` → `들려드릴까요?`)이 말 중간마다 툭툭 끊겨 들렸다. 사용자가 끊은(`나:`) 것도 아닌, 하나의 AI 차례 안에서 조각조각 멈췄다.
+
+1. **원인 — `AudioEngine.drain()` 이 큐가 1ms 비면 바로 빠져나옴** — 예전에는 `queue.poll()`(비차단)이 `null` 을 돌려주는 즉시 `drain()` 이 끝나고, 바깥 재생 루프가 다시 `queue.poll(200ms)` → `collectBurst(...)`(최대 120ms)를 기다렸다. Gemini Live 웹소켓 조각 사이의 아주 짧은 틈에도 재생이 통째로 100ms 넘게 멈춰 `AudioTrack` 버퍼가 말라 "툭툭 끊기는" 소리가 났다.
+2. **`drain()` 이 짧은 틈을 기다렸다 이어 쓰기** — 이제 `drainQueue()` 가 `DRAIN_POLL_STEP_MS`(40ms)씩만 폴링하며 `DRAIN_IDLE_TIMEOUT_MS`(150ms) 동안 새 조각을 기다린다. 150ms 안의 짧은 틈(예: 웹소켓 패킷 사이 1~100ms)이면 조각이 도착하는 즉시 이어 쓰고, 150ms 넘게 조용할 때만 말이 끝난 것으로 보고 다음 말을 기다린다. 폴링 간격이 40ms 라 `interruptGeneration` 이 바뀌면(사용자 말로 끊김) 유휴 한도(150ms)까지 기다리지 않고 40ms 안에 남은 조각을 버리고 멈춘다.
+3. **버퍼·프리버퍼 확대** — `TRACK_BUFFER_BYTES` 24,000 → **48,000바이트(약 1.0초)**, `JITTER_PREBUFFER_BYTES` 9,600 → **14,400바이트(300ms)**, `JITTER_PREBUFFER_MAX_WAIT_MS` 120 → **180ms**. `collectBurst()` 는 이미 큐에 쌓여 바로 온 조각을 다 모을 때까지 폴링 횟수 상한에 걸리지 않게, 실제로 기다렸는데 빈 폴링만 센다.
+4. **재생 스레드 우선순위·쓰기 점검** — 재생 스레드 첫머리에서 `Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)` 로 올려 RTSP 영상·UI 작업이 바쁠 때도 재생이 밀리지 않게 했다. `write()` 는 `AudioTrack.write()` 반환값을 확인해 부분 쓰기를 이어 쓰고, 오류(음수)면 재생 스레드를 멈추며, 트랙이 재생 상태가 아니면 다시 `play()` 한다.
+5. 버전: `versionName "0.9.8"`, `versionCode 35`.
 
 ### 0.9.7 — 모델 목록 정리 (`gemini-3.8-live` · `직접 입력`)
 
@@ -366,6 +377,14 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.8)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **376개 전부 통과** (0.9.7의 374개 + `AudioBufferTest` 2개 추가), 실패 0·건너뜀 0
+  - `AudioBufferTest` (20개): `TRACK_BUFFER_BYTES=48000`(1.0초)·`outputBufferBytes` 최소 48,000바이트(큰 minBuffer 에서는 4배)·`JITTER_PREBUFFER_BYTES=14400`(300ms)·`JITTER_PREBUFFER_MAX_WAIT_MS=180`·`DRAIN_IDLE_TIMEOUT_MS=150`·`DRAIN_POLL_STEP_MS=40`; `collectBurst` 가 이미 쌓인 조각으로 14,400바이트 목표를 넘어 멈추는지; **`drainContinuesAcrossBriefGapWithoutDroppingChunks`** — 60ms 틈을 사이에 둔 세 조각이 drain 을 빠져나오지 않고(다음 말로 넘어가지 않고) 순서대로 쓰이고, 틈 뒤 조각이 도착하자마자 100ms 안에 쓰이며, 150ms 넘게 비면 끝나는지; **`drainStopsPromptlyWhenInterruptGenerationChanges`** — 대기 중 세대 번호가 바뀌면 유휴 한도(150ms)까지 기다리지 않고 120ms 안에 빠져나와 아무 조각도 쓰지 않는지
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.7과 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.8`, `versionCode 35`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.8.apk` — **56,144,391바이트**(64MiB 상한보다 10,964,473바이트 아래), SHA-256 `7d3b1fae50d17a57b65856db2dc6016419ceb8ceade892d136332a8b1baafe45`
+- **실기기 미검증**: 실제 W630T/폰에서 긴 AI 답변이 중간에 툭툭 끊기지 않고 이어 들리는지, 사용자가 말로 끊을 때(인터럽트) 예전처럼 바로 멈추는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.7)
 
