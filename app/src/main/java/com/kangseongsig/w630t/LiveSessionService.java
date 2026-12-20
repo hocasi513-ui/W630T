@@ -1030,6 +1030,13 @@ public class LiveSessionService extends Service {
      */
     private void applyPreset(int preset, boolean fromVoice) {
         final int clamped = Math.max(0, Math.min(2, preset));
+        // 1.0.1 — 음성 명령으로 자유 대화("자유 모드로"·"자유 대화로"·"일반 모드로" 등)로 전환하면
+        // 켜져 있던 안경 실시간 화면(RTSP·Wi-Fi AP)도 함께 꺼서 순수 음성 자유 대화만 남긴다.
+        // 지금 preset 이 이미 0(자유 대화)이어도 반드시 실행한다(early-return 없음).
+        // 세션 시작(startSession/ACTION_START)은 applyPreset 을 타지 않으므로 영상이 바로 꺼지는 충돌이 없다.
+        if (fromVoice && clamped == 0) {
+            requestGlassesLive(false);
+        }
         Prefs.setPreset(this, clamped);
         dispatchModeChanged(clamped);
 

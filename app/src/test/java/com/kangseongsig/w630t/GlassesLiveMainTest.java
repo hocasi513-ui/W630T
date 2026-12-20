@@ -398,6 +398,8 @@ public class GlassesLiveMainTest {
         assertTrue("일반 자유 대화 모드(\"라이브 모드로\")와 구분한다",
                 commands.contains("라이브 모드로") && commands.contains("switch_mode(mode=\"free\")"));
         assertTrue(commands.contains("화면/실시간/안경 전환 명령일 때만 toggle_glasses_live"));
+        assertTrue("1.0.1 — 자유 모드로 전환 시 안경 실시간 화면도 함께 끈다는 안내",
+                commands.contains("자유 모드로") && commands.contains("안경 실시간 화면(라이브 영상)도 함께"));
 
         GeminiLiveClient client = new GeminiLiveClient("k", "m", "p", "", true, null);
         Method method = GeminiLiveClient.class.getDeclaredMethod("buildToolDeclarations");
@@ -469,6 +471,143 @@ public class GlassesLiveMainTest {
         service.requestGlassesLive(false);
         assertEquals("끄기 요청도 남긴다",
                 Boolean.FALSE, LiveSessionService.consumePendingGlassesLiveRequest());
+    }
+
+    // ---- 3b. 1.0.1 — 자유 대화 전환 시 안경 실시간 화면 자동 끄기 ----
+
+    private void speakAndSwitchMode(String transcript, String callId, String mode) {
+        service.liveListener.onInputTranscript(transcript);
+        service.liveListener.onToolCall(callId, "switch_mode", "{\"mode\":\"" + mode + "\"}");
+        idleMain();
+        idleFor(500L);
+        idleMain();
+    }
+
+    @Test
+    public void switchModeFreeTurnsOffGlassesLiveEvenWhenPresetIsAlreadyFree() throws Exception {
+        createService();
+        setServiceRunning(false);
+        Prefs.setPreset(app, 0);
+        AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_MAIN);
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        try {
+            speakAndSwitchMode("자유 모드로 바꿔줘", "call-free-1", "free");
+
+            assertEquals("switch_mode|call-free-1|ok", fakeClient.toolResponses.get(0));
+            assertEquals("이미 preset 0(자유 대화)이어도 안경 실시간 화면 끄기 요청이 전달된다",
+                    1, listener.glassesLiveRequests.size());
+            assertEquals(Boolean.FALSE, listener.glassesLiveRequests.get(0));
+            assertEquals("자유 대화 모드 유지", 0, Prefs.preset(app));
+        } finally {
+            LiveSessionService.removeListener(listener);
+        }
+    }
+
+    @Test
+    public void switchModeFreeFromAnotherModeTurnsOffGlassesLive() throws Exception {
+        createService();
+        setServiceRunning(false);
+        Prefs.setPreset(app, 2);
+        AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_MAIN);
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        try {
+            speakAndSwitchMode("자유 대화로 돌아가", "call-free-2", "free");
+
+            assertEquals("switch_mode|call-free-2|ok", fakeClient.toolResponses.get(0));
+            assertEquals("자유 대화로 바뀐다", 0, Prefs.preset(app));
+            assertEquals("다른 모드에서 자유 대화로 바꿔도 안경 실시간 화면 끄기 요청이 전달된다",
+                    1, listener.glassesLiveRequests.size());
+            assertEquals(Boolean.FALSE, listener.glassesLiveRequests.get(0));
+        } finally {
+            LiveSessionService.removeListener(listener);
+        }
+    }
+
+    @Test
+    public void switchModeInterpreterDoesNotTurnOffGlassesLive() throws Exception {
+        createService();
+        setServiceRunning(false);
+        Prefs.setPreset(app, 0);
+        AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_MAIN);
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        try {
+            speakAndSwitchMode("통역 모드로 바꿔줘", "call-interp-1", "interpreter");
+
+            assertEquals(1, Prefs.preset(app));
+            assertFalse("통역 등 자유 대화가 아닌 모드 전환은 영상 끄기 요청을 보내지 않는다",
+                    listener.glassesLiveRequests.contains(Boolean.FALSE));
+        } finally {
+            LiveSessionService.removeListener(listener);
+            AppState.clearScreen(AppState.SCREEN_INTERPRETER);
+        }
+    }
+
+    @Test
+    public void startingGlassesLivePreviewDoesNotRequestTurningOffGlassesLive() {
+        MainActivity activity = buildMain();
+        AppState.setVisible(true);
+        AppState.setScreen(AppState.SCREEN_MAIN);
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        try {
+            Shadows.shadowOf(activity).clearStartedServices();
+            activity.findViewById(R.id.glassesLiveButton).performClick();
+            idleMain();
+
+            Intent started = Shadows.shadowOf(activity).getNextStartedService();
+            assertNotNull("라이브 세션 자동 시작", started);
+            assertEquals(LiveSessionService.ACTION_START, started.getAction());
+            assertEquals("카드는 펼쳐진다", View.VISIBLE,
+                    activity.findViewById(R.id.glassesLiveCard).getVisibility());
+            assertFalse("startGlassesLivePreview()는 영상 끄기(false) 요청을 보내지 않는다",
+                    listener.glassesLiveRequests.contains(Boolean.FALSE));
+            for (Boolean on : listener.glassesLiveRequests) {
+                assertTrue("startGlassesLivePreview() 중에는 끄기 요청이 없다", on);
+            }
+        } finally {
+            LiveSessionService.removeListener(listener);
+        }
+        for (int i = 0; i < 100 && GlassesLivePreview.isBusy(); i++) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException ignored) {
+            }
+            idleMain();
+        }
+        idleMain();
+    }
+
+    @Test
+    public void actionStartSessionDoesNotRequestTurningOffGlassesLive() throws Exception {
+        Prefs.setPreset(app, 0);
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        ServiceController<LiveSessionService> controller = null;
+        try {
+            Intent intent = new Intent(app, LiveSessionService.class);
+            intent.setAction(LiveSessionService.ACTION_START);
+            intent.putExtra(LiveSessionService.EXTRA_ROUTE_GLASSES, true);
+            controller = Robolectric.buildService(LiveSessionService.class, intent);
+            controller.create().startCommand(0, 0);
+            idleMain();
+            assertFalse("ACTION_START 세션 시작(startSession)은 영상 끄기(false) 요청을 보내지 않는다",
+                    listener.glassesLiveRequests.contains(Boolean.FALSE));
+        } finally {
+            LiveSessionService.removeListener(listener);
+            if (controller != null) {
+                try {
+                    controller.destroy();
+                } catch (Exception ignored) {
+                }
+            }
+            setServiceRunning(false);
+        }
     }
 
     // ---- 4. 메인 화면: 실시간 화면 시작 → 라이브 대화 자동 시작 ----
