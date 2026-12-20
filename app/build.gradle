@@ -10,8 +10,8 @@ android {
         applicationId "com.kangseongsig.w630t"
         minSdk 26
         targetSdk 34
-        versionCode 37
-        versionName "0.9.10"
+        versionCode 38
+        versionName "0.9.11"
 
         // 호출어 인식기(Vosk) 네이티브 라이브러리는 휴대폰용 두 아키텍처만 넣는다.
         // (에뮬레이터용 x86 라이브러리까지 넣으면 APK가 20MB 더 커진다)

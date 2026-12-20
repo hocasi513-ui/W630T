@@ -5,6 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.Looper;
 import android.widget.TextView;
 
@@ -18,6 +21,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.AudioDeviceInfoBuilder;
+import org.robolectric.shadows.ShadowAudioManager;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.io.File;
@@ -366,6 +371,65 @@ public class TranscriptTurnTest {
         idleFor(LiveSessionService.RELEASE_UPLINK_POLL_MS + 10L);
         assertFalse("재생이 끝나면 echoTail 을 푼다", (Boolean) field(service, "echoTail"));
         assertFalse("재생이 끝나면 마이크를 연다", engine.isUplinkMuted());
+    }
+
+    /**
+     * 0.9.11 — W630T 안경이 SCO 없이 A2DP 로만 연결된 상황(routedToGlasses=false,
+     * engine.isBluetoothOutputActive()=true)을 서비스 경로로 재현한다.
+     * 0.9.10 은 이 상태를 "이어폰 풀듀플렉스"로 보아 업링크를 열어 두어, 안경 다리 스피커 소리가
+     * 마이크로 들어가 "나: 서로의 특별한" 이 세 번 반복됐다. 이제 기본은 발화 중·꼬리에 잠근다.
+     */
+    @Test
+    public void a2dpGlassesWithoutScoStillMuteUplinkDuringModelSpeech() throws Exception {
+        AudioManager manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        ShadowAudioManager shadowAudio = Shadows.shadowOf(manager);
+        AudioDeviceInfo a2dp = AudioDeviceInfoBuilder.newBuilder()
+                .setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build();
+        shadowAudio.addOutputDevice(a2dp, true);
+
+        createService();
+        AudioEngine engine = new AudioEngine(app);
+        assertTrue("엔진 시작", engine.start(null, false, false));
+        try {
+            assertTrue("A2DP 안경 출력이 잡혀 bluetoothOutputActive=true",
+                    engine.isBluetoothOutputActive());
+            assertFalse("SCO 안경 라우팅은 아니다", engine.isGlassesRoute());
+            setField(service, "audio", engine);
+            setField(service, "router", null);
+            assertFalse("기본 풀듀플렉스는 꺼짐", Prefs.fullDuplex(app));
+
+            service.liveListener.onModelAudio(chunk((byte) 7));
+            assertTrue("modelSpeaking", (Boolean) field(service, "modelSpeaking"));
+            assertTrue("A2DP 안경에서도 모델 발화 중에는 업링크를 잠근다",
+                    engine.isUplinkMuted());
+
+            service.liveListener.onTurnComplete();
+            assertTrue("재생 꼬리 동안에도 잠근다", engine.isUplinkMuted());
+
+            // 발화·꼬리가 모두 끝나면 다시 연다.
+            setField(service, "modelSpeaking", Boolean.FALSE);
+            setField(service, "echoTail", Boolean.FALSE);
+            refreshUplinkMute(service);
+            assertFalse("발화·꼬리 종료 후에는 연다", engine.isUplinkMuted());
+
+            // 풀듀플렉스를 명시적으로 켰을 때만 A2DP 출력에서 발화 중에도 연다.
+            Prefs.setFullDuplex(app, true);
+            setField(service, "modelSpeaking", Boolean.TRUE);
+            refreshUplinkMute(service);
+            assertFalse("풀듀플렉스 선택 시에는 A2DP 출력에서 발화 중에도 연다",
+                    engine.isUplinkMuted());
+            Prefs.setFullDuplex(app, false);
+            refreshUplinkMute(service);
+            assertTrue("풀듀플렉스를 끄면 다시 잠근다", engine.isUplinkMuted());
+        } finally {
+            engine.stop();
+        }
+    }
+
+    private static void refreshUplinkMute(LiveSessionService target) throws Exception {
+        Method m = LiveSessionService.class.getDeclaredMethod("refreshUplinkMute");
+        m.setAccessible(true);
+        m.invoke(target);
     }
 
     @Test

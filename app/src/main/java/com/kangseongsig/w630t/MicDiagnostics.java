@@ -33,6 +33,11 @@ public final class MicDiagnostics {
     public static final long START_GRACE_MS = 2500L;
     /** 이 시간 안에 목소리 크기 입력이 있었으면 "들어오는 중"으로 본다. */
     public static final long HEARD_WINDOW_MS = 2000L;
+    /**
+     * 0.9.11 — 풀듀플렉스(모델이 말하는 중에도 마이크를 열어 두기)를 명시적으로 켰을 때만 참.
+     * 기본은 false — 출력 종류와 무관하게 모델 발화 중·재생 꼬리에는 업링크를 잠근다.
+     */
+    public static final boolean FULL_DUPLEX_DEFAULT = false;
 
     private MicDiagnostics() {
     }
@@ -108,6 +113,13 @@ public final class MicDiagnostics {
      *   <li>폰 경로 + 블루투스 이어폰(bluetoothEarphonesOutput) → 귀에 꽂는 이어폰 → 풀듀플렉스 유지</li>
      *   <li>폰 경로 + 이어폰 없음 → 폰 스피커 → 에코 위험</li>
      * </ul>
+     *
+     * <p>0.9.11 — 이 함수의 "블루투스 출력=에코 위험 아님"은 이제 풀듀플렉스를 명시적으로 켰을 때만
+     * 쓰인다. 기본 업링크 잠금({@link #uplinkMuted(boolean, boolean, boolean, boolean)})은 출력 종류를
+     * 묻지 않고 모델 발화 중·재생 꼬리에 무조건 잠근다. W630T·AG66 같은 오픈이어 안경은 SCO 없이
+     * A2DP 로만 붙을 때가 있어, routedToGlasses=false 에 bluetoothOutputActive=true 가 되어
+     * 이 함수가 에코 위험 출력이 아니라고 잘못 답했다(그 결과 마이크가 열린 채 안경 다리 스피커
+     * 소리를 다시 먹어 "나: …" 가 세 번 반복됐다).
      */
     public static boolean isEchoRiskOutput(boolean routedToGlasses, boolean forceSpeaker,
                                            boolean interpreterToCounterpart,
@@ -125,15 +137,49 @@ public final class MicDiagnostics {
     /**
      * 0.7.5 — 모든 모드에서 모델이 말하는 동안 소리가 마이크로 되돌아가지 않게 업링크를 잠글지 정한다.
      *
+     * <p>0.9.11 — 기본은 출력 종류와 무관하게 모델 발화 중(modelSpeaking)과 재생 꼬리(echoTail)에
+     * 업링크를 잠근다(풀듀플렉스 선택 설정은 기본 꺼짐, {@link #FULL_DUPLEX_DEFAULT}).
+     *
      * @param modelSpeaking  지금 모델 목소리를 재생하고 있는지
      * @param echoTail       말이 끝난 뒤 잔향 꼬리 시간(약 1.1초)이 남았는지
      * @param echoRiskOutput 소리가 마이크로 되돌아올 수 있는 출력으로 나가는지
-     *                       ({@link #isEchoRiskOutput} — 폰 스피커 또는 0.9.4 오픈이어 안경 스피커)
+     *                       ({@link #isEchoRiskOutput} — 풀듀플렉스를 켰을 때만 사용)
      * @param guardBusy      다른 앱 통화/녹음이 마이크를 쓰고 있는지
      */
     public static boolean uplinkMuted(boolean modelSpeaking, boolean echoTail,
                                       boolean echoRiskOutput, boolean guardBusy) {
-        return ((modelSpeaking || echoTail) && echoRiskOutput) || guardBusy;
+        return uplinkMuted(modelSpeaking, echoTail, echoRiskOutput, guardBusy,
+                FULL_DUPLEX_DEFAULT);
+    }
+
+    /**
+     * 0.9.11 — 풀듀플렉스 선택 설정을 받는 업링크 잠금 판단.
+     *
+     * @param fullDuplexOptIn 사용자가 풀듀플렉스(모델 말 중에도 마이크 열기)를 명시적으로 켰는지.
+     *                        false(기본)면 출력이 폰 스피커·안경 SCO·A2DP 오픈이어 안경·블루투스
+     *                        이어폰 무엇이든 모델 발화 중·재생 꼬리에 업링크를 잠근다.
+     */
+    public static boolean uplinkMuted(boolean modelSpeaking, boolean echoTail,
+                                      boolean echoRiskOutput, boolean guardBusy,
+                                      boolean fullDuplexOptIn) {
+        return playbackMute(modelSpeaking, echoTail, echoRiskOutput, fullDuplexOptIn)
+                || guardBusy;
+    }
+
+    /**
+     * 0.9.11 — 모델 발화·재생 꼬리 동안의 업링크 잠금만 따로 판단한다(다른 앱 마이크 사용은 제외).
+     * <ul>
+     *   <li>발화 중도 꼬리도 아니면 → 잠그지 않는다(false)</li>
+     *   <li>기본(풀듀플렉스 꺼짐) → 출력 종류와 무관하게 잠근다(true)</li>
+     *   <li>풀듀플렉스 켜짐 → 에코 위험 출력(폰 스피커·안경 라우팅)일 때만 잠근다</li>
+     * </ul>
+     */
+    public static boolean playbackMute(boolean modelSpeaking, boolean echoTail,
+                                       boolean echoRiskOutput, boolean fullDuplexOptIn) {
+        if (!(modelSpeaking || echoTail)) {
+            return false;
+        }
+        return !fullDuplexOptIn || echoRiskOutput;
     }
 
     public static int evaluate(boolean muted, boolean ready, boolean heardRecently,

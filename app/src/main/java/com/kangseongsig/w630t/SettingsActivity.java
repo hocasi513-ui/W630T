@@ -42,6 +42,8 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private SwitchCompat saveGallerySwitch;
     /** 0.8.2 — 가져온 뒤 안경 메모리 비우기(기본 꺼짐). */
     private SwitchCompat clearAfterImportSwitch;
+    /** 0.9.11 — AI 말 중에도 마이크 열기(풀듀플렉스, 기본 꺼짐 = 에코 차단). */
+    private SwitchCompat fullDuplexSwitch;
     private TextView glassesInfo;
     private LinearLayout glassesCandidates;
     private final Map<String, String> foundGlasses = new LinkedHashMap<>();
@@ -67,6 +69,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         voiceCommandsSwitch = findViewById(R.id.voiceCommandsSwitch);
         saveGallerySwitch = findViewById(R.id.saveGallerySwitch);
         clearAfterImportSwitch = findViewById(R.id.clearAfterImportSwitch);
+        fullDuplexSwitch = findViewById(R.id.fullDuplexSwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
         glassesCandidates = findViewById(R.id.glassesCandidates);
 
@@ -88,6 +91,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
         if (clearAfterImportSwitch != null) {
             clearAfterImportSwitch.setChecked(Prefs.clearAfterImport(this));
+        }
+        if (fullDuplexSwitch != null) {
+            fullDuplexSwitch.setChecked(Prefs.fullDuplex(this));
         }
         selectModel(Prefs.model(this));
         selectWakeWord(Prefs.wakeWordId(this), Prefs.wakeWordCustom(this));
@@ -300,6 +306,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
         if (clearAfterImportSwitch != null) {
             Prefs.setClearAfterImport(this, clearAfterImportSwitch.isChecked());
+        }
+        if (fullDuplexSwitch != null) {
+            Prefs.setFullDuplex(this, fullDuplexSwitch.isChecked());
         }
 
         // 호출 대기가 켜져 있으면 서비스가 새 호출어로 바로 다시 듣는다.

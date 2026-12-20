@@ -35,7 +35,8 @@ import org.robolectric.shadows.ShadowAudioManager;
  *       그 이어폰으로 나간다({@link AudioEngine#preferredTarget})</li>
  *   <li>폰 스피커 고정은 통역 상대방 트랙과 폰 스피커 강제(forceSpeaker)에만 적용된다</li>
  *   <li>안경 경로는 이어폰이 있어도 안경(SCO) 라우팅을 유지한다</li>
- *   <li>블루투스 이어폰으로 들을 때는 폰 스피커 에코가 아니므로 업링크를 잠그지 않는다
+ *   <li>0.9.11 — 블루투스 이어폰·A2DP 안경으로 들을 때도 기본은 모델 발화 중·재생 꼬리에 업링크를
+ *       잠근다(풀듀플렉스 선택 설정을 켰을 때만 연다).
  *       ({@link MicDiagnostics#isPhoneSpeakerOutput(boolean, boolean, boolean, boolean)})</li>
  *   <li>AudioRouter 는 이어폰을 안경으로 잡지 않으면서 상태 문구에 이어폰 출력을 표시한다</li>
  * </ul>
@@ -134,14 +135,18 @@ public class RoutingFixTest {
     // ---- 3. 에코 잠금: 폰 스피커로 실제 나갈 때만 ----
 
     @Test
-    public void bluetoothEarphoneOutputKeepsFullDuplex() {
-        // 폰 경로 + 이어폰 출력 → 폰 스피커 에코가 아니다 → 잠그지 않는다.
+    public void bluetoothEarphoneOutputStillMutesDuringPlaybackByDefault() {
+        // 폰 경로 + 이어폰 출력 → 폰 스피커는 아니지만 0.9.11 부터는 기본으로 모델 발화 중에 잠근다.
         boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
                 false, false, false, true);
         assertFalse("이어폰으로 나갈 때는 폰 스피커 출력이 아니다", phoneOut);
-        assertFalse("이어폰으로 들을 때는 제니 말 중에도 업링크를 연다",
+        assertTrue("0.9.11 기본: 이어폰·A2DP 안경이라도 제니 말 중에는 업링크를 잠근다",
                 MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
-        assertFalse(MicDiagnostics.uplinkMuted(false, true, phoneOut, false));
+        assertTrue(MicDiagnostics.uplinkMuted(false, true, phoneOut, false));
+        // 풀듀플렉스를 명시적으로 켰을 때만 예전처럼 연다.
+        assertFalse("풀듀플렉스 선택 시에만 발화 중 업링크를 연다",
+                MicDiagnostics.uplinkMuted(true, false, phoneOut, false, true));
+        assertFalse(MicDiagnostics.uplinkMuted(false, true, phoneOut, false, true));
     }
 
     @Test
@@ -160,9 +165,10 @@ public class RoutingFixTest {
                 false, false, true, true);
         assertTrue("통역 상대방 트랙은 이어폰이 있어도 폰 스피커 고정", phoneOut);
         assertTrue(MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
-        // 내 귀용 한국어 번역(이어폰)은 잠그지 않는다.
+        // 내 귀용 한국어 번역(이어폰)도 0.9.11 기본은 발화 중에 잠근다(풀듀플렉스 선택 시만 해제).
         boolean earOut = MicDiagnostics.isPhoneSpeakerOutput(false, false, false, true);
-        assertFalse(MicDiagnostics.uplinkMuted(true, false, earOut, false));
+        assertTrue(MicDiagnostics.uplinkMuted(true, false, earOut, false));
+        assertFalse(MicDiagnostics.uplinkMuted(true, false, earOut, false, true));
     }
 
     @Test
@@ -331,11 +337,13 @@ public class RoutingFixTest {
             assertTrue("리스너에 이어폰 출력 상태를 알린다", changes.get(0));
             assertEquals("통역 상대방 트랙은 그대로 폰 스피커",
                     AudioEngine.PREFER_SPEAKER, engine.counterpartTrackTarget());
-            // 에코 잠금: 이어폰으로 나가면 폰 스피커 에코가 아니므로 풀듀플렉스.
+            // 에코 잠금(0.9.11): 블루투스(A2DP 안경 포함)로 전환돼도 기본은 발화 중에 잠근다.
             boolean phoneOut = MicDiagnostics.isPhoneSpeakerOutput(
                     false, false, false, engine.isBluetoothOutputActive());
-            assertFalse("이어폰으로 전환되면 모델 발화 중에도 업링크를 열어 둔다",
+            assertTrue("블루투스로 전환돼도 기본은 모델 발화 중에 업링크를 잠근다",
                     MicDiagnostics.uplinkMuted(true, false, phoneOut, false));
+            assertFalse("풀듀플렉스를 명시적으로 켰을 때만 연다",
+                    MicDiagnostics.uplinkMuted(true, false, phoneOut, false, true));
 
             // 대화 도중 버즈 연결 해제 → 즉시 PREFER_SPEAKER(폰 아래쪽 스피커).
             shadowAudio.removeOutputDevice(buds, true);

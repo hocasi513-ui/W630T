@@ -155,6 +155,8 @@
     <string name="settings_open_notification_settings">알림 접근 설정 열기</string>
     <string name="settings_voice_commands">음성 명령으로 폰 기능 열기 (지도·음악·모드 전환)</string>
     <string name="settings_voice_commands_note">대화 중 "근처 편의점까지 길 안내해줘"처럼 말하면 Gemini가 지도나 음악 앱을 열어 줍니다. "통역으로 바꿔줘", "기록 보여줘", "이제 그만"처럼 말하면 모드 전환·화면 열기·대화 종료도 됩니다.</string>
+    <string name="settings_full_duplex">AI가 말하는 중에도 마이크 열기 (풀듀플렉스)</string>
+    <string name="settings_full_duplex_note">기본 꺼짐. 켜면 AI가 말하는 동안에도 마이크가 열려 있어 말로 끊을 수 있지만, AI 목소리가 마이크로 다시 들어가 같은 말을 반복(에코)할 수 있습니다. 오픈이어 안경(W630T·AG66)이나 폰 스피커에서는 끄는 것을 권합니다.</string>
     <string name="settings_save_gallery">찍은 사진 갤러리에 저장</string>
     <string name="settings_save_gallery_note">안경 카메라로 찍어 물어본 사진을 폰 갤러리(Pictures/AirVoiceAI)에도 자동 저장합니다. 기본 켜짐.</string>
     <!-- 0.8.2 — 가져온 뒤 안경 메모리 비우기 -->

@@ -219,6 +219,19 @@ public final class Prefs {
         get(context).edit().putBoolean("route_glasses", value).apply();
     }
 
+    /**
+     * 0.9.11 — 풀듀플렉스 선택 설정. 기본 false(에코 차단).
+     * true 면 모델이 말하는 중에도 업링크를 열어 두어 말을 끊을 수 있게 하지만,
+     * 오픈이어 안경(W630T·AG66)·폰 스피커에서는 AI 목소리가 마이크로 들어가 에코 반복이 생길 수 있다.
+     */
+    public static boolean fullDuplex(Context context) {
+        return get(context).getBoolean("full_duplex", MicDiagnostics.FULL_DUPLEX_DEFAULT);
+    }
+
+    public static void setFullDuplex(Context context, boolean value) {
+        get(context).edit().putBoolean("full_duplex", value).apply();
+    }
+
     public static String glassesAddress(Context context) {
         return get(context).getString("glasses_address", "");
     }

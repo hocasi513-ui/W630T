@@ -12,13 +12,16 @@ import org.robolectric.annotation.Config;
 /**
  * 0.7.5 — 폰 스피커 에코 자가-끼어듦 방지 검증.
  * 0.9.4 — 오픈이어 안경(W630T) 스피커 에코 루프 방지 검증 추가.
+ * 0.9.11 — A2DP 로만 연결된 오픈이어 안경(routedToGlasses=false + bluetoothOutputActive=true)도
+ *          모델 발화 중·재생 꼬리에는 업링크를 잠그는지 검증(기본 풀듀플렉스 꺼짐).
  *
  * <p>폰 스피커로 제니 목소리가 나가는 중에는 마이크 업링크를 잠가, 그 소리가 폰 마이크로
  * 되돌아가 Gemini 가 사용자 말 끊기(interrupted)로 오인하지 않게 한다.
  * 0.9.4 부터는 <b>안경의 오픈이어 스피커</b>도 마이크 바로 옆이라 모델 발화 중 업링크를 잠근다
  * (W630T 에서 {@code AI: 잘 보살피면서 / 천천히 회복하시길 → 나: 몸과 마음 → AI: 같은 문장}
  * 처럼 Gemini 가 자기 말을 다시 듣고 같은 문장을 반복하던 에코 루프 수정).
- * 반대로 귀에 꽂는 블루투스 이어폰(Buds 등)으로 들을 때는 풀듀플렉스를 유지한다.
+ * 0.9.11 부터는 기본이 "출력 종류와 무관하게 모델 발화 중·재생 꼬리에는 잠금"이다.
+ * 귀에 꽂는 블루투스 이어폰(Buds 등)의 풀듀플렉스는 설정에서 명시적으로 켰을 때만 유지된다.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33)
@@ -99,15 +102,71 @@ public class EchoFixTest {
     }
 
     @Test
-    public void inEarBluetoothEarphonesStayFullDuplex() {
+    public void bluetoothOutputNoLongerDisablesEchoMuteByDefault() {
+        // 0.9.11 — W630T 안경이 SCO 없이 A2DP 로만 붙으면 routedToGlasses=false +
+        // bluetoothOutputActive=true 가 된다. 0.9.4~0.9.10 은 이걸 "귀에 꽂는 이어폰 풀듀플렉스"로 보고
+        // 잠금을 꺼 버려 안경 다리 스피커 소리가 마이크로 그대로 들어갔다("나: 서로의 특별한" 반복).
         boolean echoRisk = MicDiagnostics.isEchoRiskOutput(false, false, false, true);
-        assertFalse("귀에 꽂는 블루투스 이어폰은 에코 위험 출력이 아니다", echoRisk);
-        assertFalse("이어폰으로 들을 때는 제니 말 중에도 업링크를 연다",
+        assertFalse("이어폰 판정 helper 자체는 유지(풀듀플렉스 선택 시에만 사용)", echoRisk);
+        assertFalse("기본값은 풀듀플렉스 꺼짐", MicDiagnostics.FULL_DUPLEX_DEFAULT);
+        assertTrue("A2DP 안경으로 나가도 모델 발화 중에는 업링크를 잠근다",
                 MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
-        assertFalse(MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+        assertTrue("재생 꼬리 동안에도 잠근다",
+                MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+        assertFalse("발화도 꼬리도 아니면 연다",
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, false));
+        // 풀듀플렉스를 명시적으로 켰을 때만 예전처럼 이어폰 출력에서 마이크를 연다.
+        assertFalse("풀듀플렉스 선택 시 A2DP 이어폰은 발화 중에도 연다",
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false, true));
+        assertTrue("풀듀플렉스여도 폰 스피커·안경 라우팅은 잠근다",
+                MicDiagnostics.uplinkMuted(true, false,
+                        MicDiagnostics.isEchoRiskOutput(true, false, false, false), false, true));
         // 안경 라우팅이 이어폰보다 우선이면 실제로는 안경 스피커로 나가므로 잠근다.
         assertTrue("안경 라우팅 중에는 이어폰이 연결돼 있어도 에코 위험",
                 MicDiagnostics.isEchoRiskOutput(true, false, false, true));
+    }
+
+    @Test
+    public void a2dpGlassesEchoMuteCoversEveryOutputAndTail() {
+        // 0.9.11 — routedToGlasses=false(안경 SCO 없음), bluetoothEarphones=true(A2DP 안경),
+        // echoTail=true/false 어느 경우에도 modelSpeaking||echoTail 동안에는 잠근다.
+        boolean a2dpGlassesOutput = true;
+        boolean routed = false;
+        boolean forceSpeaker = false;
+        boolean interpreter = false;
+        boolean echoRisk = MicDiagnostics.isEchoRiskOutput(
+                routed, forceSpeaker, interpreter, a2dpGlassesOutput);
+        assertTrue("A2DP 안경: 모델 발화 중 잠금",
+                MicDiagnostics.uplinkMuted(true, false, echoRisk, false));
+        assertTrue("A2DP 안경: 발화+꼬리 잠금",
+                MicDiagnostics.uplinkMuted(true, true, echoRisk, false));
+        assertTrue("A2DP 안경: 꼬리만 남아도 잠금",
+                MicDiagnostics.uplinkMuted(false, true, echoRisk, false));
+        assertFalse("A2DP 안경: 발화·꼬리 모두 끝나면 해제",
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, false));
+        assertTrue("다른 앱 마이크 사용 중에는 발화·꼬리와 무관하게 잠금",
+                MicDiagnostics.uplinkMuted(false, false, echoRisk, true));
+        // playbackMute 만 따로 봐도 출력 종류(echoRisk)와 무관하게 잠근다.
+        assertTrue(MicDiagnostics.playbackMute(true, false, false, false));
+        assertTrue(MicDiagnostics.playbackMute(false, true, false, false));
+        assertFalse(MicDiagnostics.playbackMute(false, false, false, false));
+        assertTrue("풀듀플렉스 켬 + 에코 위험 출력은 잠금",
+                MicDiagnostics.playbackMute(true, false, true, true));
+        assertFalse("풀듀플렉스 켬 + 비위험 출력은 해제",
+                MicDiagnostics.playbackMute(true, false, false, true));
+    }
+
+    @Test
+    public void fullDuplexPrefDefaultsOff() {
+        // 설정 저장소 기본값: 저장된 값이 없으면 꺼짐(에코 차단).
+        org.robolectric.RuntimeEnvironment.getApplication()
+                .getSharedPreferences("w630t_prefs", android.content.Context.MODE_PRIVATE)
+                .edit().remove("full_duplex").apply();
+        assertFalse(Prefs.fullDuplex(org.robolectric.RuntimeEnvironment.getApplication()));
+        Prefs.setFullDuplex(org.robolectric.RuntimeEnvironment.getApplication(), true);
+        assertTrue(Prefs.fullDuplex(org.robolectric.RuntimeEnvironment.getApplication()));
+        Prefs.setFullDuplex(org.robolectric.RuntimeEnvironment.getApplication(), false);
+        assertFalse(Prefs.fullDuplex(org.robolectric.RuntimeEnvironment.getApplication()));
     }
 
     @Test

@@ -389,6 +389,28 @@
                 android:text="@string/settings_voice_commands_note"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
+
+            <!-- 0.9.11 — 풀듀플렉스 선택(기본 꺼짐 = 에코 차단) -->
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/fullDuplexSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_full_duplex"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_full_duplex_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- ===== 저장 ===== -->

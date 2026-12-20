@@ -1625,6 +1625,11 @@ public class LiveSessionService extends Service {
      * </ol>
      * 0.7.6 — 폰 경로에서 블루투스 이어폰(Buds 등)으로 소리가 나갈 때는 귀에 꽂은 이어폰 소리가
      * 폰 마이크로 잘 들어가지 않으므로 잠그지 않는다(풀듀플렉스 유지).
+     * 0.9.11 — 그 판단은 풀듀플렉스 선택 설정({@link Prefs#fullDuplex})을 명시적으로 켰을 때만 쓴다.
+     * 기본(false)은 출력 종류와 무관하게 모델 발화 중·재생 꼬리(echoTail)에 업링크를 무조건 잠근다.
+     * W630T·AG66 오픈이어 안경은 SCO 없이 A2DP 로만 붙을 때가 있어 routedToGlasses=false +
+     * bluetoothOutputActive=true 가 되는데, 0.9.4~0.9.10 은 이를 "이어폰 풀듀플렉스"로 보고 잠금을
+     * 꺼 버려 안경 다리 스피커 소리가 안경 마이크로 그대로 들어갔다("나: 서로의 특별한" 반복).
      * 오디오 초점만 잃었다는 이유(다른 앱 알림·미디어 등)로는 절대 잠그지 않는다.
      * 모델 오디오 첫 조각·턴 종료 때 바로 이 함수를 부르고, 1초 진단 타이머도 다시 불러 상태를 맞춘다.
      */
@@ -1635,16 +1640,17 @@ public class LiveSessionService extends Service {
         }
         AudioRouter activeRouter = router;
         boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
-        // 0.7.6 — 폰 경로에서 연결된 블루투스 이어폰으로 소리가 나가는지(이때는 풀듀플렉스).
         boolean bluetoothEarphones = engine.isBluetoothOutputActive();
         // 0.9.4 — 폰 스피커뿐 아니라 오픈이어 안경 스피커로 나갈 때도 모델 발화 중 업링크를 잠근다(에코 루프 수정).
+        // 0.9.11 — 이 값은 풀듀플렉스를 명시적으로 켰을 때만 쓰인다(기본은 무조건 잠금).
         boolean echoRiskOut = MicDiagnostics.isEchoRiskOutput(
                 routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart,
                 bluetoothEarphones);
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
+        boolean fullDuplex = Prefs.fullDuplex(this);
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
-                modelSpeaking, echoTail, echoRiskOut, guardBusy));
+                modelSpeaking, echoTail, echoRiskOut, guardBusy, fullDuplex));
     }
 
     /**
