@@ -11,7 +11,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 1. 위 주소를 폰 크롬에서 연다 → `app-debug.apk` 다운로드
 2. 다운로드 알림을 눌러 설치 (처음이면 "출처를 알 수 없는 앱 허용"을 한 번 켜야 합니다)
-3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.5)
+3. 앱 이름은 **에어 보이스 AI** 입니다 (0.9.6)
 
 > AG66 전용 별도 앱 **AG66 라이브 v0.1.0** 은 [ag66-live-v0.1.0.apk](https://github.com/hocasi513-ui/W630T/releases/download/ag66-v0.1.0/ag66-live-v0.1.0.apk) 에서 받습니다.
 
@@ -19,6 +19,7 @@ https://github.com/hocasi513-ui/W630T/releases/download/latest/app-debug.apk
 
 | 기능 | 설명 |
 | --- | --- |
+| **🇰🇷 한국어 고정 · 통역 모드 오작동 수정 (0.9.6)** | 자유 대화·운전 중 잡음이나 외국어 단어가 섞여 들려도 Gemini 가 갑자기 일본어·중국어·영어로 답하던 문제와, 대화하다 끊기다 갑자기 통역 모드로 바뀌어 프로그램이 꼬이던 문제를 고쳤습니다. ① `default_prompt`·`preset_prompt_free`·`preset_prompt_drive` 에 **언어 규칙(최우선)** — 사용자가 특정 외국어 번역·문장을 직접 부탁하지 않는 한 절대 외국어로 답하지 말고 반드시 한국어로만 — 추가, 이미 저장된 AI 성격 문구에도 `Prefs` 가 `prompt_ko_lock_096` 로 **1회만** 덧붙임(직접 쓴 문구는 그대로 둠) ② `switch_mode`·`open_screen` 도구 설명을 "사용자가 직접 분명히 명령했을 때만"으로 조이고 `prompt_voice_commands` 에 잡음·외국어 이유로 `switch_mode`/`open_screen(interpreter)` 금지 문장과 `일반 모드`·`라이브 모드`·`기본 모드` → `switch_mode(mode="free")` 안내 추가 ③ `LiveSessionService` 가 최근 입력 자막(20초)에 `통역·운전·자유·일반·라이브·모드·바꿔·돌아가·켜·꺼…` 낱말이 전혀 없으면 `switch_mode`·`open_screen("interpreter")` 를 `rejected_no_user_request` 로 거부하고 세션을 다시 연결하지 않음(자막이 아직 없으면 막지 않음) ④ 모드 전환·재연결 뒤 **예전 클라이언트**의 늦은 콜백(오디오·도구 호출·연결 끊김)을 세대 번호(`GatedListener`)로 무시하고, 재시작 때 `modelSpeaking`·`echoTail`·차례·종료·자막 상태를 모두 비움 |
 | **📶 5G/LTE 자동 우회 · RTSP 자동 재연결 · 실시간 화면 중 사진 질문 (0.9.5)** | 0.9.4 실기기(Galaxy Z Fold + W630T_A3E2) 스크린샷에서 영상(`4/4 실시간 영상 수신 중 (1600×1200)`, `5G`)은 잘 나왔지만 ① [📸 이 장면 물어보기] → `이 장면을 묻지 못했습니다: Gemini에 연결하지 못했습니다: timeout` ② `안경 영상이 끊어졌습니다. (RTSP 수신 오류: Software caused connection abort)` ③ 라이브 대화 중 `🎙️ 라이브 오류: 안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.` 가 났습니다. ① **5G/LTE 우회** — AP 모드 동안 `ConnectivityManager.requestNetwork(TRANSPORT_CELLULAR + NET_CAPABILITY_INTERNET)` 로 셀룰러 네트워크를 요청해 캐시하고(`CellularNetworkHelper`), `GeminiPhotoAsk`(REST)·`GeminiLiveClient`(WebSocket) 의 OkHttp 클라이언트가 그 네트워크의 `Network.getSocketFactory()` 소켓과 `Network.getAllByName()` DNS 로 나갑니다(안경 핫스팟 `WifiNetworkSpecifier` 가 앱 기본망을 가져가도 5G/LTE 로 통신하며, 집 Wi-Fi 가 켜져 있어도 마찬가지). 셀룰러가 없으면 예전처럼 기본망으로 떨어지고, 화면 정리 때 요청을 해제합니다. ② **RTSP 자동 재연결** — `Software caused connection abort`·`Connection reset`·`ECONNRESET`·`Broken pipe`·`연결이 닫혔습니다` 같은 일시적 끊김이면 안경 데이터 경로가 살아 있는 동안 같은 주소(`rtsp://192.168.31.1:8554/ch0`)로 최대 3회(500ms 간격) 자동 재연결합니다. ③ **실시간 화면 중 `look_and_answer`** — 안경 실시간 화면이 RTSP 로 영상을 보내는 중에는 BLE 정지 사진 촬영(`GlassesCamera.capture`)을 시도하지 않고(안경 카메라가 바빠 실패하며 위 오류가 되던 문제), 최신 실시간 프레임이 있으면 질문과 함께 다시 보내고 모델에 "실시간 화면으로 바로 답하라"는 도구 응답을 돌려줍니다. 라이브 안내(`announceGlassesStream`)에도 `look_and_answer` 를 부르지 말라고 알립니다 |
 | **🛠️ 안경 영상 디코더 복구 · 오픈이어 안경 에코 잠금 (0.9.4)** | ① **디코더 복구** — 0.9.3 실기기(Galaxy Z Fold + W630T_A3E2)에서 `안경 영상이 끊어졌습니다. (디코더 오류: )` 처럼 원인 없는 빈 오류로 영상이 끊기던 문제를 고쳤습니다. `MediaCodec.CodecException`·`IllegalStateException`·중간 프레임 오류로 스트림 전체를 바로 끊지 않고, 화면이 살아 있으면 코덱을 비우거나(transient) `configureDecoder()` 로 새로 만들어 **다음 키프레임(SPS/PPS 포함)부터** 이어서 디코딩합니다(연속 3회·세션 12회까지). 오류 문구는 예외 이름·메시지·`CodecException` 의 `errorCode`/`recoverable`/`transient`/`diagnosticInfo` 를 함께 남겨 빈 `(디코더 오류: )` 가 다시 나오지 않습니다. 디코더 포맷은 `1600×1200` + `KEY_MAX_INPUT_SIZE=1MiB` 로 큰 키프레임이 `buffer.capacity()` 를 넘지 않게 했습니다. ② **Surface 수명** — Z 폴드를 접거나 펴거나 화면을 꺼도 액티비티를 다시 만들지 않고(`configChanges`), `surfaceDestroyed`→`surfaceCreated` 때 `GlassesLivePreview.setSurface()` 가 재생 중인 `GlassesRtspPlayer` 에 새 Surface 를 알려 죽은 Surface 로 그리지 않습니다. ③ **오픈이어 안경 에코 루프 수정** — 라이브 대화 중 W630T 오픈이어 스피커 소리가 바로 옆 안경 마이크로 들어가 Gemini 가 같은 문장(`잘 보살피면서 / 천천히 회복하시길` → `몸과 마음` → 같은 문장)을 반복하던 문제를 막기 위해, `routedToGlasses` 일 때도 모델 발화·잔향 꼬리(350ms) 동안 업링크 마이크를 잠급니다(`MicDiagnostics.isEchoRiskOutput`). 귀에 꽂는 블루투스 이어폰은 종전처럼 풀듀플렉스입니다 |
 | **🎙️ 안경 실시간 화면 + Gemini 라이브 대화 (0.9.3)** | 📡 안경 실시간 화면에서 **[🎙️ 라이브 대화]** 토글을 누르면 안경 RTSP 화면을 보면서 Gemini 와 말로 대화합니다. ① 영상이 나온 뒤 버튼이 [🛑 라이브 종료] 로 바뀌고, 1.8초마다 `SurfaceView` 를 `PixelCopy` 로 캡처(이전 캡처가 끝나지 않았거나 Live 미준비면 건너뜀)해 최대 **640px 폭**(비율 유지) · **JPEG 품질 75** 로 압축, `LiveSessionService.sendGlassesFrame()` → `GeminiLiveClient.sendVideoFrame()` 으로 📷 폰 카메라와 같은 `realtimeInput.video` 경로로 보냄 ② 화면 아래 한 줄에 `🎙️ 라이브 연결 중...` → `🎙️ 라이브 대화 중 · (최신 답변)` / `듣는 중…` / 오류 표시 ③ API 키가 없으면 안내, `RECORD_AUDIO` 권한이 없으면 요청 후 허용되면 이어서 시작 ④ 라이브 전 `bindProcessToNetwork(null)` 로 기본망(5G/LTE)을 되돌려 WebSocket 이 5G/LTE 로 나가고 RTSP 소켓은 안경 핫스팟에 그대로 ⑤ `LiveSessionService` 는 `GlassesBle.destroy()`·`GlassesLivePreview.stop()` 를 부르지 않고, 이 화면에서 연 라이브 세션만 종료 ⑥ [🛑 라이브 종료] · [■ 종료] · 오류 · `onDestroy()` 에서 프레임 타이머 정지 + (이 화면에서 연) `ACTION_STOP` + `GlassesLivePreview.stop()` |
@@ -220,7 +221,17 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - 앱이 뒤에 있거나 화면이 꺼져 있으면 안드로이드 제한 때문에 **알림**으로 띄웁니다(눌러서 열기).
 - Android 11+ 패키지 가시성을 위해 `AndroidManifest.xml` 에 `<queries>`(LAUNCHER + https VIEW)를 넣었습니다.
 
-## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결)
+## 📡 안경 실시간 화면 (베타) (0.9.0 → 0.9.1 AP 모드 → 0.9.2 RTSP 수정 → 0.9.3 라이브 대화 → 0.9.4 디코더 복구·에코 잠금 → 0.9.5 5G/LTE 우회·RTSP 자동 재연결 → 0.9.6 한국어 고정·통역 오작동 수정)
+
+### 0.9.6 — 한국어 고정 · 엉뚱한 통역 모드 전환 수정
+
+성식 님 보고: 자유 대화(운전) 중 잡음·잘못 들림으로 Gemini 가 일본어·중국어·영어로 답하거나, **잡음도 없이 대화하다 끊기다 갑자기 통역 모드로 바뀌어 프로그램이 꼬였다**.
+
+1. **한국어 고정 규칙** — `default_prompt`·`preset_prompt_free`·`preset_prompt_drive` 끝에 `언어 규칙(최우선): 사용자가 특정 외국어 번역·문장을 직접 부탁하지 않는 한, 주변 잡음이나 외국어 단어가 섞여 들려도 절대 일본어·중국어·영어 등 외국어로 답하지 말고 반드시 한국어로만 말하세요.` 를 넣었다. 이미 저장된 `system_prompt` 에는 `Prefs.systemPrompt()` 가 `prompt_ko_lock_096` 표시와 함께 **한 번만** 이 규칙을 덧붙인다(직접 쓴 문구는 지우지 않고 뒤에 붙이며, 이미 `한국어로만`/`언어 규칙(최우선)` 이 있으면 건드리지 않는다). 설정에서 직접 저장(`setSystemPrompt`)하면 마이그레이션 대상에서 빠진다.
+2. **음성 명령 안내·도구 설명 조이기** — `prompt_voice_commands` 에 "대화 중 잡음·외국어·'통역/번역/영어' 같은 단어가 섞였다는 이유만으로 절대 `switch_mode` 나 `open_screen(interpreter)` 을 부르지 마세요. … 모드 전환을 직접 명령할 때만 부르세요." 를 넣고, `일반 모드`·`라이브 모드`·`기본 모드` → `switch_mode(mode="free")` 로 연결했다. `GeminiLiveClient` 의 `switch_mode` 설명에서는 막연한 `"모드 바꿔"` 예시를 빼고 "직접 분명히 명령했을 때만"으로, `open_screen` 설명에는 `interpreter` 화면은 직접 말했을 때만 연다고 못 박았다.
+3. **최근 자막 대조 가드** — `LiveSessionService` 가 `onInputTranscript` 로 받은 최근 사용자 자막(20초 이내, 최대 400자)을 기억한다. `switch_mode` 나 `open_screen(mode=interpreter)` 가 오면 최근 자막에 `통역`·`운전`·`자유`·`일반`·`라이브`·`기본`·`모드`·`바꿔`·`켜`·`꺼`·`돌아가`·`전환`(및 영어 `interpreter`·`translate`·`mode`·`drive`·`free`·`live`) 같은 모드 전환 낱말이 **하나라도** 있어야 허용한다. 자막이 비어 있지 않은데 그런 낱말이 전혀 없으면 도구 응답을 `rejected_no_user_request` 로 돌려주고 `applyPreset`·세션 재연결을 하지 않는다. 자막이 아직 없거나(null) 빈 문자열이면 판단할 수 없으므로 막지 않는다(`shouldRejectModeToolCall`).
+4. **예전 클라이언트 콜백 무시·상태 초기화** — 모드 전환(`restartForPreset`)·세션 시작(`startSession`)·종료(`stopSession`)마다 `clientGeneration` 을 올리고, 각 `GeminiLiveClient` 에는 자기 세대만 통과시키는 `GatedListener` 를 붙였다. 전환 직후 예전 클라이언트에서 늦게 오는 오디오·도구 호출·연결 끊김 콜백은 새 세션을 건드리지 못한다. `restartForPreset` 은 새 클라이언트를 만들기 전에 `resetStateForRestart()` 로 `modelSpeaking`·`echoTail`·차례(`turnOpen`·`heardText`·`translatedText`)·종료 대기(`pendingEnd`)·최근 자막을 모두 비운다.
+5. 버전: `versionName "0.9.6"`, `versionCode 33`.
 
 ### 0.9.5 — 5G/LTE 자동 우회 · RTSP 자동 재연결 · 실시간 화면 중 look_and_answer
 
@@ -348,6 +359,14 @@ PC 에서 같은 모델·문법으로 한국어 TTS 음성 9개를 돌려 확인
 - `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건 — 0.9.2의 46건에서 `ObsoleteSdkInt` 1건이 줄고, `live_talk_connecting` 의 `...` 마침표 권장 1건이 늘어남), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.3`, `versionCode 30`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
 - APK: `/workspace/downloads/air-voice-ai-v0.9.3.apk` — **56,130,591바이트**(64MiB 상한보다 10,978,273바이트 아래), SHA-256 `e694c5d00a1d2a8cf7ba796b27cc3d00ef05f6f3f1135e5d8f27f370a442870c`
 - **실기기 미검증**: 실제 W630T_A3E2 에서 ① `rtsp://192.168.31.1:8554/ch0` 영상 위에서 [🎙️ 라이브 대화] 를 켜면 5G/LTE 로 Gemini Live WebSocket 이 연결되고 안경 핫스팟 RTSP 재생이 끊기지 않는지, ② PixelCopy 로 캡처한 640px JPEG 이 모델에 들어가 화면 속 내용을 음성으로 답하는지, ③ 안경/폰 스피커 중 어디로 답소리가 나는지(대화 중 `AudioRouter` 경로)는 설치 후 확인이 필요합니다.
+
+### 검증 (0.9.6)
+
+- `gradle --offline --max-workers=1 :app:testDebugUnitTest` **371개 전부 통과** (0.9.5의 353개 + `ModeSwitchGuardTest` 18개), 실패 0·건너뜀 0
+  - `ModeSwitchGuardTest` (18개, Robolectric): 기본·자유·운전 프롬프트의 `언어 규칙(최우선)`·`한국어로만`, 음성 명령 안내의 금지 문장과 `일반 모드로`·`라이브 모드로`·`기본 모드로` → `free` 안내, `switch_mode`·`open_screen` 도구 설명의 "직접"·"절대 부르지 않는다"(막연한 `"모드 바꿔"` 없음), 저장된 문구에 한국어 고정 규칙 1회만 덧붙임·직접 문구 유지·이미 `한국어로만` 있으면 중복 안 함·빈 값이면 기본 프롬프트, 가드 순수 함수(자막 없음/빈 값 허용 · 일상 대화·일본어·영어 문장 거부 · 통역/자유/운전/라이브/일반/기본/꺼/영어 명령 허용), 서비스 통합(`switch_mode`·`open_screen(interpreter)` 가 최근 자막에 명령이 없으면 `rejected_no_user_request` 로 거부하고 모드·세션이 안 바뀜, 명령이 있으면 허용, 자막이 없으면 허용), 20초 지난 자막 만료, 예전 세대 `GatedListener` 콜백 무시·새 세대 정상 처리, `resetStateForRestart()` 가 말하기·잔향·차례·종료·자막 상태를 비움
+- `gradle --offline --max-workers=1 :app:lintDebug` **오류 0건**(경고 47건, 0.9.5와 같음), `gradle --offline --max-workers=1 clean :app:assembleDebug` 성공(`versionName 0.9.6`, `versionCode 33`), `apksigner verify` 로 이전 버전과 같은 서명 키(SHA-256 `dbf4d2cd…a1ba1b3`) 확인
+- APK: `/workspace/downloads/air-voice-ai-v0.9.6.apk` — **56,143,803바이트**(64MiB 상한보다 10,965,061바이트 아래), SHA-256 `4e2b96b9ffcd853ba2ef14ccba3dde0cf05e6273782c9927e094772acf29f599`
+- **실기기 미검증**: 실제 W630T/폰에서 ① 자유 대화·운전 중 외국어로 답하지 않고 한국어로만 답하는지, ② 대화가 끊기거나 끊겨 들려도 통역 모드로 저절로 바뀌지 않고, 사용자가 "통역 모드로 바꿔줘"·"라이브 모드로 바꿔줘"라고 말할 때만 바뀌는지는 설치 후 확인이 필요합니다.
 
 ### 검증 (0.9.5)
 

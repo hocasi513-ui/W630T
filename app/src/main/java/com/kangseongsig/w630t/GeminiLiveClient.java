@@ -652,8 +652,9 @@ public class GeminiLiveClient {
 
         declarations.put(new JSONObject()
                 .put("name", "switch_mode")
-                .put("description", "사용자가 대화 모드를 바꿔 달라고 할 때 앱의 모드를 바로 바꾼다 "
-                        + "(예: \"통역으로 바꿔줘\", \"자유 대화로 돌아가\", \"운전 모드 켜줘\", \"모드 바꿔\"). "
+                .put("description", "사용자가 대화 모드를 바꿔 달라고 직접 분명히 명령했을 때만 앱의 모드를 바로 바꾼다 "
+                        + "(예: \"통역 모드로 바꿔줘\", \"자유 대화로 돌아가\", \"운전 모드 켜줘\"). "
+                        + "잡음·외국어·'통역/번역/모드' 같은 단어가 들렸다는 이유만으로는 절대 부르지 않는다. "
                         + "앱이 새 모드로 세션을 다시 연결하므로, 부른 뒤에는 확인 문장을 짧게 말한다.")
                 .put("parameters", modeParams));
 
@@ -678,8 +679,10 @@ public class GeminiLiveClient {
 
         declarations.put(new JSONObject()
                 .put("name", "open_screen")
-                .put("description", "사용자가 앱의 특정 화면을 열어 달라고 할 때 연다 "
+                .put("description", "사용자가 앱의 특정 화면을 열어 달라고 직접 분명히 명령했을 때만 연다 "
                         + "(예: \"기록 보여줘\", \"대화 기록 열어\", \"설정 열어줘\", \"도움말 보여줘\"). "
+                        + "특히 interpreter 화면은 사용자가 \"통역 화면 열어줘\"처럼 직접 말했을 때만 열고, "
+                        + "대화 중 외국어나 '통역/번역' 단어가 들렸다는 이유만으로는 절대 부르지 않는다. "
                         + "화면이 꺼져 있거나 앱이 뒤에 있으면 알림으로 대신 띄운다.")
                 .put("parameters", screenParams));
 

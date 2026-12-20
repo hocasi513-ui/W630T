@@ -121,16 +121,22 @@ public class LaunchTest {
         assertEquals("강성식 맞춤 말투로 답해", Prefs.systemPrompt(activity));
     }
 
-    /** 0.7.7: 개인 이름이 없는 직접 쓴 문구는 마이그레이션에서도 유지된다. */
+    /** 0.7.7: 개인 이름이 없는 직접 쓴 문구는 마이그레이션에서도 유지된다.
+     *  0.9.6 — 저장된 문구에 한국어 고정 규칙만 한 번 덧붙이고, 원래 문구는 지우지 않는다. */
     @Test
     public void customPromptWithoutPersonalNameIsKeptAfterMigration() {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
         Prefs.get(activity).edit()
                 .putString("system_prompt", "나만의 성격 문구")
                 .remove("prompt_trimmed_077")
+                .remove("prompt_ko_lock_096")
                 .apply();
-        assertEquals("나만의 성격 문구", Prefs.systemPrompt(activity));
+        String prompt = Prefs.systemPrompt(activity);
+        assertTrue("원래 문구가 그대로 앞에 남는다", prompt.startsWith("나만의 성격 문구"));
+        assertTrue("한국어 고정 규칙이 덧붙는다", prompt.contains("언어 규칙(최우선)"));
+        assertTrue(prompt.contains("한국어로만"));
         assertTrue(Prefs.promptTrimmed(activity));
+        assertTrue(Prefs.promptKoLockApplied(activity));
     }
 
     /** 0.7.9: 앱 이름이 "에어 보이스 AI" 로 바뀌고 알림·도움말에도 새 이름이 쓰인다. */

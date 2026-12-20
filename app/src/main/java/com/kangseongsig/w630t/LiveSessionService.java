@@ -32,6 +32,7 @@ import org.json.JSONObject;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 화면이 꺼져 있어도(폰을 주머니에 넣어도) 마이크와 대화가 계속되도록 하는 포그라운드 서비스.
@@ -131,6 +132,15 @@ public class LiveSessionService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private GeminiLiveClient client;
+    /**
+     * 0.9.6 — 새 클라이언트를 만들거나 세션을 닫을 때마다 올리는 세대 번호.
+     * 모드 전환·재연결 뒤 예전 클라이언트에서 늦게 오는 콜백(오디오·도구 호출·연결 끊김)을 버린다.
+     */
+    private final AtomicInteger clientGeneration = new AtomicInteger(0);
+    /** 0.9.6 — 모드 전환 도구 호출이 정말 사용자 명령인지 대조할 최근 사용자 입력 자막. */
+    static final long RECENT_TRANSCRIPT_MS = 20_000L;
+    private final StringBuilder recentUserTranscript = new StringBuilder();
+    private volatile long recentUserTranscriptAt = 0L;
     private volatile AudioEngine audio;
     private volatile AudioRouter router;
     private WakeWordEngine wakeEngine;
@@ -717,6 +727,9 @@ public class LiveSessionService extends Service {
         running = true;
         sessionText.setLength(0);
         resetInterpreterState();
+        resetRecentTranscript();
+        pendingEnd = false;
+        main.removeCallbacks(forceEnd);
         // 0.7.2 — 진단·오류 상태 초기화
         sessionReady = false;
         // 0.9.5 — 새 세션에서는 이전 안경 실시간 화면 프레임을 쓰지 않는다.
@@ -814,13 +827,14 @@ public class LiveSessionService extends Service {
 
         String prompt = buildPrompt(Prefs.preset(this));
 
+        final int generation = clientGeneration.incrementAndGet();
         client = new GeminiLiveClient(
                 apiKey,
                 Prefs.model(this),
                 prompt,
                 Prefs.voice(this),
                 Prefs.voiceCommands(this),
-                liveListener);
+                new GatedListener(generation));
 
         applyOutputRoute();
         main.removeCallbacks(micDiagTick);
@@ -946,13 +960,17 @@ public class LiveSessionService extends Service {
     private void restartForPreset(int preset, String notice) {
         GeminiLiveClient oldClient = client;
         client = null;
+        // 0.9.6 — 세대를 올려 예전 클라이언트의 늦은 콜백(오디오·도구 호출·연결 끊김)을 먼저 막는다.
+        final int generation = clientGeneration.incrementAndGet();
         if (oldClient != null) {
             oldClient.close();
         }
 
+        // 0.9.6 — 새 세션에 이전 세션의 말하기·잔향·차례·종료 상태가 섞이지 않게 모두 비운다.
+        resetStateForRestart();
+
         interpreterMode = preset == 1;
         forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
-        resetInterpreterState();
         AudioRouter activeRouter = router;
         if (activeRouter != null) {
             activeRouter.setForceSpeaker(forceSpeaker);
@@ -971,11 +989,19 @@ public class LiveSessionService extends Service {
                 buildPrompt(preset),
                 Prefs.voice(this),
                 Prefs.voiceCommands(this),
-                liveListener);
+                new GatedListener(generation));
         client = fresh;
         applyOutputRoute();
         status(getString(R.string.mode_switched_status, presetName()), true);
         fresh.connect();
+    }
+
+    /** 0.9.6 — 모드 전환·재연결 때 이전 세션의 말하기·잔향·차례·종료·최근 자막 상태를 모두 비운다. */
+    void resetStateForRestart() {
+        pendingEnd = false;
+        main.removeCallbacks(forceEnd);
+        resetInterpreterState();
+        resetRecentTranscript();
     }
 
     /** 새 세션이 연결되면 한 번 말해 줄 안내. 통역 모드에서는 이 문장을 통역하지 않게 한다. */
@@ -1287,6 +1313,219 @@ public class LiveSessionService extends Service {
         translatedText.setLength(0);
         lastTranslation = "";
         lastTranslationKorean = false;
+    }
+
+    // ---- 0.9.6: 엉뚱한 모드 전환 차단 + 예전 클라이언트 콜백 무시 ----
+
+    /** 0.9.6 — 최근 사용자 입력 자막을 비운다(새 세션·모드 전환·세션 종료 때). */
+    void resetRecentTranscript() {
+        synchronized (recentUserTranscript) {
+            recentUserTranscript.setLength(0);
+            recentUserTranscriptAt = 0L;
+        }
+    }
+
+    /** 0.9.6 — 입력 자막 조각을 최근 자막 버퍼에 이어 붙인다(최대 400자, 20초 지난 것은 버림). */
+    private void recordUserTranscript(String text) {
+        if (text == null) {
+            return;
+        }
+        String piece = text.trim();
+        if (piece.isEmpty()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (recentUserTranscript) {
+            if (recentUserTranscriptAt > 0 && now - recentUserTranscriptAt > RECENT_TRANSCRIPT_MS) {
+                recentUserTranscript.setLength(0);
+            }
+            if (recentUserTranscript.length() > 0) {
+                recentUserTranscript.append(' ');
+            }
+            recentUserTranscript.append(piece);
+            if (recentUserTranscript.length() > 400) {
+                recentUserTranscript.delete(0, recentUserTranscript.length() - 400);
+            }
+            recentUserTranscriptAt = now;
+        }
+    }
+
+    /**
+     * 0.9.6 — 모드 전환 도구 호출을 판단할 최근 사용자 입력 자막.
+     * 아직 자막이 없었거나 20초 넘게 오래됐으면 null(판단 불가 — 막지 않는다).
+     */
+    String recentTranscriptForGuard() {
+        long at;
+        String text;
+        synchronized (recentUserTranscript) {
+            at = recentUserTranscriptAt;
+            text = recentUserTranscript.toString().trim();
+        }
+        if (at <= 0 || text.isEmpty()) {
+            return null;
+        }
+        if (SystemClock.elapsedRealtime() - at > RECENT_TRANSCRIPT_MS) {
+            return null;
+        }
+        return text;
+    }
+
+    /** 0.9.6 — 사용자가 모드를 직접 바꾸라는 말이 들어 있을 수 있는 낱말들. */
+    static final String[] MODE_SWITCH_KEYWORDS = {
+            "통역", "운전", "자유", "일반", "라이브", "기본", "모드",
+            "바꿔", "바꾸", "켜", "꺼", "돌아가", "전환",
+            "interpreter", "translate", "translation", "mode", "drive", "free", "live"
+    };
+
+    /** 0.9.6 — 자막에 모드 전환·화면 전환 의도 낱말이 하나라도 있는지. */
+    static boolean hasModeSwitchIntent(String transcript) {
+        if (transcript == null) {
+            return false;
+        }
+        String lower = transcript.toLowerCase(Locale.ROOT);
+        for (String keyword : MODE_SWITCH_KEYWORDS) {
+            if (lower.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 0.9.6 — switch_mode / open_screen("interpreter") 를 거부해야 하는지.
+     * 최근 사용자 자막이 비어 있지 않은데 모드 전환 낱말도 전혀 없으면 거부한다.
+     * 자막이 없거나(null) 비어 있으면 판단할 수 없으므로 막지 않는다.
+     */
+    static boolean shouldRejectModeToolCall(String recentTranscript) {
+        if (recentTranscript == null) {
+            return false;
+        }
+        String trimmed = recentTranscript.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        return !hasModeSwitchIntent(trimmed);
+    }
+
+    /** 0.9.6 — 지금 도구 호출이 사용자 명령 없이 온 것인지. */
+    private boolean rejectUnrequestedModeSwitch(String tool) {
+        String transcript = recentTranscriptForGuard();
+        if (!shouldRejectModeToolCall(transcript)) {
+            return false;
+        }
+        Log.i(TAG, tool + " rejected: no explicit mode-switch request in recent transcript ("
+                + shortenForLog(transcript) + ")");
+        return true;
+    }
+
+    private static String shortenForLog(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= 60 ? text : text.substring(0, 60) + "…";
+    }
+
+    /**
+     * 0.9.6 — 예전 클라이언트(모드 전환·재연결 뒤 닫힌 세션)의 늦은 콜백을 버리는 문지기.
+     * 이 세대가 지금 세대일 때만 실제 liveListener 로 전달한다.
+     */
+    final class GatedListener implements GeminiLiveClient.Listener {
+        private final int generation;
+
+        GatedListener(int generation) {
+            this.generation = generation;
+        }
+
+        private boolean active() {
+            return generation == clientGeneration.get();
+        }
+
+        @Override
+        public void onLiveState(String status) {
+            if (active()) {
+                liveListener.onLiveState(status);
+            }
+        }
+
+        @Override
+        public void onReady() {
+            if (active()) {
+                liveListener.onReady();
+            }
+        }
+
+        @Override
+        public void onModelAudio(byte[] pcm24k) {
+            if (active()) {
+                liveListener.onModelAudio(pcm24k);
+            }
+        }
+
+        @Override
+        public void onInputTranscript(String text) {
+            if (active()) {
+                liveListener.onInputTranscript(text);
+            }
+        }
+
+        @Override
+        public void onOutputTranscript(String text) {
+            if (active()) {
+                liveListener.onOutputTranscript(text);
+            }
+        }
+
+        @Override
+        public void onInterrupted() {
+            if (active()) {
+                liveListener.onInterrupted();
+            }
+        }
+
+        @Override
+        public void onTurnComplete() {
+            if (active()) {
+                liveListener.onTurnComplete();
+            }
+        }
+
+        @Override
+        public void onToolCall(String id, String name, String argsJson) {
+            if (active()) {
+                liveListener.onToolCall(id, name, argsJson);
+            }
+        }
+
+        @Override
+        public void onError(String message) {
+            if (active()) {
+                liveListener.onError(message);
+            }
+        }
+
+        @Override
+        public void onDisconnected() {
+            if (active()) {
+                liveListener.onDisconnected();
+            }
+        }
+
+        @Override
+        public void onDisconnected(String reason) {
+            if (active()) {
+                liveListener.onDisconnected(reason);
+            }
+        }
+    }
+
+    /** 0.9.6 시험용: 새 클라이언트 세대의 문지기를 만든다(실제 실행에서는 startSession·restartForPreset 이 쓴다). */
+    GeminiLiveClient.Listener newGatedListenerForTest() {
+        return new GatedListener(clientGeneration.incrementAndGet());
+    }
+
+    /** 0.9.6 시험용: 지금 세대 번호. */
+    int clientGenerationForTest() {
+        return clientGeneration.get();
     }
 
     /** 입력 자막 언어로 이번 차례의 출력 방향을 미리 잡는다. */
@@ -1634,6 +1873,10 @@ public class LiveSessionService extends Service {
                         final int preset = presetForMode(args.optString("mode", ""));
                         if (preset < 0) {
                             result = "unknown_mode";
+                        } else if (rejectUnrequestedModeSwitch("switch_mode")) {
+                            // 0.9.6 — 최근 사용자 자막에 모드 전환 명령이 전혀 없으면 엉뚱한 전환이다.
+                            // applyPreset 도 세션 재연결도 하지 않고 거부 결과만 돌려준다.
+                            result = "rejected_no_user_request";
                         } else {
                             afterResponse = new Runnable() {
                                 @Override
@@ -1654,12 +1897,17 @@ public class LiveSessionService extends Service {
                         final int preset = presetForMode(screen);
                         if (preset == 1) {
                             // 통역 화면은 모드 전환과 같다(세션 프롬프트도 함께 바뀌여야 한다).
-                            afterResponse = new Runnable() {
-                                @Override
-                                public void run() {
-                                    applyPreset(1, true);
-                                }
-                            };
+                            // 0.9.6 — 사용자가 직접 통역/화면 전환을 명령한 자막이 없으면 거부한다.
+                            if (rejectUnrequestedModeSwitch("open_screen(interpreter)")) {
+                                result = "rejected_no_user_request";
+                            } else {
+                                afterResponse = new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        applyPreset(1, true);
+                                    }
+                                };
+                            }
                         } else {
                             result = openScreen(screen) ? "ok" : "unknown_screen";
                         }
@@ -2050,6 +2298,9 @@ public class LiveSessionService extends Service {
         main.removeCallbacks(forceEnd);
         pendingEnd = false;
         pendingModeNotice = null;
+        // 0.9.6 — 닫은 뒤 예전 클라이언트 콜백이 세션을 다시 건드리지 못하게 막는다.
+        clientGeneration.incrementAndGet();
+        resetRecentTranscript();
         if (Prefs.phoneCamera(this)) {
             // 대화가 끝나면 폰 카메라는 자동으로 끈다(배터리·API 한도).
             Prefs.setPhoneCamera(this, false);
@@ -2317,6 +2568,8 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onInputTranscript(String text) {
+            // 0.9.6 — 모드 전환 도구 호출이 정말 사용자 명령인지 대조하려고 최근 입력 자막을 기억한다.
+            recordUserTranscript(text);
             sessionText.append("나: ").append(text).append('\n');
             dispatchInputText(text);
             if (interpreterMode) {

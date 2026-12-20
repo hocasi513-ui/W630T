@@ -31,6 +31,14 @@ public final class Prefs {
      * 이 처리를 마치면 다시는 저장된 AI 성격 문구를 건드리지 않는다.
      */
     private static final String KEY_PROMPT_TRIMMED_077 = "prompt_trimmed_077";
+    /**
+     * 0.9.6 — 저장된 AI 성격 문구에 한국어 고정 규칙("언어 규칙(최우선)…한국어로만")을
+     * 한 번만 붙이기 위한 표시. 직접 쓴 문구는 지우지 않고 끝에 규칙만 덧붙인다.
+     */
+    private static final String KEY_PROMPT_KO_LOCK_096 = "prompt_ko_lock_096";
+    /** 0.9.6 — 한국어 고정 규칙이 이미 들어 있는지 알아볼 문구. */
+    static final String KOREAN_LOCK_MARKER = "언어 규칙(최우선)";
+    static final String KOREAN_LOCK_ONLY = "한국어로만";
     public static final String GEMINI_KEY_PAGE = "https://aistudio.google.com/apikey";
 
     private Prefs() {
@@ -104,19 +112,45 @@ public final class Prefs {
         }
         if (!prefs.getBoolean(KEY_PROMPT_TRIMMED_077, false)) {
             if (isLegacyPersonalPrompt(value)) {
-                String trimmed = context.getString(R.string.default_prompt);
+                value = context.getString(R.string.default_prompt);
                 prefs.edit()
-                        .putString("system_prompt", trimmed)
+                        .putString("system_prompt", value)
                         .putBoolean(KEY_PROMPT_TRIMMED_077, true)
                         .apply();
-                return trimmed;
+            } else {
+                prefs.edit().putBoolean(KEY_PROMPT_TRIMMED_077, true).apply();
             }
-            prefs.edit().putBoolean(KEY_PROMPT_TRIMMED_077, true).apply();
         }
         if (value.trim().isEmpty()) {
+            if (!prefs.getBoolean(KEY_PROMPT_KO_LOCK_096, false)) {
+                prefs.edit().putBoolean(KEY_PROMPT_KO_LOCK_096, true).apply();
+            }
             return context.getString(R.string.default_prompt);
         }
+        // 0.9.6 — 예전 버전이 저장해 둔 문구(기본값이든 직접 쓴 문구든)에 한국어 고정 규칙을
+        // 한 번만 덧붙인다. 이미 규칙이 들어 있으면 문구는 그대로 두고 표시만 남긴다.
+        if (!prefs.getBoolean(KEY_PROMPT_KO_LOCK_096, false)) {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (!hasKoreanLock(value)) {
+                value = value.trim() + "\n\n" + context.getString(R.string.prompt_korean_lock);
+                editor.putString("system_prompt", value);
+            }
+            editor.putBoolean(KEY_PROMPT_KO_LOCK_096, true).apply();
+        }
         return value;
+    }
+
+    /** 0.9.6 — 저장된 문구에 한국어 고정 규칙이 이미 들어 있는지. */
+    static boolean hasKoreanLock(String value) {
+        if (value == null) {
+            return false;
+        }
+        return value.contains(KOREAN_LOCK_MARKER) || value.contains(KOREAN_LOCK_ONLY);
+    }
+
+    /** 0.9.6 — 저장된 AI 성격 문구에 한국어 고정 규칙을 1회 붙이는 처리가 끝났는지. */
+    public static boolean promptKoLockApplied(Context context) {
+        return get(context).getBoolean(KEY_PROMPT_KO_LOCK_096, false);
     }
 
     /** 0.7.7 — 예전 기본 성격 문구처럼 개인 이름·캐릭터가 박혀 있는지. */
@@ -137,6 +171,7 @@ public final class Prefs {
         get(context).edit()
                 .putString("system_prompt", value == null ? "" : value)
                 .putBoolean(KEY_PROMPT_TRIMMED_077, true)
+                .putBoolean(KEY_PROMPT_KO_LOCK_096, true)
                 .apply();
     }
 
