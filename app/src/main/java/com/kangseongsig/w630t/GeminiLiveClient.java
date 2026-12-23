@@ -762,6 +762,99 @@ public class GeminiLiveClient {
                         + "앱이 깔려 있으면 그 앱으로, 없으면 웹 브라우저로 연다.")
                 .put("parameters", searchParams));
 
+        // 1.1.0 — 카톡·문자 알림 읽어주기 & 말로 답장
+        JSONObject notifReadParams = new JSONObject();
+        notifReadParams.put("type", "OBJECT");
+        JSONObject notifReadProps = new JSONObject();
+        notifReadProps.put("limit", new JSONObject()
+                .put("type", "INTEGER")
+                .put("description", "가져올 최대 건수 (기본 10, 최대 20)"));
+        notifReadProps.put("app", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "앱 이름 필터: 카카오톡, 문자 등. 비우면 모든 메신저·문자 알림"));
+        notifReadParams.put("properties", notifReadProps);
+
+        declarations.put(new JSONObject()
+                .put("name", "read_recent_notifications")
+                .put("description", "사용자가 카톡·문자 알림을 읽어 달라고 할 때(예: \"안 읽은 카톡 확인해줘\", "
+                        + "\"문자 뭐 왔어?\", \"누가 카톡 보냈어?\") 최근에 받은 안 읽은 카카오톡·문자 알림 목록을 "
+                        + "가져온다. 결과의 notifications 각 항목에는 index(번호), app, sender(보낸 사람), "
+                        + "text(내용), time, can_reply(답장 가능 여부)가 들어 있다. "
+                        + "사용자에게 알림을 자연스럽게 한두 문장으로 읽어 주고, 답장을 원하면 reply_notification 의 "
+                        + "index(또는 sender)로 답장할 수 있다. 알림 접근 권한이 없으면 error=notification_access_not_granted 가 "
+                        + "오니 메인 화면의 [알림 접근 설정]을 켜 달라고 안내한다.")
+                .put("parameters", notifReadParams));
+
+        JSONObject notifReplyParams = new JSONObject();
+        notifReplyParams.put("type", "OBJECT");
+        JSONObject notifReplyProps = new JSONObject();
+        notifReplyProps.put("sender", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "답장할 상대 이름 (read_recent_notifications 의 sender, 예: 김해란). index 를 모르면 이 값으로 잡는다."));
+        notifReplyProps.put("index", new JSONObject()
+                .put("type", "INTEGER")
+                .put("description", "read_recent_notifications 로 본 알림의 index 번호 (최신순, 1부터)"));
+        notifReplyProps.put("message", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "상대에게 보낼 답장 내용. 사용자가 말한 내용을 자연스러운 문장으로 다듬은 그대로."));
+        notifReplyParams.put("properties", notifReplyProps);
+        notifReplyParams.put("required", new JSONArray().put("message"));
+
+        declarations.put(new JSONObject()
+                .put("name", "reply_notification")
+                .put("description", "사용자가 카톡·문자 알림에 말로 답장을 해 달라고 할 때(예: \"김해란한테 7시에 봐요라고 보내줘\", "
+                        + "\"방금 온 문자 2분 뒤에 간다고 답장해줘\") 그 알림의 직접 답장(RemoteInput)으로 내용을 실제로 보낸다. "
+                        + "부르기 전에 받는 사람과 보낼 내용을 한 문장으로 확인해 주고, 사용자가 분명히 '보내줘'라고 말했으면 "
+                        + "바로 보낸다. 성공하면 ok=true, 실패하면 error(not_found·no_reply_action·already_replied·reply_canceled 등)와 "
+                        + "message 를 돌려준다. 결과를 짧게 알려 준다.")
+                .put("parameters", notifReplyParams));
+
+        // 1.1.0 — 말로 폰 캘린더 일정 등록
+        JSONObject addCalParams = new JSONObject();
+        addCalParams.put("type", "OBJECT");
+        JSONObject addCalProps = new JSONObject();
+        addCalProps.put("title", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "일정 제목 (예: 치과 예약, 회의)"));
+        addCalProps.put("start_iso", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "시작 시각 ISO-8601 (한국 시간, 예: 2026-12-24T15:00:00+09:00). "
+                        + "'오늘·내일'은 지금 시각을 기준으로 계산한다."));
+        addCalProps.put("end_iso", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "끝 시각 ISO-8601 (예: 2026-12-24T16:00:00+09:00). 비우면 1시간 뒤"));
+        addCalProps.put("description", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "일정 메모(선택)"));
+        addCalProps.put("location", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "장소(선택)"));
+        addCalParams.put("properties", addCalProps);
+        addCalParams.put("required", new JSONArray().put("title").put("start_iso"));
+
+        declarations.put(new JSONObject()
+                .put("name", "add_calendar_event")
+                .put("description", "사용자가 폰 캘린더에 일정을 등록해 달라고 할 때(예: \"내일 오후 3시에 치과 일정 잡아줘\", "
+                        + "\"금요일 10시에 회의 추가해줘\") 기기의 기본 캘린더에 일정을 저장한다. "
+                        + "시각은 반드시 한국 시간(+09:00) ISO-8601 로 넘긴다. 저장 전에 제목·날짜·시각을 한 문장으로 확인하고, "
+                        + "성공하면 ok=true 와 저장된 시각, 실패하면 error(calendar_permission_denied·invalid_time·no_writable_calendar 등)를 돌려준다.")
+                .put("parameters", addCalParams));
+
+        JSONObject listCalParams = new JSONObject();
+        listCalParams.put("type", "OBJECT");
+        JSONObject listCalProps = new JSONObject();
+        listCalProps.put("date_iso", new JSONObject()
+                .put("type", "STRING")
+                .put("description", "조회할 날짜 (예: 2026-12-24, 2026-12-24T00:00:00+09:00, 오늘, 내일). 비우면 오늘(한국 시간)"));
+        listCalParams.put("properties", listCalProps);
+
+        declarations.put(new JSONObject()
+                .put("name", "list_calendar_events")
+                .put("description", "사용자가 오늘·내일 등 특정 날짜의 일정을 물을 때(예: \"오늘 일정 알려줘\", \"내일 뭐 있어?\", "
+                        + "\"이번 주 금요일 일정 확인해줘\") 폰 캘린더의 그날 일정을 조회한다. "
+                        + "결과의 events(제목·시작·끝·장소)를 시간순으로 자연스럽게 읽어 준다. 일정이 없으면 없다고 말한다.")
+                .put("parameters", listCalParams));
+
         return declarations;
     }
 

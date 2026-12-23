@@ -340,7 +340,9 @@ public class AudioRouter {
      */
     @SuppressLint("MissingPermission")
     private BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress) {
-        return pickGlassesDevice(manager, preferredAddress, headsetDevicesForTest);
+        // 1.1.0 — 일반 블루투스 오디오 안경(금테·아이웨어·Ear Dance 등) 자동 인식 설정.
+        return pickGlassesDevice(manager, preferredAddress, headsetDevicesForTest,
+                Prefs.audioGlassesEnabled(context), Prefs.audioGlassesForce(context));
     }
 
     /**
@@ -350,6 +352,17 @@ public class AudioRouter {
     @SuppressLint("MissingPermission")
     static BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress,
                                              List<BluetoothDevice> provided) {
+        return pickGlassesDevice(manager, preferredAddress, provided, false, false);
+    }
+
+    /**
+     * 1.1.0 — 저장된 안경 주소 → HeyCyan 계열 안경 → (허용하면) 일반 블루투스 오디오 안경
+     * (금테 F18/GS-01, Ear Dance, 화웨이 아이웨어 등) → (강제하면) 연결된 아무 HFP 기기 순으로 고른다.
+     */
+    @SuppressLint("MissingPermission")
+    static BluetoothDevice pickGlassesDevice(BluetoothManager manager, String preferredAddress,
+                                             List<BluetoothDevice> provided,
+                                             boolean allowAudioGlasses, boolean forceAny) {
         if (provided == null && manager == null) {
             return null;
         }
@@ -382,6 +395,18 @@ public class AudioRouter {
             if (isGlassesDevice(safeName(device), safeAddress(device), preferred)) {
                 return device;
             }
+        }
+        // 1.1.0 — 일반 블루투스 오디오 안경(이름 자동 인식).
+        if (allowAudioGlasses) {
+            for (BluetoothDevice device : devices) {
+                if (MicDiagnostics.isAudioGlassesName(safeName(device))) {
+                    return device;
+                }
+            }
+        }
+        // 1.1.0 — 이름을 몰라도 사용자가 '연결된 블루투스 기기를 안경처럼'을 켰으면 첫 기기를 쓴다.
+        if (forceAny) {
+            return devices.get(0);
         }
         return null;
     }

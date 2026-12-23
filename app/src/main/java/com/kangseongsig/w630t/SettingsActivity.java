@@ -44,6 +44,10 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private SwitchCompat clearAfterImportSwitch;
     /** 0.9.11 — AI 말 중에도 마이크 열기(풀듀플렉스, 기본 꺼짐 = 에코 차단). */
     private SwitchCompat fullDuplexSwitch;
+    /** 1.1.0 — 일반 블루투스 오디오 안경(금테·아이웨어 등) 자동 인식·강제·에코 잠금. */
+    private SwitchCompat audioGlassesSwitch;
+    private SwitchCompat audioGlassesForceSwitch;
+    private SwitchCompat audioGlassesEchoLockSwitch;
     private TextView glassesInfo;
     private LinearLayout glassesCandidates;
     private final Map<String, String> foundGlasses = new LinkedHashMap<>();
@@ -70,6 +74,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         saveGallerySwitch = findViewById(R.id.saveGallerySwitch);
         clearAfterImportSwitch = findViewById(R.id.clearAfterImportSwitch);
         fullDuplexSwitch = findViewById(R.id.fullDuplexSwitch);
+        audioGlassesSwitch = findViewById(R.id.audioGlassesSwitch);
+        audioGlassesForceSwitch = findViewById(R.id.audioGlassesForceSwitch);
+        audioGlassesEchoLockSwitch = findViewById(R.id.audioGlassesEchoLockSwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
         glassesCandidates = findViewById(R.id.glassesCandidates);
 
@@ -94,6 +101,15 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
         if (fullDuplexSwitch != null) {
             fullDuplexSwitch.setChecked(Prefs.fullDuplex(this));
+        }
+        if (audioGlassesSwitch != null) {
+            audioGlassesSwitch.setChecked(Prefs.audioGlassesEnabled(this));
+        }
+        if (audioGlassesForceSwitch != null) {
+            audioGlassesForceSwitch.setChecked(Prefs.audioGlassesForce(this));
+        }
+        if (audioGlassesEchoLockSwitch != null) {
+            audioGlassesEchoLockSwitch.setChecked(Prefs.audioGlassesEchoLock(this));
         }
         selectModel(Prefs.model(this));
         selectWakeWord(Prefs.wakeWordId(this), Prefs.wakeWordCustom(this));
@@ -309,6 +325,15 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
         if (fullDuplexSwitch != null) {
             Prefs.setFullDuplex(this, fullDuplexSwitch.isChecked());
+        }
+        if (audioGlassesSwitch != null) {
+            Prefs.setAudioGlassesEnabled(this, audioGlassesSwitch.isChecked());
+        }
+        if (audioGlassesForceSwitch != null) {
+            Prefs.setAudioGlassesForce(this, audioGlassesForceSwitch.isChecked());
+        }
+        if (audioGlassesEchoLockSwitch != null) {
+            Prefs.setAudioGlassesEchoLock(this, audioGlassesEchoLockSwitch.isChecked());
         }
 
         // 호출 대기가 켜져 있으면 서비스가 새 호출어로 바로 다시 듣는다.

@@ -413,6 +413,88 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- ===== 1.1.0 — 일반 블루투스 오디오 안경 (금테·화웨이 아이웨어 등) ===== -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingTop="14dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="14dp">
+
+            <TextView
+                style="@style/W630T.SectionLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_audio_glasses_label" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/audioGlassesSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_audio_glasses"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_audio_glasses_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/audioGlassesForceSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_audio_glasses_force"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_audio_glasses_force_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/audioGlassesEchoLockSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="sans-serif-medium"
+                android:minHeight="48dp"
+                android:text="@string/settings_audio_glasses_echo_lock"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                app:thumbTint="@color/switch_thumb"
+                app:trackTint="@color/switch_track" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/settings_audio_glasses_echo_lock_note"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <!-- ===== 저장 ===== -->
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/saveButton"

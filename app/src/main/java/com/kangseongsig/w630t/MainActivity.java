@@ -6,10 +6,15 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioDeviceCallback;
+import android.media.AudioManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -44,6 +49,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final int REQUEST_WIFI_CLEAR = 105;
     /** 1.0.0 — 메인 화면 인라인 안경 실시간 화면(+자동 라이브 대화) 권한 요청. */
     private static final int REQUEST_GLASSES_LIVE = 106;
+    /** 1.1.0 — 말로 캘린더 일정 등록·조회(READ_CALENDAR/WRITE_CALENDAR) 권한 요청. */
+    private static final int REQUEST_CALENDAR = 107;
 
     private TextView statusText;
     private View statusDot;
@@ -51,6 +58,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView glassesText;
     /** 1.0.2 — 메인 화면 안경 배터리 표시(🔋 85% / ⚡ 85%). */
     private TextView glassesBatteryText;
+    /** 1.1.0 — 🔔 알림 읽기 권한 · 📅 캘린더 권한 상태 카드. */
+    private TextView notifAccessStatusText;
+    private Button notifAccessButton;
+    private TextView calendarAccessStatusText;
+    private Button calendarAccessButton;
+    /** 1.1.0 — 블루투스 오디오 기기 연결/해제를 메인 화면에서 바로 감시한다. */
+    private AudioDeviceCallback audioDeviceCallback;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private TextView photoStageText;
     private TextView transcriptText;
     /** 0.8.3 — 메인 화면 전체를 감싸는 바깥 스크롤. */
@@ -146,6 +161,27 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             glassesLiveSurface.getHolder().addCallback(glassesLive);
         }
         wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
+        // 1.1.0 — 알림 접근·캘린더 권한 상태 카드
+        notifAccessStatusText = findViewById(R.id.notifAccessStatusText);
+        notifAccessButton = findViewById(R.id.notifAccessButton);
+        calendarAccessStatusText = findViewById(R.id.calendarAccessStatusText);
+        calendarAccessButton = findViewById(R.id.calendarAccessButton);
+        if (notifAccessButton != null) {
+            notifAccessButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openNotificationAccessSettings();
+                }
+            });
+        }
+        if (calendarAccessButton != null) {
+            calendarAccessButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    requestCalendarPermission();
+                }
+            });
+        }
 
         // 0.8.3 — 메인 화면 스크롤과 안쪽 대화 로그 스크롤이 서로 엇갈리지 않게 한다.
         // 대화 로그에 스크롤할 내용이 있으면 손가락을 로그가 먼저 맡고, 로그 끝에 닿으면
@@ -339,6 +375,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         updateCameraUi();
         updateWakeUi();
         updateWifiImportUi();
+        updatePermissionCard();
         ensurePermissions();
         showLastCrashIfAny();
     }
@@ -362,6 +399,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         AppState.setScreen(AppState.SCREEN_MAIN);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
         refreshGlassesLine();
+        registerAudioDeviceWatcher();
+        updatePermissionCard();
         updateGlassesBatteryFromCache();
         if (presetSpinner.getSelectedItemPosition() != Prefs.preset(this)) {
             presetSpinner.setSelection(Prefs.preset(this));
@@ -403,6 +442,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
 
     @Override
     protected void onPause() {
+        unregisterAudioDeviceWatcher();
         AppState.setVisible(false);
         AppState.clearScreen(AppState.SCREEN_MAIN);
         // 안드로이드는 앱이 뒤에 있으면 카메라를 쓸 수 없다. 상태(켜짐)는 두고 카메라만 닫는다.
@@ -831,6 +871,17 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
             return;
         }
+        if (requestCode == REQUEST_CALENDAR) {
+            updatePermissionCard();
+            if (CalendarHelper.hasReadPermission(this) && CalendarHelper.hasWritePermission(this)) {
+                Toast.makeText(this, R.string.main_calendar_permission_granted_toast,
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, R.string.calendar_permission_denied,
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (requestCode != REQUEST_PERMISSIONS) {
             return;
         }
@@ -851,6 +902,102 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         if (pendingCameraOn && hasCameraPermission()) {
             pendingCameraOn = false;
             turnCameraOn();
+        }
+    }
+
+    // ---- 1.1.0 — 알림 접근·캘린더 권한 카드 ----
+
+    /** 권한 상태 카드(🔔 알림 접근 · 📅 캘린더)를 지금 상태에 맞게 바꾼다. */
+    private void updatePermissionCard() {
+        if (notifAccessStatusText != null) {
+            boolean granted = NotificationStore.isAccessGranted(this);
+            notifAccessStatusText.setText(granted
+                    ? R.string.main_notif_access_granted : R.string.main_notif_access_denied);
+            notifAccessStatusText.setTextColor(ContextCompat.getColor(this,
+                    granted ? R.color.accent : R.color.text_primary));
+        }
+        if (calendarAccessStatusText != null) {
+            boolean granted = CalendarHelper.hasReadPermission(this)
+                    && CalendarHelper.hasWritePermission(this);
+            calendarAccessStatusText.setText(granted
+                    ? R.string.main_calendar_access_granted : R.string.main_calendar_access_denied);
+            calendarAccessStatusText.setTextColor(ContextCompat.getColor(this,
+                    granted ? R.color.accent : R.color.text_primary));
+        }
+    }
+
+    /** 안드로이드 설정의 [알림 접근] 목록으로 보낸다(시스템 권한이라 앱에서 직접 켤 수 없다). */
+    private void openNotificationAccessSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+        } catch (Exception first) {
+            try {
+                startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+            } catch (Exception second) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS));
+                } catch (Exception ignored) {
+                    Toast.makeText(this, R.string.settings_open_notification_settings,
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        }
+    }
+
+    /** READ_CALENDAR·WRITE_CALENDAR 런타임 권한을 요청한다. */
+    private void requestCalendarPermission() {
+        if (CalendarHelper.hasReadPermission(this) && CalendarHelper.hasWritePermission(this)) {
+            Toast.makeText(this, R.string.main_calendar_already_granted, Toast.LENGTH_SHORT).show();
+            updatePermissionCard();
+            return;
+        }
+        ActivityCompat.requestPermissions(this, new String[]{
+                Manifest.permission.READ_CALENDAR,
+                Manifest.permission.WRITE_CALENDAR
+        }, REQUEST_CALENDAR);
+    }
+
+    /** 1.1.0 — 블루투스 오디오(일반 오디오 안경·이어폰) 연결/해제를 감시해 상단 상태를 바로 바꾼다. */
+    private void registerAudioDeviceWatcher() {
+        if (audioDeviceCallback != null) {
+            return;
+        }
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            audioDeviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] addedDevices) {
+                    refreshGlassesLine();
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removedDevices) {
+                    refreshGlassesLine();
+                }
+            };
+            manager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler);
+        } catch (Exception error) {
+            audioDeviceCallback = null;
+            Log.w(TAG, "registerAudioDeviceCallback failed", error);
+        }
+    }
+
+    private void unregisterAudioDeviceWatcher() {
+        AudioDeviceCallback callback = audioDeviceCallback;
+        audioDeviceCallback = null;
+        if (callback == null) {
+            return;
+        }
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager != null) {
+                manager.unregisterAudioDeviceCallback(callback);
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "unregisterAudioDeviceCallback failed", error);
         }
     }
 
@@ -1812,6 +1959,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private void refreshGlassesLine() {
         String name = Prefs.glassesName(this);
         boolean route = Prefs.routeGlasses(this);
+        // 1.1.0 — W630T BLE 가 연결되지 않았어도 일반 블루투스 오디오 기기(A2DP/SCO/HFP — 금테 오디오 안경·이어폰)가
+        // 연결돼 있으면 상단 상태에 🎧 오디오 연결됨 (기기명) 을 보여 준다.
+        boolean bleConnected = glassesBle != null && glassesBle.isConnected();
+        String audioLabel = AudioRouter.bluetoothOutputLabel(this);
+        if (!bleConnected && audioLabel != null) {
+            glassesText.setText(audioConnectedText(audioLabel));
+            return;
+        }
         if (!route) {
             // 0.7.6 — 블루투스 이어폰이 연결돼 있으면 일반 대화 소리가 그 이어폰으로 나간다.
             String bt = AudioRouter.bluetoothOutputLabel(this);
@@ -1832,6 +1987,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         } else {
             glassesText.setText(R.string.settings_glasses_none);
         }
+    }
+
+    /** 1.1.0 — 일반 블루투스 오디오 연결 상태 문구. 기기명을 모르면 괄호 없이 보여 준다. */
+    static String audioConnectedText(String label) {
+        if (label == null || label.trim().isEmpty() || "블루투스 이어폰".equals(label.trim())) {
+            return "🎧 오디오 연결됨";
+        }
+        return "🎧 오디오 연결됨 (" + label.trim() + ")";
     }
 
     private void renderRunning(boolean isRunning, String status) {

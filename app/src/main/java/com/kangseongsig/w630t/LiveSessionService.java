@@ -987,6 +987,8 @@ public class LiveSessionService extends Service {
         String base = (preset == 0) ? Prefs.systemPrompt(this) : promptForPreset(preset);
         if (Prefs.voiceCommands(this)) {
             base = base + "\n\n" + getString(R.string.prompt_voice_commands);
+            // 1.1.0 — '오늘·내일·내일 오후 3시' 같은 날짜를 계산할 수 있게 현재 시각(한국 시간)을 알려 준다.
+            base = base + "\n\n" + CalendarHelper.nowContextLine(System.currentTimeMillis());
         }
         return base;
     }
@@ -1923,7 +1925,14 @@ public class LiveSessionService extends Service {
         boolean openEarGlassesActive = routedToGlasses
                 || engine.isGlassesBluetoothOutput(
                         Prefs.glassesName(this), Prefs.glassesAddress(this));
-        boolean fullDuplex = Prefs.fullDuplex(this) && !openEarGlassesActive;
+        // 1.1.0 — 일반 블루투스 오디오 안경(금테·화웨이 아이웨어·Ear Dance 등)도 자동 인식한다.
+        // 사용자가 '일반 오디오 안경 에코 잠금'을 끄면 이어폰처럼 풀듀플렉스로 다룬다.
+        boolean genericAudioGlasses = !routedToGlasses && bluetoothEarphones
+                && Prefs.audioGlassesEnabled(this)
+                && MicDiagnostics.isAudioGlassesName(engine.bluetoothOutputLabel());
+        boolean fullDuplex = MicDiagnostics.effectiveFullDuplex(
+                Prefs.fullDuplex(this), genericAudioGlasses,
+                Prefs.audioGlassesEchoLock(this), openEarGlassesActive);
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
                 modelSpeaking, echoTail, echoRiskOut, guardBusy, fullDuplex));
     }
@@ -2259,6 +2268,18 @@ public class LiveSessionService extends Service {
                         } else {
                             result = searchInApp(service, query) ? "ok" : "not_found";
                         }
+                    } else if ("read_recent_notifications".equals(name)) {
+                        // 1.1.0 — 최근 카톡·문자 알림 읽어주기
+                        result = NotificationStore.readRecentJson(LiveSessionService.this, args);
+                    } else if ("reply_notification".equals(name)) {
+                        // 1.1.0 — 말로 알림에 답장(RemoteInput + PendingIntent)
+                        result = NotificationStore.replyJson(LiveSessionService.this, args);
+                    } else if ("add_calendar_event".equals(name)) {
+                        // 1.1.0 — 말로 폰 캘린더 일정 등록
+                        result = CalendarHelper.addEventJson(LiveSessionService.this, args);
+                    } else if ("list_calendar_events".equals(name)) {
+                        // 1.1.0 — 말로 폰 캘린더 일정 조회
+                        result = CalendarHelper.listEventsJson(LiveSessionService.this, args);
                     } else {
                         result = "unsupported";
                     }
