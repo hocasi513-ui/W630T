@@ -50,42 +50,22 @@ public class GlassesNotificationListener extends NotificationListenerService {
         }
     }
 
-    @Override
-    public void onNotificationRemoved(StatusBarNotification sbn) {
-        if (sbn == null) {
+    private void handle(StatusBarNotification sbn) {
+        if (!Prefs.readNotifications(this)) {
             return;
         }
-        try {
-            // 1.1.0 — 사용자가 읽었거나 지운 알림은 최근 목록에서 뺀다(답장 목록이 실제로 남은 알림과 맞게).
-            NotificationStore.onNotificationRemoved(sbn.getKey(), sbn.getPostTime());
-        } catch (Exception e) {
-            Log.w(TAG, "onNotificationRemoved failed", e);
-        }
-    }
-
-    private void handle(StatusBarNotification sbn) {
         Notification notification = sbn.getNotification();
         if (notification == null) {
             return;
         }
 
         String packageName = sbn.getPackageName();
-        if (packageName == null || packageName.equals(getPackageName())) {
+        if (packageName != null && packageName.equals(getPackageName())) {
             return;
         }
         boolean isMessage = Notification.CATEGORY_MESSAGE.equals(notification.category)
-                || MESSENGER_PACKAGES.contains(packageName);
+                || (packageName != null && MESSENGER_PACKAGES.contains(packageName));
         if (!isMessage) {
-            return;
-        }
-
-        String appName = appLabel(packageName);
-        // 1.1.0 — "알림 읽어주기" 설정과 상관없이 최근 알림을 메모리에 보관한다.
-        // (대화 중 "안 읽은 카톡 알려줘"·"답장해줘" 같은 음성 요청에 read_recent_notifications 로 답한다)
-        NotificationStore.recordNotification(notification, packageName, appName,
-                sbn.getKey(), sbn.getPostTime());
-
-        if (!Prefs.readNotifications(this)) {
             return;
         }
 
@@ -109,6 +89,7 @@ public class GlassesNotificationListener extends NotificationListenerService {
         lastKey = key;
         lastTime = now;
 
+        String appName = appLabel(packageName);
         String spoken = String.format(getString(R.string.tts_prefix), appName,
                 title.isEmpty() ? text : (title + ". " + text));
         Log.i(TAG, "reading notification from " + packageName);

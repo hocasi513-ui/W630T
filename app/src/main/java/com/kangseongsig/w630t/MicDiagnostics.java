@@ -276,48 +276,6 @@ public final class MicDiagnostics {
         return isOpenEarGlassesName(savedGlassesName) || isOpenEarGlassesName(savedGlassesAddress);
     }
 
-    /**
-     * 1.1.0 — 이름으로 일반 블루투스 오디오 안경(카메라·전용 BLE 없는 금테 오디오 안경)인지 알아본다.
-     * W630T·AG66·HeyCyan·EyeVue 계열에 더해, 금테 F18·GS-01, Ear Dance, 화웨이 아이웨어,
-     * 'Glasses'·'Eyewear'·'안경'·'아이웨어' 가 들어간 이름을 오디오 안경으로 본다.
-     * Galaxy Buds·AirPods 같은 이어폰 이름은 거짓이다.
-     */
-    public static boolean isAudioGlassesName(String label) {
-        if (label == null) {
-            return false;
-        }
-        if (label.contains("안경") || label.contains("아이웨어")) {
-            return true;
-        }
-        if (isOpenEarGlassesName(label)) {
-            return true;
-        }
-        String compact = compactLabel(label);
-        if (compact.isEmpty()) {
-            return false;
-        }
-        if (compact.contains("GLASS") || compact.contains("EYEWEAR") || compact.contains("EARDANCE")) {
-            return true;
-        }
-        // 알리 금테 오디오 안경 단품명(F18, GS-01/GS01)
-        return compact.equals("F18") || compact.startsWith("F18")
-                || compact.equals("GS01") || compact.startsWith("GS01");
-    }
-
-    /**
-     * 1.1.0 — 풀듀플렉스(모델이 말하는 중에도 마이크를 열어 두기)를 실제로 허용할지 정한다.
-     * <ul>
-     *   <li>기본: 사용자가 풀듀플렉스를 켰거나(fullDuplexPref), 일반 오디오 안경의 에코 잠금을 끈 경우에만 연다.</li>
-     *   <li>오픈이어 안경(W630T·AG66 등) 또는 에코 잠금을 켜 둔 일반 오디오 안경이면 잠근다.</li>
-     * </ul>
-     */
-    public static boolean effectiveFullDuplex(boolean fullDuplexPref, boolean genericAudioGlasses,
-                                              boolean genericEchoLockPref, boolean openEarGlassesActive) {
-        boolean optIn = fullDuplexPref || (genericAudioGlasses && !genericEchoLockPref);
-        boolean openEarActive = openEarGlassesActive || (genericAudioGlasses && genericEchoLockPref);
-        return optIn && !openEarActive;
-    }
-
     public static int evaluate(boolean muted, boolean ready, boolean heardRecently,
                                long elapsedMs, boolean everHeard) {
         if (muted) {

@@ -414,42 +414,4 @@ public final class Prefs {
     public static void setClearAfterImport(Context context, boolean value) {
         get(context).edit().putBoolean("clear_after_import", value).apply();
     }
-
-    // ---- 1.1.0 — 일반 블루투스 오디오 안경(금테·화웨이 아이웨어·Ear Dance 등) ----
-
-    /**
-     * 1.1.0 — 이름으로 일반 블루투스 오디오 안경을 자동 인식할지. 기본 켜짐.
-     * 켜 두면 그 기기도 안경처럼 통화(SCO/HFP) 연결로 잡고, 상태에 🎧 오디오 연결됨 으로 보여 준다.
-     */
-    public static boolean audioGlassesEnabled(Context context) {
-        return get(context).getBoolean("audio_glasses_enabled", true);
-    }
-
-    public static void setAudioGlassesEnabled(Context context, boolean value) {
-        get(context).edit().putBoolean("audio_glasses_enabled", value).apply();
-    }
-
-    /**
-     * 1.1.0 — 이름과 상관없이 연결된 블루투스 통화 기기를 모두 안경처럼 쓸지. 기본 꺼짐.
-     * 브랜드·모델명을 알아볼 수 없는 금테 안경을 쓸 때 사용자가 직접 켠다.
-     */
-    public static boolean audioGlassesForce(Context context) {
-        return get(context).getBoolean("audio_glasses_force", false);
-    }
-
-    public static void setAudioGlassesForce(Context context, boolean value) {
-        get(context).edit().putBoolean("audio_glasses_force", value).apply();
-    }
-
-    /**
-     * 1.1.0 — 일반 오디오 안경에서도 AI가 말하는 동안 마이크를 잠글지(에코 방지). 기본 켜짐.
-     * 끄면 이어폰처럼 풀듀플렉스로 다뤄 AI 말 중에도 말로 끊을 수 있다.
-     */
-    public static boolean audioGlassesEchoLock(Context context) {
-        return get(context).getBoolean("audio_glasses_echo_lock", true);
-    }
-
-    public static void setAudioGlassesEchoLock(Context context, boolean value) {
-        get(context).edit().putBoolean("audio_glasses_echo_lock", value).apply();
-    }
 }
