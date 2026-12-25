@@ -129,6 +129,22 @@
             android:exported="false"
             android:label="@string/guide_title" />
 
+        <!-- 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면·독립 서비스, 기존 기능과 분리) -->
+        <activity
+            android:name=".MeetingActivity"
+            android:exported="false"
+            android:label="@string/meeting_title" />
+
+        <activity
+            android:name=".MeetingDetailActivity"
+            android:exported="false"
+            android:label="@string/meeting_detail_title" />
+
+        <service
+            android:name=".MeetingRecordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <service
             android:name=".LiveSessionService"
             android:exported="false"

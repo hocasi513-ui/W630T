@@ -241,6 +241,16 @@
             android:text="@string/main_interpreter" />
     </LinearLayout>
 
+    <!-- 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면으로 진입) -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/meetingButton"
+        style="@style/W630T.Button.CardActive"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:layout_marginTop="10dp"
+        android:text="@string/main_meeting"
+        android:textSize="15sp" />
+
     <!-- ===== 1.0.0 — 메인 화면 인라인 안경 실시간 화면 카드 (평소 숨김 → 켜면 펼쳐짐) ===== -->
     <LinearLayout
         android:id="@+id/glassesLiveCard"

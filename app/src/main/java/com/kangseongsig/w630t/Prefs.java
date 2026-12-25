@@ -269,6 +269,16 @@ public final class Prefs {
         get(context).edit().putString("photo_model", value == null ? "" : value.trim()).apply();
     }
 
+    /** 1.0.3 — 회의록 정리에 마지막으로 성공한 Gemini 모델. 비어 있으면 기본 목록을 쓴다. */
+    public static String minutesModel(Context context) {
+        String value = get(context).getString("minutes_model", "");
+        return value == null ? "" : value.trim();
+    }
+
+    public static void setMinutesModel(Context context, String value) {
+        get(context).edit().putString("minutes_model", value == null ? "" : value.trim()).apply();
+    }
+
     /** 통역 화면에서 "폰 스피커로 강제"를 켜 두었는지. */
     public static boolean interpForceSpeaker(Context context) {
         return get(context).getBoolean("interp_force_speaker", false);

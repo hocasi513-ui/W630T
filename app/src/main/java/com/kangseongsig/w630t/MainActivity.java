@@ -311,6 +311,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        // 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면)
+        findViewById(R.id.meetingButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, MeetingActivity.class));
+            }
+        });
+
         findViewById(R.id.logButton).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
