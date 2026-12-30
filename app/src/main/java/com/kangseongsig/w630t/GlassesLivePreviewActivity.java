@@ -477,7 +477,7 @@ public class GlassesLivePreviewActivity extends AppCompatActivity
             showLiveNotice(getString(R.string.live_talk_wait_video));
             return;
         }
-        if (Prefs.apiKey(this).trim().isEmpty()) {
+        if (ApiModePrefs.activeKey(this).trim().isEmpty()) {
             // MainActivity 와 같은 안내 문구로 키를 먼저 입력하게 한다.
             showLiveNotice(getString(R.string.live_talk_no_key));
             return;

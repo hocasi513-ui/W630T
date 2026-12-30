@@ -77,12 +77,13 @@ public final class GeminiPhotoAsk {
     /** 사진과 질문을 보내고 답을 콜백으로 받는다(백그라운드 스레드에서 실행). */
     public static void ask(final Context context, final byte[] jpeg, final String question,
                            final Callback callback) {
-        final String apiKey = Prefs.apiKey(context);
+        // 1.0.4 — 선택된 API 모드의 키·모델 규칙(전용 키 없으면 기존 기본 키 폴백, 기본 동작 동일).
+        final String apiKey = ApiModePrefs.activeKey(context);
         if (apiKey.isEmpty()) {
             callback.onError("Gemini API 키가 없습니다. 설정에서 키를 입력해 주세요.");
             return;
         }
-        final String remembered = Prefs.photoModel(context);
+        final String remembered = ApiModePrefs.primaryModel(context, Prefs.photoModel(context));
 
         Thread worker = new Thread(new Runnable() {
             @Override

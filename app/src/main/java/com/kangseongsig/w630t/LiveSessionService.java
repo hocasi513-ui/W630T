@@ -819,7 +819,8 @@ public class LiveSessionService extends Service {
     };
 
     private void startSession(final boolean routeGlasses) {
-        String apiKey = Prefs.apiKey(this);
+        // 1.0.4 — 선택된 API 모드의 전용 키 우선, 없으면 기존 기본 키 폴백.
+        String apiKey = ApiModePrefs.activeKey(this);
         if (apiKey.isEmpty()) {
             // 시작 자체가 안 된 경우에는 호출 대기로 돌아가지 않는다(같은 오류 반복 방지).
             skipWakeRearm = true;
@@ -1095,7 +1096,7 @@ public class LiveSessionService extends Service {
         pendingModeNotice = notice;
         sessionReady = false;
         GeminiLiveClient fresh = new GeminiLiveClient(
-                Prefs.apiKey(this),
+                ApiModePrefs.activeKey(this),
                 Prefs.model(this),
                 buildPrompt(preset),
                 Prefs.voice(this),
@@ -2347,7 +2348,7 @@ public class LiveSessionService extends Service {
     private void startPhotoLiveAsk(String question) {
         final String ask = (question == null || question.trim().isEmpty())
                 ? PhotoAsk.DEFAULT_QUESTION : question.trim();
-        if (Prefs.apiKey(this).isEmpty()) {
+        if (ApiModePrefs.activeKey(this).isEmpty()) {
             notifyError(getString(R.string.session_no_key));
             shutDownQuietly();
             return;

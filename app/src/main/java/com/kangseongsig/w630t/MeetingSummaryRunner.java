@@ -99,7 +99,8 @@ public final class MeetingSummaryRunner {
         record.error = "";
         MeetingStore.upsert(app, record);
 
-        String apiKey = Prefs.apiKey(app);
+        // 1.0.4 — 선택된 API 모드의 키(전용 키 우선, 없으면 기본 키 폴백)와 모델 순서를 쓴다.
+        String apiKey = ApiModePrefs.activeKey(app);
         if (apiKey == null || apiKey.trim().isEmpty()) {
             markError(app, recordId, context.getString(R.string.meeting_no_api_key));
             return;
@@ -124,7 +125,7 @@ public final class MeetingSummaryRunner {
         }
         MeetingMinutesClient.Outcome outcome = MeetingMinutesClient.summarize(transport,
                 apiKey, bytes, MeetingMinutesClient.AUDIO_MIME, record.id + ".m4a",
-                Prefs.minutesModel(app));
+                ApiModePrefs.primaryModel(app, Prefs.minutesModel(app)));
 
         MeetingRecord latest = MeetingStore.get(app, recordId);
         if (latest == null) {

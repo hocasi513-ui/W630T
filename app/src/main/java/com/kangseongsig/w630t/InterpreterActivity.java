@@ -318,7 +318,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     }
 
     private void startSession() {
-        if (Prefs.apiKey(this).isEmpty()) {
+        if (ApiModePrefs.activeKey(this).isEmpty()) {
             Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, SettingsActivity.class));
             return;

@@ -29,6 +29,10 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private static final String TAG = "SettingsActivity";
 
     private TextInputEditText keyInput;
+    /** 1.0.4 — 무료·유료 API 모드 선택과 모드별 선택 키. */
+    private Spinner apiModeSpinner;
+    private TextInputEditText freeKeyInput;
+    private TextInputEditText paidKeyInput;
     private Spinner modelSpinner;
     private EditText customModelInput;
     private EditText promptInput;
@@ -59,6 +63,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         AppExit.attach(this);
 
         keyInput = findViewById(R.id.keyInput);
+        apiModeSpinner = findViewById(R.id.apiModeSpinner);
+        freeKeyInput = findViewById(R.id.freeKeyInput);
+        paidKeyInput = findViewById(R.id.paidKeyInput);
         modelSpinner = findViewById(R.id.modelSpinner);
         customModelInput = findViewById(R.id.customModelInput);
         promptInput = findViewById(R.id.promptInput);
@@ -80,6 +87,17 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         wakeOptions = getResources().getStringArray(R.array.wake_word_presets);
         wakeIds = getResources().getStringArray(R.array.wake_word_ids);
         setupWakeSpinner();
+
+        // 1.0.4 — 무료·유료 API 모드 선택 + 모드별 선택 키(비워 두면 기본 키 사용).
+        if (apiModeSpinner != null) {
+            setupApiModeSpinner();
+        }
+        if (freeKeyInput != null) {
+            freeKeyInput.setText(ApiModePrefs.freeApiKey(this));
+        }
+        if (paidKeyInput != null) {
+            paidKeyInput.setText(ApiModePrefs.paidApiKey(this));
+        }
 
         keyInput.setText(Prefs.apiKey(this));
         promptInput.setText(Prefs.systemPrompt(this));
@@ -247,6 +265,22 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         }
     }
 
+    /** 1.0.4 — 무료 API / 유료 API 모드 선택 스피너. */
+    private void setupApiModeSpinner() {
+        String[] modes = getResources().getStringArray(R.array.api_modes);
+        ArrayAdapter<String> adapter;
+        try {
+            adapter = new ArrayAdapter<>(this,
+                    R.layout.item_spinner_selected, android.R.id.text1, modes);
+            adapter.setDropDownViewResource(R.layout.item_spinner_dropdown);
+        } catch (Throwable error) {
+            Log.e(TAG, "API 모드 목록을 만들지 못했습니다", error);
+            adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, modes);
+        }
+        apiModeSpinner.setAdapter(adapter);
+        apiModeSpinner.setSelection(ApiModePrefs.isPaid(this) ? 1 : 0);
+    }
+
     private void save() {
         String key = keyInput.getText() == null ? "" : keyInput.getText().toString().trim();
         if (key.isEmpty()) {
@@ -297,6 +331,23 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         Prefs.setApiKey(this, key);
         Prefs.setModel(this, model);
         Prefs.setSystemPrompt(this, prompt);
+
+        // 1.0.4 — 무료·유료 API 모드와 모드별 선택 키(비워 두면 위 기본 키로 폴백).
+        if (freeKeyInput != null) {
+            String freeKey = freeKeyInput.getText() == null
+                    ? "" : freeKeyInput.getText().toString().trim();
+            ApiModePrefs.setFreeApiKey(this, freeKey);
+        }
+        if (paidKeyInput != null) {
+            String paidKey = paidKeyInput.getText() == null
+                    ? "" : paidKeyInput.getText().toString().trim();
+            ApiModePrefs.setPaidApiKey(this, paidKey);
+        }
+        if (apiModeSpinner != null) {
+            int modePos = apiModeSpinner.getSelectedItemPosition();
+            ApiModePrefs.setMode(this, modePos == 1
+                    ? ApiModePrefs.MODE_PAID : ApiModePrefs.MODE_FREE);
+        }
         Prefs.setWakeWordSelection(this, wakeId, wakeCustom);
         Prefs.setRouteGlasses(this, routeGlassesSwitch.isChecked());
         Prefs.setReadNotifications(this, readNotificationsSwitch.isChecked());

@@ -30,13 +30,11 @@
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
-    <!-- 0.9.0 — Android 12(API 31~32)의 Wi-Fi Direct 는 ACCESS_FINE_LOCATION 이 필요해 상한을 32 로 올렸다 -->
-    <uses-permission
-        android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="32" />
+    <!-- 0.9.0 — Android 12(API 31~32)의 Wi-Fi Direct 는 ACCESS_FINE_LOCATION 이 필요해 상한을 32 로 올렸다.
+         1.0.4 — 🧭 주변 · 길 안내·주차 위치 기능이 Android 13 이상에서도 위치를 써야 해서 상한을 뺐다.
+         런타임 위치 권한은 앱 시작이 아니라 NearbyActivity(주변·길 안내 화면)에서만 묻는다. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Android 12 이상 -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
@@ -74,6 +72,10 @@
     <!-- 0.9.0 — 안경 실시간 화면(베타)의 Wi-Fi Direct. 없으면 Wi-Fi Direct 로만 열린다 -->
     <uses-feature
         android:name="android.hardware.wifi.direct"
+        android:required="false" />
+    <!-- 1.0.4 — 주변·길 안내는 선택 기능이라 위치 하드웨어를 필수로 선언하지 않는다 -->
+    <uses-feature
+        android:name="android.hardware.location"
         android:required="false" />
 
     <!-- 0.8.1 — 안경 Wi-Fi 사진 가져오기는 안경의 로컬 HTTP 서버(http://192.168.4.1 등)와
@@ -139,6 +141,12 @@
             android:name=".MeetingDetailActivity"
             android:exported="false"
             android:label="@string/meeting_detail_title" />
+
+        <!-- 1.0.4 — 🧭 주변 · 길 안내 + 주차 위치 기억 (독립 화면, 위치 권한은 이 화면에서만 요청) -->
+        <activity
+            android:name=".NearbyActivity"
+            android:exported="false"
+            android:label="@string/nearby_title" />
 
         <service
             android:name=".MeetingRecordService"

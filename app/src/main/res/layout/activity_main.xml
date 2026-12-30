@@ -29,6 +29,17 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <!-- 1.0.4 — 무료·유료 API 원클릭 전환 배지([무료 API] ↔ [유료 API]) -->
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/apiModeButton"
+            style="@style/W630T.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/api_mode_free"
+            android:textSize="12sp" />
+
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"
@@ -249,6 +260,16 @@
         android:layout_height="54dp"
         android:layout_marginTop="10dp"
         android:text="@string/main_meeting"
+        android:textSize="15sp" />
+
+    <!-- 1.0.4 — 🧭 주변 · 길 안내 + 주차 위치 기억 (독립 화면으로 진입) -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/nearbyButton"
+        style="@style/W630T.Button.CardActive"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:layout_marginTop="10dp"
+        android:text="@string/main_nearby"
         android:textSize="15sp" />
 
     <!-- ===== 1.0.0 — 메인 화면 인라인 안경 실시간 화면 카드 (평소 숨김 → 켜면 펼쳐짐) ===== -->

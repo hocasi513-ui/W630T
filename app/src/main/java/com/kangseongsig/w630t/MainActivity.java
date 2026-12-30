@@ -74,6 +74,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button wifiClearButton;
     /** 1.0.0 — 2열 액션 카드의 [📡 안경 실시간 화면]. */
     private Button glassesLiveButton;
+    /** 1.0.4 — 무료·유료 API 원클릭 전환 배지([무료 API] ↔ [유료 API]). */
+    private Button apiModeButton;
     /** 1.0.0 — 메인 화면 인라인 안경 실시간 영상 카드(평소 GONE). */
     private View glassesLiveCard;
     private SurfaceView glassesLiveSurface;
@@ -141,6 +143,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         glassesLiveAskButton = findViewById(R.id.glassesLiveAskButton);
         glassesLiveStopButton = findViewById(R.id.glassesLiveStopButton);
         glassesLiveRetryButton = findViewById(R.id.glassesLiveRetryButton);
+        apiModeButton = findViewById(R.id.apiModeButton);
         glassesLive = new GlassesLiveController(this, glassesLiveSurface, glassesLiveHost);
         if (glassesLiveSurface != null) {
             glassesLiveSurface.getHolder().addCallback(glassesLive);
@@ -285,6 +288,25 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        // 1.0.4 — 무료·유료 API 원클릭 전환 배지(탭 한 번으로 전환).
+        if (apiModeButton != null) {
+            apiModeButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleApiMode();
+                }
+            });
+        }
+        updateApiModeBadge();
+
+        // 1.0.4 — 🧭 주변 · 길 안내 + 주차 위치 기억 (독립 화면, 위치 권한은 그 화면에서만 묻는다).
+        findViewById(R.id.nearbyButton).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, NearbyActivity.class));
+            }
+        });
+
         findViewById(R.id.checkButton).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -375,6 +397,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             presetSpinner.setSelection(Prefs.preset(this));
         }
         updateInterpreterButton();
+        updateApiModeBadge();
         // 대화가 이미 끝났는데 켜짐으로 남아 있으면 정리하고, 대화 중이면 다시 켠다.
         if (Prefs.phoneCamera(this) && !LiveSessionService.isRunning()) {
             Prefs.setPhoneCamera(this, false);
@@ -441,6 +464,29 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             glassesBle.destroy();
         }
         super.onDestroy();
+    }
+
+    /** 1.0.4 — 현재 API 모드 배지([무료 API] ↔ [유료 API])를 갱신한다. */
+    void updateApiModeBadge() {
+        if (apiModeButton == null) {
+            return;
+        }
+        apiModeButton.setText(ApiModePrefs.isPaid(this)
+                ? R.string.api_mode_paid : R.string.api_mode_free);
+        apiModeButton.setContentDescription(getString(R.string.api_mode_toggle_desc));
+    }
+
+    /** 1.0.4 — 배지를 눌러 무료 ↔ 유료 API 모드를 한 번에 바꾼다. */
+    void toggleApiMode() {
+        String mode = ApiModePrefs.toggleMode(this);
+        updateApiModeBadge();
+        boolean paid = ApiModePrefs.MODE_PAID.equals(mode);
+        String message = getString(paid ? R.string.api_mode_switched_paid
+                : R.string.api_mode_switched_free);
+        if (!ApiModePrefs.hasModeKey(this, mode)) {
+            message = message + " " + getString(R.string.api_mode_using_base_key);
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     /** 자유 대화 · 통역 · 운전(짧게) 모드 선택. 다음 대화 시작부터 적용된다. */
@@ -1077,7 +1123,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
      *                               안경 실시간 화면에서 자동으로 시작할 때는 메인 화면을 유지하도록 false.
      */
     private void startLive(boolean openInterpreterIfNeeded) {
-        if (Prefs.apiKey(this).isEmpty()) {
+        if (ApiModePrefs.activeKey(this).isEmpty()) {
             Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, SettingsActivity.class));
             return;
@@ -1164,7 +1210,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         // 0.8.8 — 대화가 꺼져 있으면: 안경 사진을 먼저 찍고(깨끗한 BLE), 사진이 오면
         // Gemini Live 대화를 열어 그 대화에 사진을 묻는다. 답을 들은 뒤에도 말로 계속
         // 이어서 물어볼 수 있고, Live 연결이 안 되면 서비스가 REST 답변으로 폴백한다.
-        if (Prefs.apiKey(this).isEmpty()) {
+        if (ApiModePrefs.activeKey(this).isEmpty()) {
             photoStageText.setText(R.string.photo_live_no_key);
             Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, SettingsActivity.class));
@@ -1283,7 +1329,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
             return;
         }
-        if (Prefs.apiKey(this).trim().isEmpty()) {
+        if (ApiModePrefs.activeKey(this).trim().isEmpty()) {
             // 라이브 대화를 자동으로 함께 시작해야 하므로 API 키가 먼저 있어야 한다.
             Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
             startActivity(new Intent(this, SettingsActivity.class));
