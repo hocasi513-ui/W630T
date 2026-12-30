@@ -44,7 +44,7 @@ public class ApiModePrefsTest {
         assertEquals("base-key", ApiModePrefs.activeKey(app));
         assertFalse(ApiModePrefs.hasModeKey(app, ApiModePrefs.MODE_FREE));
         assertEquals(ApiModePrefs.DEFAULT_FREE_MODEL, ApiModePrefs.activeModel(app));
-        assertEquals("gemini-2.5-flash", ApiModePrefs.activeModel(app));
+        assertEquals("gemini-3.5-flash-lite", ApiModePrefs.activeModel(app));
     }
 
     @Test
@@ -95,10 +95,10 @@ public class ApiModePrefsTest {
     }
 
     @Test
-    public void modelsDefaultToFlashAndProAndCustomOverridesApply() {
-        assertEquals("gemini-2.5-flash", ApiModePrefs.freeModel(app));
+    public void modelsDefaultToFlashLiteAndProAndCustomOverridesApply() {
+        assertEquals("gemini-3.5-flash-lite", ApiModePrefs.freeModel(app));
         assertEquals("gemini-2.5-pro", ApiModePrefs.paidModel(app));
-        assertEquals("gemini-2.5-flash", ApiModePrefs.modelForMode(app, ApiModePrefs.MODE_FREE));
+        assertEquals("gemini-3.5-flash-lite", ApiModePrefs.modelForMode(app, ApiModePrefs.MODE_FREE));
         assertEquals("gemini-2.5-pro", ApiModePrefs.modelForMode(app, ApiModePrefs.MODE_PAID));
 
         ApiModePrefs.setMode(app, ApiModePrefs.MODE_PAID);
@@ -115,26 +115,30 @@ public class ApiModePrefsTest {
     }
 
     @Test
-    public void orderedModelsPutsChosenModelFirstThenFlashFallbacks() {
+    public void orderedModelsPutsChosenModelFirstThenFlashLiteFallbacks() {
         List<String> free = ApiModePrefs.orderedModels(app);
-        assertEquals("gemini-2.5-flash", free.get(0));
-        assertEquals(3, free.size());
-        assertTrue(free.contains("gemini-2.0-flash"));
+        assertEquals("gemini-3.5-flash-lite", free.get(0));
+        assertEquals(5, free.size());
+        assertTrue(free.contains("gemini-3.1-flash-lite"));
+        assertTrue(free.contains("gemini-3.8-flash"));
         assertTrue(free.contains("gemini-flash-latest"));
+        assertTrue(free.contains("gemini-2.5-flash-lite"));
+        assertFalse("종료된 2.5 Flash 는 넣지 않는다", free.contains("gemini-2.5-flash"));
+        assertFalse("2.0 Flash 는 넣지 않는다", free.contains("gemini-2.0-flash"));
 
         ApiModePrefs.setMode(app, ApiModePrefs.MODE_PAID);
         List<String> paid = ApiModePrefs.orderedModels(app);
         assertEquals("gemini-2.5-pro", paid.get(0));
-        assertEquals("gemini-2.5-flash", paid.get(1));
-        assertEquals(4, paid.size());
+        assertEquals("gemini-3.5-flash-lite", paid.get(1));
+        assertEquals(6, paid.size());
     }
 
     @Test
     public void primaryModelKeepsRememberedInFreeModeButNotPaidModel() {
         assertEquals("gemini-2.0-flash", ApiModePrefs.primaryModel(app, "gemini-2.0-flash"));
-        assertEquals("gemini-2.5-flash", ApiModePrefs.primaryModel(app, ""));
+        assertEquals("gemini-3.5-flash-lite", ApiModePrefs.primaryModel(app, ""));
         // 유료 모드에서 성공해 기억된 Pro 모델은 무료 모드에서 앞에 두지 않는다.
-        assertEquals("gemini-2.5-flash", ApiModePrefs.primaryModel(app, "gemini-2.5-pro"));
+        assertEquals("gemini-3.5-flash-lite", ApiModePrefs.primaryModel(app, "gemini-2.5-pro"));
         // 유료 모드에서는 무료 모델 기억과 상관없이 유료 모델을 쓴다.
         ApiModePrefs.setMode(app, ApiModePrefs.MODE_PAID);
         assertEquals("gemini-2.5-pro", ApiModePrefs.primaryModel(app, "gemini-2.0-flash"));

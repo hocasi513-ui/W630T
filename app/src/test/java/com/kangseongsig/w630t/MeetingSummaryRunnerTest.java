@@ -171,7 +171,9 @@ public class MeetingSummaryRunnerTest {
         assertEquals("할 일", record.minutes.actionItems.get(0));
         assertEquals("전체", record.minutes.fullNotes);
         assertTrue(record.summarizedAt > 0L);
-        assertEquals("gemini-2.5-flash", Prefs.minutesModel(app));
+        // 1.0.5 — 무료 모드 기본 모델(무료 500 RPD Flash-Lite)로 기억된다.
+        assertEquals(ApiModePrefs.DEFAULT_FREE_MODEL, Prefs.minutesModel(app));
+        assertEquals("gemini-3.5-flash-lite", Prefs.minutesModel(app));
 
         ShadowNotificationManager manager = Shadows.shadowOf(
                 (NotificationManager) app.getSystemService(NotificationManager.class));

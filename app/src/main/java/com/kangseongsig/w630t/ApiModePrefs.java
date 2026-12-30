@@ -16,8 +16,8 @@ import java.util.List;
  *   <li>기본 모드는 {@link #MODE_FREE} (무료 API).</li>
  *   <li>모드별 전용 키가 비어 있으면 기존 기본 키({@link Prefs#apiKey(Context)})로 폴백한다.
  *       그래서 예전에 단일 키만 넣어 두었던 폰에서도 아무 설정 없이 그대로 동작한다.</li>
- *   <li>무료 모드 기본 모델은 {@value #DEFAULT_FREE_MODEL}(가벼운 Flash), 유료 모드 기본 모델은
- *       {@value #DEFAULT_PAID_MODEL}(고성능 Pro). 모델명을 직접 저장하면 그 값을 우선 쓴다.</li>
+ *   <li>무료 모드 기본 모델은 {@value #DEFAULT_FREE_MODEL}(1.0.5 — 무료 500 RPD 인 Flash-Lite),
+ *       유료 모드 기본 모델은 {@value #DEFAULT_PAID_MODEL}(고성능 Pro). 모델명을 직접 저장하면 그 값을 우선 쓴다.</li>
  *   <li>실시간 음성 대화 모델({@link Prefs#model(Context)}, gemini-3.8-live·직접 입력)은 건드리지 않는다.</li>
  * </ul>
  */
@@ -26,8 +26,12 @@ public final class ApiModePrefs {
     public static final String MODE_FREE = "free";
     public static final String MODE_PAID = "paid";
 
-    /** 무료 API 모드의 기본 REST 모델(가볍고 빠른 Flash). */
-    public static final String DEFAULT_FREE_MODEL = "gemini-2.5-flash";
+    /**
+     * 1.0.5 — 무료 API 모드의 기본 REST 모델.
+     * 2026-12 현재 gemini-2.5-flash 는 종료되어 gemini-3.5-flash-lite 로 자동 연결되므로,
+     * 무료 티어 일 500회·15 RPM 인 최신 Flash-Lite 를 이름으로 직접 쓴다.
+     */
+    public static final String DEFAULT_FREE_MODEL = "gemini-3.5-flash-lite";
     /** 유료 API 모드의 기본 REST 모델(고성능 Pro). */
     public static final String DEFAULT_PAID_MODEL = "gemini-2.5-pro";
 
@@ -149,7 +153,7 @@ public final class ApiModePrefs {
      * 선택된 모드 규칙을 적용한다.
      * <ul>
      *   <li>유료 모드: 유료 모델(기본 gemini-2.5-pro)을 쓴다.</li>
-     *   <li>무료 모드: 기억해 둔 모델이 있고 유료 모델이 아니면 그것을, 아니면 무료 모델(기본 gemini-2.5-flash)을 쓴다.</li>
+     *   <li>무료 모드: 기억해 둔 모델이 있고 유료 모델이 아니면 그것을, 아니면 무료 모델(기본 gemini-3.5-flash-lite)을 쓴다.</li>
      * </ul>
      */
     public static String primaryModel(Context context, String remembered) {
@@ -165,16 +169,19 @@ public final class ApiModePrefs {
 
     /**
      * 모델이 없거나 한도·혼잡으로 실패할 때 차례로 시도할 모델 목록.
-     * 앞에 선택된 모드의 주 모델이 오고, 뒤에 검증된 Flash 계열이 이어진다(중복은 제거).
+     * 앞에 선택된 모드의 주 모델이 오고, 뒤에 1.0.5 기준 무료 티어에서 동작하는 최신 Flash 계열이
+     * 이어진다(중복은 제거). 2.5 Flash·2.0 Flash 는 종료되어 더 이상 넣지 않는다.
      */
     public static List<String> orderedModels(Context context) {
         String primary = activeModel(context);
         List<String> out = new ArrayList<>();
         addModel(out, primary);
         addModel(out, freeModel(context));
-        addModel(out, "gemini-2.5-flash");
-        addModel(out, "gemini-2.0-flash");
+        addModel(out, "gemini-3.5-flash-lite");
+        addModel(out, "gemini-3.1-flash-lite");
+        addModel(out, "gemini-3.8-flash");
         addModel(out, "gemini-flash-latest");
+        addModel(out, "gemini-2.5-flash-lite");
         return out;
     }
 

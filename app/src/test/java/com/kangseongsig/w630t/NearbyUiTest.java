@@ -345,7 +345,7 @@ public class NearbyUiTest {
     // ---- 질문 → Gemini → 답변 ----
 
     @Test
-    public void askSendsLocationQuestionAndShowsGroundedAnswer() throws Exception {
+    public void askInFreeModeSendsNoSearchToolAndShowsAnswer() throws Exception {
         grantLocation();
         setLastKnown(37.5665, 126.9780, 12f, 1000L);
         FakeTransport transport = new FakeTransport()
@@ -362,22 +362,79 @@ public class NearbyUiTest {
 
         assertEquals("근처 GS칼텍스가 가장 가깝고 쌉니다.",
                 ((TextView) activity.findViewById(R.id.nearbyAnswerText)).getText().toString());
-        assertEquals(app.getString(R.string.nearby_status_answer_grounded),
+        // 1.0.5 — 무료 모드는 Google 검색 도구 없이 일반 요청이라 grounded 표시가 붙지 않는다.
+        assertEquals(app.getString(R.string.nearby_status_answer),
                 ((TextView) activity.findViewById(R.id.nearbyStatusText)).getText().toString());
         assertTrue(activity.findViewById(R.id.nearbyAskButton).isEnabled());
 
         assertEquals(1, transport.urls.size());
-        assertTrue(transport.urls.get(0).contains("/models/gemini-2.5-flash:generateContent?key=test-key"));
+        assertTrue(transport.urls.get(0).contains("/models/gemini-3.5-flash-lite:generateContent?key=test-key"));
         String sent = transport.bodies.get(0);
+        assertFalse("무료 모드 요청에는 google_search 도구가 없어야 한다", sent.contains("google_search"));
         assertTrue(sent.contains("37.56650"));
         assertTrue(sent.contains("126.97800"));
         assertTrue(sent.contains("가장 가까운 싼 주유소"));
-        assertTrue(sent.contains("google_search"));
 
         TextToSpeech tts = ShadowTextToSpeech.getLastTextToSpeechInstance();
         assertNotNull(tts);
         assertEquals("근처 GS칼텍스가 가장 가깝고 쌉니다.",
                 Shadows.shadowOf(tts).getLastSpokenText());
+    }
+
+    @Test
+    public void paidModeTriesGoogleSearchAndFallsBackToPlainOn429() throws Exception {
+        Prefs.setApiKey(app, "base-key");
+        ApiModePrefs.setPaidApiKey(app, "paid-key");
+        ApiModePrefs.setMode(app, ApiModePrefs.MODE_PAID);
+        grantLocation();
+        setLastKnown(37.5665, 126.9780, 12f, 1000L);
+        JSONObject violation = new JSONObject()
+                .put("quotaMetric", "generativelanguage.googleapis.com/grounding_with_google_search_requests")
+                .put("quotaValue", "0");
+        String quota = new JSONObject().put("error", new JSONObject()
+                .put("code", 429)
+                .put("message", "Quota exceeded for google_search_requests")
+                .put("details", new JSONArray().put(new JSONObject()
+                        .put("violations", new JSONArray().put(violation))))).toString();
+        FakeTransport transport = new FakeTransport()
+                .reply(429, quota)
+                .reply(200, successBody("유료 모드 일반 답변", false));
+        NearbyActivity.transportOverride = transport;
+
+        nearbyController = Robolectric.buildActivity(NearbyActivity.class).setup();
+        idleMain();
+        NearbyActivity activity = nearbyController.get();
+        ((EditText) activity.findViewById(R.id.nearbyQuestionInput)).setText("주변 주유소");
+        activity.findViewById(R.id.nearbyAskButton).performClick();
+
+        assertEquals("유료 모드 일반 답변",
+                ((TextView) activity.findViewById(R.id.nearbyAnswerText)).getText().toString());
+        assertEquals(2, transport.urls.size());
+        // 다른 모델로 넘어가지 않고 같은 모델에 도구 없이 다시 시도한다.
+        assertEquals(transport.urls.get(0), transport.urls.get(1));
+        assertTrue(transport.urls.get(0).contains("/models/gemini-2.5-pro:generateContent?key=paid-key"));
+        assertTrue(transport.bodies.get(0).contains("google_search"));
+        assertFalse(transport.bodies.get(1).contains("google_search"));
+    }
+
+    @Test
+    public void paidModeShowsGroundedStatusWhenSearchToolResultHasGrounding() throws Exception {
+        ApiModePrefs.setMode(app, ApiModePrefs.MODE_PAID);
+        grantLocation();
+        setLastKnown(37.5665, 126.9780, 12f, 1000L);
+        FakeTransport transport = new FakeTransport()
+                .reply(200, successBody("근처 GS칼텍스가 가장 가깝고 쌉니다.", true));
+        NearbyActivity.transportOverride = transport;
+
+        nearbyController = Robolectric.buildActivity(NearbyActivity.class).setup();
+        idleMain();
+        NearbyActivity activity = nearbyController.get();
+        ((EditText) activity.findViewById(R.id.nearbyQuestionInput)).setText("주변 주유소");
+        activity.findViewById(R.id.nearbyAskButton).performClick();
+
+        assertEquals(app.getString(R.string.nearby_status_answer_grounded),
+                ((TextView) activity.findViewById(R.id.nearbyStatusText)).getText().toString());
+        assertTrue(transport.bodies.get(0).contains("google_search"));
     }
 
     @Test
@@ -425,6 +482,7 @@ public class NearbyUiTest {
         activity.findViewById(R.id.nearbyAskButton).performClick();
 
         assertTrue(transport.urls.get(0).contains("/models/gemini-2.5-pro:generateContent?key=paid-key"));
+        assertTrue(transport.bodies.get(0).contains("google_search"));
         assertEquals("유료 모드 답변",
                 ((TextView) activity.findViewById(R.id.nearbyAnswerText)).getText().toString());
     }
@@ -446,17 +504,18 @@ public class NearbyUiTest {
         ((EditText) activity.findViewById(R.id.nearbyQuestionInput)).setText("주변 주유소");
         activity.findViewById(R.id.nearbyAskButton).performClick();
 
-        assertTrue(transport.urls.get(0).contains("/models/gemini-2.5-flash:generateContent?key=free-key"));
+        assertTrue(transport.urls.get(0).contains("/models/gemini-3.5-flash-lite:generateContent?key=free-key"));
+        assertFalse(transport.bodies.get(0).contains("google_search"));
     }
 
     @Test
     public void askShowsErrorWhenAllModelsFail() throws Exception {
         grantLocation();
         setLastKnown(37.5665, 126.9780, 12f, 1000L);
-        FakeTransport transport = new FakeTransport()
-                .reply(503, "{\"error\":{\"message\":\"busy\"}}")
-                .reply(503, "{\"error\":{\"message\":\"busy\"}}")
-                .reply(503, "{\"error\":{\"message\":\"busy\"}}");
+        FakeTransport transport = new FakeTransport();
+        for (int i = 0; i < NearbyGuideClient.FALLBACK_MODELS.length; i++) {
+            transport.reply(503, "{\"error\":{\"message\":\"busy\"}}");
+        }
         NearbyActivity.transportOverride = transport;
 
         nearbyController = Robolectric.buildActivity(NearbyActivity.class).setup();

@@ -499,13 +499,17 @@ public class NearbyActivity extends AppCompatActivity {
 
         final String key = apiKey.trim();
         final String model = ApiModePrefs.activeModel(this);
+        // 1.0.5 — Google 검색 연결 도구(google_search)는 유료 모드에서만 시도한다.
+        // 무료 모드에서 도구를 붙이면 무료 티어 grounding 할당량 0 때문에 첫 요청부터 HTTP 429가 난다.
+        final boolean searchGrounding = ApiModePrefs.isPaid(this);
         final double lat = location.getLatitude();
         final double lon = location.getLongitude();
         final double accuracy = location.hasAccuracy() ? location.getAccuracy() : 0.0;
 
         NearbyGuideClient.Transport override = transportOverride;
         if (override != null) {
-            handleOutcome(NearbyGuideClient.ask(override, key, model, lat, lon, accuracy, question));
+            handleOutcome(NearbyGuideClient.ask(override, key, model, lat, lon, accuracy, question,
+                    searchGrounding));
             return;
         }
         final Handler main = new Handler(Looper.getMainLooper());
@@ -514,7 +518,7 @@ public class NearbyActivity extends AppCompatActivity {
             public void run() {
                 final NearbyGuideClient.Outcome outcome = NearbyGuideClient.ask(
                         new NearbyGuideClient.OkHttpTransport(NearbyGuideClient.createHttpClient()),
-                        key, model, lat, lon, accuracy, question);
+                        key, model, lat, lon, accuracy, question, searchGrounding);
                 main.post(new Runnable() {
                     @Override
                     public void run() {
