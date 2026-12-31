@@ -193,6 +193,11 @@ public class LiveSessionService extends Service {
 
     // ---- 대면 통역 상태 ----
     private volatile boolean interpreterMode = false;
+    /**
+     * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용). 통역 모드에서 켜면 상대 말을 이어폰으로 텀 없이
+     * 한국어로 동시통역한다. 출력은 언제나 내 귀(routeForCounterpart=false), 이어폰이면 풀듀플렉스 상시 수신.
+     */
+    private volatile boolean simultaneousMode = false;
     private volatile boolean forceSpeaker = false;
     /** 지금 나가는 소리가 상대용(외국어, 폰 스피커)인지. false 면 내 귀(한국어, 안경). */
     private volatile boolean routeForCounterpart = false;
@@ -844,7 +849,9 @@ public class LiveSessionService extends Service {
         lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
         pendingStopStatus = null;
         interpreterMode = Prefs.preset(this) == 1;
-        forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
+        simultaneousMode = interpreterMode && Prefs.interpSimultaneous(this);
+        // 1.0.6 — 동시통역은 언제나 내 귀(이어폰)로만 내보내므로 폰 스피커 강제를 쓰지 않는다.
+        forceSpeaker = interpreterMode && !simultaneousMode && Prefs.interpForceSpeaker(this);
         status(getString(R.string.status_connecting), true);
 
         // 0.7.2 — 경로 결정(오디오 모드·기기)을 **먼저** 끝낸다.
@@ -939,6 +946,7 @@ public class LiveSessionService extends Service {
                 prompt,
                 Prefs.voice(this),
                 Prefs.voiceCommands(this),
+                simultaneousMode,   // 1.0.6 — 동시통역일 때만 저지연 말 끝 감지(VAD)를 켠다
                 new GatedListener(generation));
 
         applyOutputRoute();
@@ -961,7 +969,8 @@ public class LiveSessionService extends Service {
     private String promptForPreset(int preset) {
         switch (preset) {
             case 1:
-                return interpreterPrompt(this);
+                // 1.0.6 — 동시통역(듣기 전용)이면 전용 프롬프트, 아니면 기존 대면 양방향 프롬프트.
+                return simultaneousMode ? simultaneousPrompt(this) : interpreterPrompt(this);
             case 2:
                 return getString(R.string.preset_prompt_drive);
             default:
@@ -980,6 +989,16 @@ public class LiveSessionService extends Service {
     }
 
     /**
+     * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 시스템 프롬프트.
+     * 문장이 끝나기를 기다리지 않고 2~4단어·짧은 절 단위로 바로 한국어 통역만 이어서 말하고,
+     * 한국어가 들리면 조용히 넘기게 한다. 상대 언어 선택({@link InterpLanguage#simultaneousRule})을 붙인다.
+     */
+    static String simultaneousPrompt(Context context) {
+        return context.getString(R.string.preset_prompt_simultaneous)
+                + "\n\n" + InterpLanguage.simultaneousRule(Prefs.interpLanguage(context));
+    }
+
+    /**
      * 이번 세션에 보낼 시스템 프롬프트. 모드별 성격 프롬프트 뒤에
      * 음성 명령(모드 바꾸기·화면 열기·끝내기) 안내를 붙인다.
      * 음성 명령을 끈 사용자에게는 도구도 보내지 않으므로 안내도 붙이지 않는다.
@@ -995,6 +1014,10 @@ public class LiveSessionService extends Service {
     private String presetName() {
         String[] presets = getResources().getStringArray(R.array.presets);
         int index = Prefs.preset(this);
+        // 1.0.6 — 동시통역(듣기 전용) 중에는 상태·알림에 그 이름을 보여 준다.
+        if (index == 1 && simultaneousMode) {
+            return getString(R.string.simul_mode_name);
+        }
         return (index >= 0 && index < presets.length) ? presets[index] : presets[0];
     }
 
@@ -1068,6 +1091,22 @@ public class LiveSessionService extends Service {
         }
     }
 
+    /**
+     * 1.0.6 — 🎧 이어폰 동시통역 켜기/끄기. 설정에 저장하고, 통역 세션 중이면 새 프롬프트와
+     * 저지연 VAD 설정으로 바로 다시 연결한다(안내문 없이 조용히).
+     */
+    public void setSimultaneous(boolean on) {
+        Prefs.setInterpSimultaneous(this, on);
+        if (running && interpreterMode) {
+            restartForPreset(1, null);
+        }
+    }
+
+    /** 1.0.6 — 지금 통역 세션이 동시통역(듣기 전용)으로 도는지. */
+    public boolean isSimultaneous() {
+        return simultaneousMode;
+    }
+
     /** 0.7.6 — 안내문(notice)을 따로 정할 수 있게 분리한 재연결. notice 가 null 이면 안내를 보내지 않는다. */
     private void restartForPreset(int preset, String notice) {
         GeminiLiveClient oldClient = client;
@@ -1082,7 +1121,9 @@ public class LiveSessionService extends Service {
         resetStateForRestart();
 
         interpreterMode = preset == 1;
-        forceSpeaker = interpreterMode && Prefs.interpForceSpeaker(this);
+        simultaneousMode = interpreterMode && Prefs.interpSimultaneous(this);
+        // 1.0.6 — 동시통역은 언제나 내 귀(이어폰)로만 내보내므로 폰 스피커 강제를 쓰지 않는다.
+        forceSpeaker = interpreterMode && !simultaneousMode && Prefs.interpForceSpeaker(this);
         AudioRouter activeRouter = router;
         if (activeRouter != null) {
             activeRouter.setForceSpeaker(forceSpeaker);
@@ -1101,6 +1142,7 @@ public class LiveSessionService extends Service {
                 buildPrompt(preset),
                 Prefs.voice(this),
                 Prefs.voiceCommands(this),
+                simultaneousMode,   // 1.0.6 — 동시통역일 때만 저지연 VAD 설정을 보낸다
                 new GatedListener(generation));
         client = fresh;
         applyOutputRoute();
@@ -1121,6 +1163,10 @@ public class LiveSessionService extends Service {
     private String noticeForPreset(int preset) {
         switch (preset) {
             case 1:
+                if (simultaneousMode) {
+                    return "시스템 알림: 지금 대화 모드가 이어폰 동시통역(듣기 전용)으로 바뀌었습니다. "
+                            + "이 문장을 통역하지 말고 성식 님에게만 한국어로 '이어폰 동시통역으로 바뀌었습니다'라고 짧게 말하세요.";
+                }
                 return "시스템 알림: 지금 대화 모드가 한국어↔외국어 대면 통역으로 바뀌었습니다. "
                         + "이 문장을 통역하지 말고 성식 님에게만 한국어로 '통역 모드로 바뀌었습니다'라고 짧게 말하세요.";
             case 2:
@@ -1438,6 +1484,10 @@ public class LiveSessionService extends Service {
      * 폰 스피커(미디어 경로) 소리가 작게 들리는 기기에서 쓰는 수동 스위치.
      */
     public void setForceSpeaker(boolean on) {
+        // 1.0.6 — 동시통역은 언제나 내 귀(이어폰)로만 내보내므로 폰 스피커 강제를 받지 않는다.
+        if (simultaneousMode) {
+            on = false;
+        }
         forceSpeaker = on;
         Prefs.setInterpForceSpeaker(this, on);
         AudioRouter activeRouter = router;
@@ -1832,10 +1882,13 @@ public class LiveSessionService extends Service {
             translatedText.setLength(0);
         }
         heardText.append(text);
-        Boolean korean = LangDetect.isKoreanOrNull(heardText.toString());
-        if (korean != null && !modelSpeaking) {
-            // 내가 한국어로 말했으면 번역은 외국어 → 상대에게(폰 스피커)
-            setRouteForCounterpart(korean);
+        if (!simultaneousMode) {
+            // 1.0.6 — 동시통역(듣기 전용)은 상대가 무엇을 말하든 항상 내 귀(한국어)로만 내보낸다.
+            Boolean korean = LangDetect.isKoreanOrNull(heardText.toString());
+            if (korean != null && !modelSpeaking) {
+                // 내가 한국어로 말했으면 번역은 외국어 → 상대에게(폰 스피커)
+                setRouteForCounterpart(korean);
+            }
         }
         dispatchInterpreter(false);
     }
@@ -1843,7 +1896,7 @@ public class LiveSessionService extends Service {
     /** 출력 자막 언어로 실제 번역문의 방향을 확인하고, 다르면 바로 바꾼다. */
     private void handleInterpreterOutput(String text) {
         translatedText.append(text);
-        if (!outputRouteLocked) {
+        if (!simultaneousMode && !outputRouteLocked) {
             Boolean korean = LangDetect.confidentKoreanOrNull(translatedText.toString());
             if (korean != null) {
                 outputRouteLocked = true;
@@ -1868,14 +1921,19 @@ public class LiveSessionService extends Service {
         if (engine == null) {
             return;
         }
-        if (forceSpeaker) {
+        if (simultaneousMode) {
+            // 1.0.6 — 동시통역(듣기 전용): 상대 말의 한국어 번역을 언제나 내 귀(통화 경로 =
+            // 안경/블루투스 이어폰/유선 이어폰)로만 내보낸다. 상대용 폰 스피커 출력은 없다.
+            routeForCounterpart = false;
+            engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
+        } else if (forceSpeaker) {
             // 통화 기기 자체가 폰 스피커로 바뀐 상태라 통화 경로로 보낸다.
             engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
         } else {
             engine.setOutputRoute(routeForCounterpart
                     ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM);
         }
-        boolean speakerOut = forceSpeaker || routeForCounterpart;
+        boolean speakerOut = !simultaneousMode && (forceSpeaker || routeForCounterpart);
         // 0.7.2 — 통역 재생 중이거나, 실제로 다른 앱이 마이크를 쓰고 있을 때만 잠시 멈춘다.
         refreshUplinkMute();
         dispatchInterpreterRoute(speakerOut, routeDescription());
@@ -1913,18 +1971,28 @@ public class LiveSessionService extends Service {
         AudioRouter activeRouter = router;
         boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
         boolean bluetoothEarphones = engine.isBluetoothOutputActive();
+        boolean wiredHeadset = engine.isWiredHeadsetActive();
         // 0.9.4 — 폰 스피커뿐 아니라 오픈이어 안경 스피커로 나갈 때도 모델 발화 중 업링크를 잠근다(에코 루프 수정).
         // 0.9.11 — 이 값은 풀듀플렉스를 명시적으로 켰을 때만 쓰인다(기본은 무조건 잠금).
         boolean echoRiskOut = MicDiagnostics.isEchoRiskOutput(
                 routedToGlasses, forceSpeaker, interpreterMode && routeForCounterpart,
-                bluetoothEarphones);
+                bluetoothEarphones || (simultaneousMode && wiredHeadset));
         AudioYieldGuard guard = yieldGuard;
         boolean guardBusy = running && guard != null && guard.isBusyNow();
         // 0.9.12 — 지금 소리가 오픈이어 AI 안경으로 나가면 풀듀플렉스 설정과 무관하게 에코 잠금을 유지한다.
+        // 1.0.6 — 안경으로 잠근 판단은 블루투스 출력이 실제로 안경을 가리킬 때만 한다
+        // (유선 이어폰을 꿠었을 때는 안경이 나가지 않으므로 잠그지 않는다).
         boolean openEarGlassesActive = routedToGlasses
-                || engine.isGlassesBluetoothOutput(
-                        Prefs.glassesName(this), Prefs.glassesAddress(this));
-        boolean fullDuplex = Prefs.fullDuplex(this) && !openEarGlassesActive;
+                || (bluetoothEarphones
+                        && engine.isGlassesBluetoothOutput(
+                                Prefs.glassesName(this), Prefs.glassesAddress(this)));
+        // 1.0.6 — 🎧 이어폰 동시통역: 귀를 막는 이어폰(블루투스·유선)으로 들으면 모델이 말하는 중에도
+        // 마이크를 계속 연다(풀듀플렉스 상시 수신). 폰 스피커·오픈이어 안경이면 기존 에코 잠금을 유지한다.
+        int simulOut = SimulInterp.outputState(routedToGlasses, bluetoothEarphones,
+                engine.bluetoothOutputLabel(), Prefs.glassesName(this), Prefs.glassesAddress(this),
+                wiredHeadset);
+        boolean fullDuplex = SimulInterp.fullDuplexOptIn(Prefs.fullDuplex(this),
+                simultaneousMode, simulOut, openEarGlassesActive);
         engine.setUplinkMuted(MicDiagnostics.uplinkMuted(
                 modelSpeaking, echoTail, echoRiskOut, guardBusy, fullDuplex));
     }
@@ -2002,6 +2070,24 @@ public class LiveSessionService extends Service {
     }
 
     private String routeDescription() {
+        if (simultaneousMode) {
+            // 1.0.6 — 🎧 이어폰 동시통역: 이어폰 연결 시 완전 동시수신, 아니면 안내 문구.
+            AudioEngine activeEngine = audio;
+            AudioRouter activeRouter = router;
+            boolean routedToGlasses = activeRouter != null && activeRouter.isRoutedToGlasses();
+            boolean bt = activeEngine != null && activeEngine.isBluetoothOutputActive();
+            boolean wired = activeEngine != null && activeEngine.isWiredHeadsetActive();
+            int state = SimulInterp.outputState(routedToGlasses, bt,
+                    activeEngine == null ? "" : activeEngine.bluetoothOutputLabel(),
+                    Prefs.glassesName(this), Prefs.glassesAddress(this), wired);
+            if (state == SimulInterp.OUT_EARPHONES) {
+                return getString(R.string.simul_route_earphones);
+            }
+            if (state == SimulInterp.OUT_GLASSES) {
+                return getString(R.string.simul_route_glasses);
+            }
+            return getString(R.string.simul_route_connect);
+        }
         if (forceSpeaker) {
             return getString(R.string.interp_route_forced);
         }

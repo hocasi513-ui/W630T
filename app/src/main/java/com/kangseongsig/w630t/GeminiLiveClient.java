@@ -104,7 +104,24 @@ public class GeminiLiveClient {
     private volatile String resumptionHandle = null;
     private volatile long lastSendMs = 0L;
     private volatile boolean useTools;
+    /**
+     * 1.0.6 — 동시통역(듣기 전용) 세션일 때만 켠다. 켜면 setup 에
+     * {@code realtimeInputConfig.automaticActivityDetection} 으로 짧은 말 끝 감지(250ms)를 보내
+     * 문장이 끝나기 전에도 빠르게 번역이 나오게 한다. 자유 대화·대면 통역·운전 모드에서는 false 라
+     * setup 에 이 필드를 보내지 않는다(기존 동작 그대로).
+     */
+    private volatile boolean lowLatencyVad;
     private int attempt = 0;
+
+    /** 1.0.6 — 동시통역용 저지연 VAD(말 끝 감지) 설정 값. Gemini Live API v1beta 스키마 기준. */
+    static final String VAD_START_SENSITIVITY = "START_SENSITIVITY_HIGH";
+    static final String VAD_END_SENSITIVITY = "END_SENSITIVITY_HIGH";
+    static final int VAD_PREFIX_PADDING_MS = 100;
+    static final int VAD_SILENCE_DURATION_MS = 250;
+    /** setup 오류 때 설정을 떼고 다시 시도하는 동작: 없음 / 동시통역 VAD 를 뗌 / 도구를 뗌. */
+    static final int SETUP_FALLBACK_NONE = 0;
+    static final int SETUP_FALLBACK_DROP_VAD = 1;
+    static final int SETUP_FALLBACK_DROP_TOOLS = 2;
     /** 0.7.2 — 이전 소켓의 늦게 오는 콜백을 무시하기 위한 세대 번호. */
     private volatile int socketGeneration = 0;
     /** 0.7.3 — 지금 어느 단계에서 기다리는지(서버 접속 → 초기화 응답 대기). */
@@ -162,11 +179,21 @@ public class GeminiLiveClient {
 
     public GeminiLiveClient(String apiKey, String model, String systemPrompt, String voiceName,
                             boolean toolsEnabled, Listener listener) {
+        this(apiKey, model, systemPrompt, voiceName, toolsEnabled, false, listener);
+    }
+
+    /**
+     * 1.0.6 — lowLatencyVad 가 true 면 setup 에 실시간 입력 VAD 설정(realtimeInputConfig)을 붙인다.
+     * 동시통역(듣기 전용) 세션에서만 true 로 만들고, 다른 모드·기존 호출은 위 생성자를 쓴다.
+     */
+    public GeminiLiveClient(String apiKey, String model, String systemPrompt, String voiceName,
+                            boolean toolsEnabled, boolean lowLatencyVad, Listener listener) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = (model == null || model.trim().isEmpty()) ? Prefs.DEFAULT_MODEL : model.trim();
         this.systemPrompt = systemPrompt == null ? "" : systemPrompt.trim();
         this.voiceName = voiceName == null ? "" : voiceName.trim();
         this.useTools = toolsEnabled;
+        this.lowLatencyVad = lowLatencyVad;
         this.listener = listener;
         // 0.9.5 — 안경 실시간 화면 AP 모드(안경 핫스팟) 중에도 Gemini Live WebSocket 이 5G/LTE 로
         // 나가도록 셀룰러 소켓 팩토리·DNS 를 붙인다. 셀룰러가 없으면 기본망으로 동작한다.
@@ -376,8 +403,14 @@ public class GeminiLiveClient {
                 if (gen != socketGeneration || stopped) {
                     return;
                 }
+                boolean wasReady = ready;
                 ready = false;
                 socket = null;
+                // 1.0.6 — 초기화(setup) 단계에서 서버가 연결을 닫아 버렸다면 새 설정(VAD 등)을 떼고
+                // 안전한 기본 setup 으로 한 번 더 시도한다.
+                if (!wasReady && retryWithSafeSetup("closed " + code)) {
+                    return;
+                }
                 scheduleReconnect("서버 종료 (" + code + ")");
             }
 
@@ -559,6 +592,12 @@ public class GeminiLiveClient {
             setup.put("inputAudioTranscription", new JSONObject());
             setup.put("outputAudioTranscription", new JSONObject());
 
+            // 1.0.6 — 동시통역(듣기 전용) 세션에만 저지연 말 끝 감지를 붙인다.
+            // 다른 모드에서는 필드 자체를 보내지 않아 구글 기본 VAD 동작을 그대로 둔다.
+            if (lowLatencyVad) {
+                setup.put("realtimeInputConfig", buildRealtimeInputConfig());
+            }
+
             JSONObject resumption = new JSONObject();
             String handle = resumptionHandle;
             if (handle != null && !handle.isEmpty()) {
@@ -586,6 +625,96 @@ public class GeminiLiveClient {
             Log.e(TAG, "buildSetup failed", e);
             return "{\"setup\":{\"model\":\"models/" + model + "\"}}";
         }
+    }
+
+    /**
+     * 1.0.6 — 동시통역(듣기 전용)용 저지연 VAD 설정.
+     * Gemini Live API v1beta 의 {@code BidiGenerateContentSetup.realtimeInputConfig.automaticActivityDetection}
+     * 에 그대로 들어가는 JSON 이다.
+     * - startOfSpeechSensitivity: START_SENSITIVITY_HIGH — 말이 시작되면 민감하게 잡는다
+     * - endOfSpeechSensitivity: END_SENSITIVITY_HIGH — 말이 끝나는 것을 민감하게 본다
+     * - prefixPaddingMs: 100 — 첫 음절이 잘리지 않게 앞부분 100ms 를 함께 보낸다
+     * - silenceDurationMs: 250 — 무음 250ms 면 문장이 끝나기 전이라도 바로 번역을 시작한다
+     */
+    static JSONObject buildRealtimeInputConfig() throws Exception {
+        JSONObject detection = new JSONObject();
+        detection.put("startOfSpeechSensitivity", VAD_START_SENSITIVITY);
+        detection.put("endOfSpeechSensitivity", VAD_END_SENSITIVITY);
+        detection.put("prefixPaddingMs", VAD_PREFIX_PADDING_MS);
+        detection.put("silenceDurationMs", VAD_SILENCE_DURATION_MS);
+        JSONObject config = new JSONObject();
+        config.put("automaticActivityDetection", detection);
+        return config;
+    }
+
+    /** 1.0.6 시험용: 지금 이 클라이언트가 만들 setup(초기화) 메시지 JSON. */
+    String buildSetupForTest() {
+        return buildSetup();
+    }
+
+    /** 1.0.6 시험용: 동시통역 저지연 VAD 가 켜져 있는지. */
+    boolean isLowLatencyVad() {
+        return lowLatencyVad;
+    }
+
+    /**
+     * 1.0.6 — setup 단계에서 서버가 오류를 돌려줬을 때 어떤 설정을 떼고 다시 시도할지 정한다.
+     * 동시통역 VAD 를 먼저 떼고(새로 넣은 필드라 거부될 수 있음), 그래도 오류면 도구를 뗀 뒤
+     * 마지막에는 오류를 그대로 알린다. 기기 없이 시험하는 순수 함수.
+     *
+     * @return {@link #SETUP_FALLBACK_DROP_VAD}, {@link #SETUP_FALLBACK_DROP_TOOLS}, {@link #SETUP_FALLBACK_NONE}
+     */
+    static int setupFallbackAction(boolean lowLatencyVad, boolean useTools) {
+        if (lowLatencyVad) {
+            return SETUP_FALLBACK_DROP_VAD;
+        }
+        if (useTools) {
+            return SETUP_FALLBACK_DROP_TOOLS;
+        }
+        return SETUP_FALLBACK_NONE;
+    }
+
+    /**
+     * 1.0.6 — setup 이 거부됐을 때 안전한 기본 setup 으로 한 번 더 연결해 본다.
+     * 예: realtimeInputConfig 필드를 서버가 모른다며 오류를 보내면 VAD 설정을 떼고 다시 연결한다.
+     *
+     * @return 다시 시도했으면 true (호출한 쪽은 실패 처리하지 않는다)
+     */
+    private boolean retryWithSafeSetup(String reason) {
+        if (stopped) {
+            return false;
+        }
+        int action = setupFallbackAction(lowLatencyVad, useTools);
+        if (action == SETUP_FALLBACK_NONE) {
+            return false;
+        }
+        if (action == SETUP_FALLBACK_DROP_VAD) {
+            lowLatencyVad = false;
+        } else {
+            useTools = false;
+        }
+        Log.w(TAG, "setup fallback (" + reason + "): lowLatencyVad=" + lowLatencyVad
+                + ", tools=" + useTools);
+        WebSocket ws = socket;
+        socket = null;
+        socketGeneration++;   // 이전 소켓의 늦은 onClosed 가 따로 재연결하지 않게
+        main.removeCallbacks(setupTimeout);
+        if (ws != null) {
+            try {
+                ws.close(1000, "retrySafeSetup");
+            } catch (Exception ignored) {
+            }
+        }
+        attempt = 0;
+        connectStage = STAGE_SOCKET;
+        listener.onLiveState(CONNECT_TEXT_SOCKET);
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                openSocket();
+            }
+        }, 500L);
+        return true;
     }
 
     /**
@@ -798,27 +927,9 @@ public class GeminiLiveClient {
             JSONObject error = message.optJSONObject("error");
             if (error != null) {
                 String text = error.optString("message", raw);
-                if (useTools && !ready) {
-                    // 이 모델이 함수 선언을 받지 않는다면 도구 없이 한 번 더 시도한다.
-                    useTools = false;
-                    Log.w(TAG, "setup with tools failed, retrying without tools: " + text);
-                    WebSocket ws = socket;
-                    socket = null;
-                    socketGeneration++;   // 이전 소켓의 onClosed 가 따로 재연결하지 않게
-                    main.removeCallbacks(setupTimeout);
-                    if (ws != null) {
-                        try {
-                            ws.close(1000, "retryWithoutTools");
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    attempt = 0;
-                    main.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            openSocket();
-                        }
-                    }, 500L);
+                if (!ready && retryWithSafeSetup(shorten(text, 60))) {
+                    // 1.0.6 — 이 모델이 함수 선언을 받지 않으면 도구를 떼고, 동시통역 VAD 필드를
+                    // 거부하면 그 필드를 떼고 안전한 기본 setup 으로 한 번 더 시도한다.
                     return;
                 }
                 if (!ready) {

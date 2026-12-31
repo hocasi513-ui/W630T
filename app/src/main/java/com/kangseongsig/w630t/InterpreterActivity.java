@@ -41,6 +41,9 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     private TextView bigText;
     private Button startButton;
     private Button speakerButton;
+    /** 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 토글 버튼. */
+    private Button simulButton;
+    private TextView simulHintText;
     private Spinner interpLangSpinner;
 
     private boolean flipped = false;
@@ -61,6 +64,8 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         bigText = findViewById(R.id.bigText);
         startButton = findViewById(R.id.startButton);
         speakerButton = findViewById(R.id.speakerButton);
+        simulButton = findViewById(R.id.simulButton);
+        simulHintText = findViewById(R.id.simulHintText);
         interpLangSpinner = findViewById(R.id.interpLangSpinner);
 
         flipped = Prefs.interpFlip(this);
@@ -129,6 +134,46 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
 
         renderSpeakerButton(Prefs.interpForceSpeaker(this));
         setupInterpLanguageSpinner();
+        if (simulButton != null) {
+            simulButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleSimultaneous();
+                }
+            });
+        }
+        renderSimulButton(Prefs.interpSimultaneous(this));
+    }
+
+    /** 1.0.6 — 🎧 이어폰 동시통역 켜기/끄기. 대화 중이면 새 프롬프트·VAD 설정으로 바로 다시 연결한다. */
+    private void toggleSimultaneous() {
+        boolean on = !Prefs.interpSimultaneous(this);
+        Prefs.setInterpSimultaneous(this, on);
+        LiveSessionService service = LiveSessionService.current();
+        if (LiveSessionService.isRunning() && service != null) {
+            service.setSimultaneous(on);
+        }
+        renderSimulButton(on);
+        Toast.makeText(this, on ? R.string.simul_toast_on : R.string.simul_toast_off,
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** 1.0.6 — 동시통역 토글 버튼과 안내 문구를 지금 상태에 맞춘다. */
+    private void renderSimulButton(boolean on) {
+        if (simulButton != null) {
+            simulButton.setText(on ? R.string.interp_simul_on : R.string.interp_simul_off);
+            simulButton.setTextColor(ContextCompat.getColor(this,
+                    on ? R.color.accent : R.color.text_primary));
+            simulButton.setBackgroundResource(on
+                    ? R.drawable.bg_action_card_active : R.drawable.bg_action_card);
+        }
+        if (simulHintText != null) {
+            simulHintText.setVisibility(on ? View.VISIBLE : View.GONE);
+        }
+        if (speakerButton != null) {
+            // 동시통역은 언제나 내 귀(이어폰)로만 내보내므로 폰 스피커 강제 버튼은 숨긴다.
+            speakerButton.setVisibility(on ? View.GONE : View.VISIBLE);
+        }
     }
 
     /**
@@ -205,6 +250,7 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         super.onStart();
         LiveSessionService.addListener(this);
         renderRunning(LiveSessionService.isRunning(), LiveSessionService.lastStatus());
+        renderSimulButton(Prefs.interpSimultaneous(this));
         syncInterpLanguageSpinner();
         LiveSessionService service = LiveSessionService.current();
         if (service != null && LiveSessionService.isRunning()) {
@@ -296,7 +342,10 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
 
     private void showTranslation(String text, boolean korean) {
         bigText.setText(text);
-        String label = korean ? "한국어" : LangDetect.label(text);
+        boolean simul = Prefs.interpSimultaneous(this) && Prefs.preset(this) == 1;
+        String label = korean
+                ? (simul ? getString(R.string.simul_lang_label) : "한국어")
+                : LangDetect.label(text);
         langText.setText(label);
     }
 
@@ -441,6 +490,8 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     @Override
     public void onInterpreterUpdate(final String heard, final String translated,
                                     final boolean translatedIsKorean, boolean turnComplete) {
+        final boolean simul = Prefs.interpSimultaneous(InterpreterActivity.this)
+                && Prefs.preset(InterpreterActivity.this) == 1;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -449,8 +500,13 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                     lastTranslated = translated.trim();
                     lastTranslatedKorean = translatedIsKorean;
                 } else if (heard != null && !heard.isEmpty()) {
-                    bigText.setText(R.string.interp_listening);
-                    langText.setText(heardIsKoreanLabel(heard));
+                    // 1.0.6 — 동시통역에서는 새 말이 들어오는 동안에도 직전 한국어 번역을
+                    // 화면에 그대로 두고 원문만 갱신한다(자막이 "듣는 중"으로 비지 않게).
+                    if (!simul || lastTranslated.isEmpty()) {
+                        bigText.setText(R.string.interp_listening);
+                    }
+                    langText.setText(simul ? getString(R.string.simul_lang_label)
+                            : heardIsKoreanLabel(heard));
                 }
                 sourceText.setText(heard == null ? "" : heard);
             }

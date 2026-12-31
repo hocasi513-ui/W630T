@@ -299,6 +299,18 @@ public final class Prefs {
         get(context).edit().putString("interp_language", InterpLanguage.normalize(code)).apply();
     }
 
+    /**
+     * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 켜기/끄기. 기본은 꺼짐(기존 대면 양방향 통역).
+     * 통역 모드(preset 1)에서만 효력이 있고, 켜면 상대 말을 이어폰으로 실시간 동시통역한다.
+     */
+    public static boolean interpSimultaneous(Context context) {
+        return get(context).getBoolean("interp_simultaneous", false);
+    }
+
+    public static void setInterpSimultaneous(Context context, boolean value) {
+        get(context).edit().putBoolean("interp_simultaneous", value).apply();
+    }
+
     /** 통역 화면에서 글자를 상대에게 보여 주려고 180도 뒤집어 두었는지. */
     public static boolean interpFlip(Context context) {
         return get(context).getBoolean("interp_flip", false);

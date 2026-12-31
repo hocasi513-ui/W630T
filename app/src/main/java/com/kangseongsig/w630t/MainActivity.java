@@ -61,6 +61,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button bargeInButton;
     private Spinner presetSpinner;
     private Button interpreterButton;
+    /** 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 원터치 토글. */
+    private Button simulButton;
     private Button cameraButton;
     private ImageView cameraPreview;
     private TextView cameraStatusText;
@@ -125,6 +127,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         bargeInButton = findViewById(R.id.bargeInButton);
         presetSpinner = findViewById(R.id.presetSpinner);
         interpreterButton = findViewById(R.id.interpreterButton);
+        simulButton = findViewById(R.id.simulButton);
         // 1.0.2 — 메인 화면에서 '폰 카메라 실시간' 카드를 제거해 cameraButton·cameraPreview·
         // cameraStatusText 는 activity_main.xml 에 없다(필드는 null 로 남고 아래 코드는 모두 null-safe).
         wakeButton = findViewById(R.id.wakeButton);
@@ -333,6 +336,16 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             }
         });
 
+        // 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 원터치 토글
+        if (simulButton != null) {
+            simulButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggleSimultaneous();
+                }
+            });
+        }
+
         // 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면)
         findViewById(R.id.meetingButton).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -366,6 +379,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         setupMediaSession();
         refreshGlassesLine();
         updateInterpreterButton();
+        updateSimulButton();
         updateCameraUi();
         updateWakeUi();
         updateWifiImportUi();
@@ -397,6 +411,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             presetSpinner.setSelection(Prefs.preset(this));
         }
         updateInterpreterButton();
+        updateSimulButton();
         updateApiModeBadge();
         // 대화가 이미 끝났는데 켜짐으로 남아 있으면 정리하고, 대화 중이면 다시 켠다.
         if (Prefs.phoneCamera(this) && !LiveSessionService.isRunning()) {
@@ -533,6 +548,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 boolean changed = position != Prefs.preset(MainActivity.this);
                 Prefs.setPreset(MainActivity.this, position);
                 updateInterpreterButton();
+                updateSimulButton();
                 if (changed) {
                     LiveSessionService service = LiveSessionService.current();
                     if (LiveSessionService.isRunning() && service != null) {
@@ -577,6 +593,53 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 ? R.drawable.bg_action_card_active : R.drawable.bg_action_card);
         interpreterButton.setTextColor(ContextCompat.getColor(this,
                 interpreter ? R.color.accent : R.color.text_primary));
+    }
+
+    /**
+     * 1.0.6 — 🎧 이어폰 동시통역 버튼. 통역 모드에서 동시통역이 켜져 있을 때만 강조한다.
+     */
+    void updateSimulButton() {
+        if (simulButton == null) {
+            return;
+        }
+        boolean on = Prefs.interpSimultaneous(this) && Prefs.preset(this) == 1;
+        simulButton.setText(on ? R.string.main_simul_on : R.string.main_simul);
+        simulButton.setBackgroundResource(on
+                ? R.drawable.bg_action_card_active : R.drawable.bg_action_card);
+        simulButton.setTextColor(ContextCompat.getColor(this,
+                on ? R.color.accent : R.color.text_primary));
+    }
+
+    /**
+     * 1.0.6 — 🎧 이어폰 동시통역 원터치 켜기/끄기.
+     * 켜면 통역 모드로 바꾸고, 대화 중이면 새 프롬프트·VAD 로 바로 다시 연결하며 통역 화면을 연다.
+     * 끄면 대화 중인 통역 세션을 기존 대면 양방향 통역으로 되돌린다.
+     */
+    void toggleSimultaneous() {
+        boolean active = Prefs.interpSimultaneous(this) && Prefs.preset(this) == 1;
+        boolean on = !active;
+        Prefs.setInterpSimultaneous(this, on);
+        LiveSessionService service = LiveSessionService.current();
+        if (on) {
+            if (Prefs.preset(this) != 1) {
+                Prefs.setPreset(this, 1);
+                if (presetSpinner != null) {
+                    presetSpinner.setSelection(1);
+                }
+                updateInterpreterButton();
+            }
+            if (LiveSessionService.isRunning() && service != null) {
+                service.switchPreset(1);
+            } else {
+                startActivity(new Intent(MainActivity.this, InterpreterActivity.class));
+            }
+        } else if (LiveSessionService.isRunning() && service != null
+                && Prefs.preset(this) == 1) {
+            service.setSimultaneous(false);
+        }
+        updateSimulButton();
+        Toast.makeText(this, on ? R.string.simul_toast_on : R.string.simul_toast_off,
+                Toast.LENGTH_SHORT).show();
     }
 
     /**
@@ -2140,6 +2203,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     presetSpinner.setSelection(preset);
                 }
                 updateInterpreterButton();
+                updateSimulButton();
                 String[] presets = getResources().getStringArray(R.array.presets);
                 String name = (preset >= 0 && preset < presets.length) ? presets[preset] : "";
                 if (!name.isEmpty()) {

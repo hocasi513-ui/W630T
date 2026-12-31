@@ -141,6 +141,8 @@ public class AudioEngine {
     public static final int PREFER_SPEAKER = 1;
     /** 0.7.6 — 연결된 블루투스 이어폰(A2DP/BLE) 출력 장치로 고정. */
     public static final int PREFER_BLUETOOTH = 2;
+    /** 1.0.6 — 연결된 유선 이어폰·헤드셋(USB-C 포함) 출력 장치로 고정. */
+    public static final int PREFER_WIRED = 3;
 
     /**
      * 0.9.8 — 재생 트랙 버퍼 크기. 24kHz mono PCM16 은 초당 48,000바이트라
@@ -217,6 +219,10 @@ public class AudioEngine {
     private volatile AudioDeviceInfo bluetoothOutput = null;
     /** 0.7.8 — 지금 잡아 둔 블루투스 출력 장치의 지문(연결/해제를 비교하기 위한 값). */
     private volatile String bluetoothOutputKey = "";
+    /** 1.0.6 — 폰 경로에서 소리를 보낼 유선 이어폰·헤드셋(USB-C 포함) 출력 장치. 없으면 null. */
+    private volatile AudioDeviceInfo wiredOutput = null;
+    /** 1.0.6 — 유선 출력 장치 지문(연결/해제 비교용). */
+    private volatile String wiredOutputKey = "";
     /** 0.7.8 — 연결된 오디오 장치 변화를 받는 콜백(AudioManager.registerAudioDeviceCallback). */
     private AudioDeviceCallback deviceCallback;
     /** 0.7.8 — 장치 변화로 출력 대상이 바뀌면 LiveSessionService 에 알리는 리스너. */
@@ -282,6 +288,9 @@ public class AudioEngine {
         // 0.7.6 — 안경 경로가 아니면 연결된 블루투스 이어폰(A2DP/BLE)을 찾아 둔다.
         bluetoothOutput = glassesRoute ? null : AudioRouter.findBluetoothOutputDevice(context);
         bluetoothOutputKey = bluetoothKey(bluetoothOutput);
+        // 1.0.6 — 유선 이어폰(USB-C 포함)도 찾아 둔다(동시통역에서 내 귀 출력).
+        wiredOutput = glassesRoute ? null : findWiredOutputDevice(context);
+        wiredOutputKey = bluetoothKey(wiredOutput);
         lastVoiceAtMs = 0L;
         inputPeak = 0;
         running.set(true);
@@ -383,15 +392,21 @@ public class AudioEngine {
             return;
         }
         String previousKey = bluetoothOutputKey;
+        String previousWiredKey = wiredOutputKey;
         // 0.7.8 — 안경 경로에서는 안경 SCO(기본 라우팅)가 우선이라 블루투스 이어폰을 고르지 않는다.
         AudioDeviceInfo found = communicationRoute
                 ? null : AudioRouter.findBluetoothOutputDevice(context);
         bluetoothOutput = found;
         bluetoothOutputKey = bluetoothKey(found);
+        // 1.0.6 — 유선 이어폰도 연결 변화를 따라간다.
+        AudioDeviceInfo foundWired = communicationRoute ? null : findWiredOutputDevice(context);
+        wiredOutput = foundWired;
+        wiredOutputKey = bluetoothKey(foundWired);
         // 대화 중에 바뀐 기기를 두 트랙 모두에 즉시 반영한다(통역 상대방 트랙은 늘 폰 스피커).
         applyPreferredDevice(commTrack, true);
         applyPreferredDevice(mediaTrack, false);
-        boolean changed = forceNotify || !bluetoothOutputKey.equals(previousKey);
+        boolean changed = forceNotify || !bluetoothOutputKey.equals(previousKey)
+                || !wiredOutputKey.equals(previousWiredKey);
         if (changed) {
             Log.i(TAG, "output device changed -> comm target=" + targetLabel(commTrackTarget())
                     + ", bluetooth=" + (found != null));
@@ -837,6 +852,17 @@ public class AudioEngine {
      */
     public static int preferredTarget(boolean communication, boolean glassesRoute,
                                       boolean forceSpeaker, boolean bluetoothOutput) {
+        return preferredTarget(communication, glassesRoute, forceSpeaker, bluetoothOutput, false);
+    }
+
+    /**
+     * 1.0.6 — 유선 이어폰까지 고려한 preferred device 정책.
+     * 블루투스 이어폰이 있으면 블루투스(기존 0.7.6), 없고 유선 이어폰·헤드셋이 있으면
+     * 그 유선 장치로 보낸다(동시통역에서 한국어 번역을 내 귀에만 들려주기 위해).
+     */
+    public static int preferredTarget(boolean communication, boolean glassesRoute,
+                                      boolean forceSpeaker, boolean bluetoothOutput,
+                                      boolean wiredHeadset) {
         if (!communication) {
             // 통역 상대방용(외국어 번역) 트랙은 항상 폰 내장 스피커로 크게 나간다.
             return PREFER_SPEAKER;
@@ -853,6 +879,10 @@ public class AudioEngine {
             // 일반 대화·운전: 연결된 블루투스 이어폰(Buds 등)으로.
             return PREFER_BLUETOOTH;
         }
+        if (wiredHeadset) {
+            // 1.0.6 — 블루투스 이어폰이 없고 유선 이어폰이 꽂혀 있으면 그 이어폰으로.
+            return PREFER_WIRED;
+        }
         // 0.7.7 — 안경도 블루투스 이어폰도 없을 때.
         // commTrack 은 USAGE_VOICE_COMMUNICATION 이라 기본 라우팅(null)로 두면
         // 안드로이드가 통화 장치인 수화기(TYPE_BUILTIN_EARPIECE)로 보낸다.
@@ -866,7 +896,9 @@ public class AudioEngine {
             return;
         }
         AudioDeviceInfo bt = bluetoothOutput;
-        int target = preferredTarget(communication, communicationRoute, forceSpeaker, bt != null);
+        AudioDeviceInfo wired = wiredOutput;
+        int target = preferredTarget(communication, communicationRoute, forceSpeaker,
+                bt != null, wired != null);
         String name = communication ? "comm" : "counterpart";
         try {
             boolean accepted;
@@ -885,6 +917,14 @@ public class AudioEngine {
                 } else {
                     accepted = track.setPreferredDevice(bt);
                     label = "bluetooth output(type=" + bt.getType() + ")";
+                }
+            } else if (target == PREFER_WIRED) {
+                if (wired == null) {
+                    accepted = track.setPreferredDevice(null);
+                    label = "default routing (wired gone)";
+                } else {
+                    accepted = track.setPreferredDevice(wired);
+                    label = "wired output(type=" + wired.getType() + ")";
                 }
             } else {
                 // 기본 라우팅 — 안경 SCO / 폰 스피커가 플랫폼 규칙대로 정해진다.
@@ -940,6 +980,66 @@ public class AudioEngine {
     }
 
     /**
+     * 1.0.6 — 지금 유선 이어폰·헤드셋(USB-C 포함)으로 소리가 나가는 상태인지.
+     * 안경(SCO) 경로나 폰 스피커 강제 중에는 아니다.
+     */
+    public boolean isWiredHeadsetActive() {
+        return !communicationRoute && !forceSpeaker && wiredOutput != null;
+    }
+
+    /**
+     * 1.0.6 — 연결된 유선 이어폰·헤드셋 출력 장치 하나를 고른다(유선 헤드셋 > USB 헤드셋 > 유선 이어폰).
+     * 없으면 null. 동시통역에서 내 귀(이어폰) 출력과 에코 잠금 해제 판단에 쓴다.
+     */
+    public static AudioDeviceInfo findWiredOutputDevice(Context context) {
+        if (context == null) {
+            return null;
+        }
+        try {
+            AudioManager manager = (AudioManager) context.getApplicationContext()
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            AudioDeviceInfo best = null;
+            for (AudioDeviceInfo info : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                int type = info.getType();
+                if (!isWiredAudioOutputType(type)) {
+                    continue;
+                }
+                if (best == null || wiredOutputRank(type) < wiredOutputRank(best.getType())) {
+                    best = info;
+                }
+            }
+            return best;
+        } catch (Exception e) {
+            Log.w(TAG, "findWiredOutputDevice failed", e);
+            return null;
+        }
+    }
+
+    /** 1.0.6 — 유선 이어폰으로 볼 출력 장치 종류인지(일반 유선 헤드셋·이어폰·USB 헤드셋). */
+    public static boolean isWiredAudioOutputType(int type) {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                || type == AudioDeviceInfo.TYPE_USB_HEADSET;
+    }
+
+    /** 1.0.6 — 유선 출력이 여러 개 보일 때 고르는 우선순위(작을수록 먼저: 마이크 있는 헤드셋 우선). */
+    static int wiredOutputRank(int type) {
+        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET) {
+            return 0;
+        }
+        if (type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+            return 1;
+        }
+        if (type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+            return 2;
+        }
+        return 9;
+    }
+
+    /**
      * 0.9.12 — 지금 블루투스 출력으로 잡아 둔 기기의 이름(제품명). 없으면 빈 문자열.
      * 오픈이어 AI 안경 판별(MicDiagnostics.isOpenEarGlasses)에 쓴다.
      */
@@ -971,7 +1071,8 @@ public class AudioEngine {
 
     /** 일반 대화(comm) 트랙에 적용할 preferred device 정책(진단·테스트용). */
     int commTrackTarget() {
-        return preferredTarget(true, communicationRoute, forceSpeaker, bluetoothOutput != null);
+        return preferredTarget(true, communicationRoute, forceSpeaker,
+                bluetoothOutput != null, wiredOutput != null);
     }
 
     /** 통역 상대방(counterpart) 트랙에 적용할 preferred device 정책(진단·테스트용). */
@@ -1446,6 +1547,8 @@ public class AudioEngine {
         forceSpeaker = false;
         bluetoothOutput = null;
         bluetoothOutputKey = "";
+        wiredOutput = null;
+        wiredOutputKey = "";
 
         if (recordThread != null) {
             recordThread.interrupt();

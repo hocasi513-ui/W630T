@@ -131,6 +131,20 @@
             app:autoSizeTextType="uniform" />
     </LinearLayout>
 
+    <!-- 1.0.6 — 🎧 이어폰 동시통역 안내 (켰을 때만 보임) -->
+    <TextView
+        android:id="@+id/simulHintText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_card"
+        android:lineSpacingExtra="2dp"
+        android:padding="10dp"
+        android:text="@string/simul_hint"
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <!-- ===== 하단 플로팅 필 컨트롤 바 ===== -->
     <LinearLayout
         android:layout_width="match_parent"
@@ -140,6 +154,26 @@
         android:elevation="8dp"
         android:orientation="vertical"
         android:padding="10dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <!-- 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 원터치 토글 -->
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/simulButton"
+                style="@style/W630T.Button"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginBottom="8dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="@string/interp_simul_off"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
