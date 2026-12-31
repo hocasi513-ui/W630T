@@ -39,6 +39,17 @@ public class PlaybackCaptureEngine {
         void onLevel(int rms, boolean silentStuck);
     }
 
+    /**
+     * 1.0.7 — 캡처 AudioRecord 형식 후보(앞의 것부터 시도).
+     * 16kHz 모노를 먼저 요청하고, 기기가 그 형식을 열지 못하면 48kHz·44.1kHz 스테레오로 연 뒤
+     * {@link PlaybackCapture#toMono16k} 로 16kHz 모노 PCM16 으로 바꿔 보낸다.
+     */
+    static final int[][] CAPTURE_FORMATS = {
+            {PlaybackCapture.TARGET_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, 1},
+            {48000, AudioFormat.CHANNEL_IN_STEREO, 2},
+            {44100, AudioFormat.CHANNEL_IN_STEREO, 2}
+    };
+
     private final Context context;
     private final MediaProjection projection;
     private final Listener listener;
@@ -85,34 +96,27 @@ public class PlaybackCaptureEngine {
         AudioRecord rec = null;
         try {
             AudioPlaybackCaptureConfiguration config = buildConfig(projection, Process.myUid());
-            AudioFormat format = new AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(PlaybackCapture.TARGET_SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                    .build();
-            int minBuffer = AudioRecord.getMinBufferSize(PlaybackCapture.TARGET_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            if (minBuffer <= 0) {
-                minBuffer = 4096;
+            int usedRate = 0;
+            int usedChannels = 0;
+            for (int[] candidate : CAPTURE_FORMATS) {
+                rec = openRecord(config, candidate[0], candidate[1]);
+                if (rec != null) {
+                    usedRate = candidate[0];
+                    usedChannels = candidate[2];
+                    break;
+                }
             }
-            int bufferSize = Math.max(minBuffer * 2, PlaybackCapture.CHUNK_BYTES * 4);
-            rec = new AudioRecord.Builder()
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(bufferSize)
-                    .setAudioPlaybackCaptureConfig(config)
-                    .build();
-            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord not initialized (state=" + rec.getState() + ")");
-                rec.release();
+            if (rec == null) {
+                Log.e(TAG, "AudioRecord could not be opened for playback capture");
                 return false;
             }
             int rate = rec.getSampleRate();
             if (rate <= 0) {
-                rate = PlaybackCapture.TARGET_SAMPLE_RATE;
+                rate = usedRate;
             }
             int ch = rec.getChannelCount();
             if (ch <= 0) {
-                ch = PlaybackCapture.TARGET_CHANNELS;
+                ch = usedChannels;
             }
             sampleRate = rate;
             channels = ch;
@@ -137,6 +141,47 @@ public class PlaybackCaptureEngine {
             }
             stop();
             return false;
+        }
+    }
+
+    /** 1.0.7 — 주어진 형식으로 캡처용 AudioRecord 를 연다. 초기화에 실패하면 null. */
+    @SuppressLint("MissingPermission")
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private static AudioRecord openRecord(AudioPlaybackCaptureConfiguration config,
+                                          int sampleRate, int channelMask) {
+        AudioRecord rec = null;
+        try {
+            int minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                minBuffer = 4096;
+            }
+            int bufferSize = Math.max(minBuffer * 2, PlaybackCapture.CHUNK_BYTES * 4);
+            AudioFormat format = new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build();
+            rec = new AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferSize)
+                    .setAudioPlaybackCaptureConfig(config)
+                    .build();
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "AudioRecord not initialized: " + sampleRate + "Hz mask=" + channelMask);
+                rec.release();
+                return null;
+            }
+            return rec;
+        } catch (Throwable error) {
+            Log.w(TAG, "AudioRecord open failed: " + sampleRate + "Hz mask=" + channelMask, error);
+            if (rec != null) {
+                try {
+                    rec.release();
+                } catch (Exception ignored) {
+                }
+            }
+            return null;
         }
     }
 

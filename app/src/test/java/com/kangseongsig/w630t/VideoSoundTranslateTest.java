@@ -218,6 +218,18 @@ public class VideoSoundTranslateTest {
     }
 
     @Test
+    public void captureFormatStartsWith16kMonoAndFallsBackToStereo() {
+        int[][] formats = PlaybackCaptureEngine.CAPTURE_FORMATS;
+        assertEquals("첫 형식은 16kHz", PlaybackCapture.TARGET_SAMPLE_RATE, formats[0][0]);
+        assertEquals("첫 형식은 모노", android.media.AudioFormat.CHANNEL_IN_MONO, formats[0][1]);
+        assertEquals(1, formats[0][2]);
+        assertTrue("기기가 16kHz 모노를 못 열면 48kHz 스테레오 폴백",
+                formats.length >= 2 && formats[1][0] == 48000 && formats[1][2] == 2);
+        assertTrue("그래도 안 되면 44.1kHz 스테레오 폴백",
+                formats.length >= 3 && formats[2][0] == 44100 && formats[2][2] == 2);
+    }
+
+    @Test
     public void toMono16kHandlesStereo48kCapture() {
         // 48kHz 스테레오 30프레임 = 60샘플 = 120바이트 → 16kHz 모노 10프레임 = 20바이트
         short[] samples = new short[60];
