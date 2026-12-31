@@ -175,6 +175,39 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
+        <!-- 1.0.7 — 📺 동영상 소리 실시간 번역(유튜브·모르페 등 내부 오디오 캡처) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="vertical">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/videoTranslateButton"
+                style="@style/W630T.Button"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="@string/interp_video_translate"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/playbackStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_card"
+                android:lineSpacingExtra="2dp"
+                android:padding="8dp"
+                android:text="@string/playback_hint"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

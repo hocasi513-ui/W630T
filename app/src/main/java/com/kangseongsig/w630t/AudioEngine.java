@@ -305,6 +305,40 @@ public class AudioEngine {
         return inputOk;
     }
 
+    /**
+     * 1.0.7 — 📺 동영상 소리 번역: 마이크는 열지 않고 번역 음성 출력 트랙만 연다.
+     *
+     * <p>입력(다른 앱의 재생 소리)은 {@link PlaybackCaptureEngine} 이 MediaProjection 으로 따로 받아
+     * Gemini 로 보내므로, 여기서는 마이크(AudioRecord)를 아예 열지 않는다(자기 목소리·주변 소음 차단).
+     * 출력은 기존과 같은 commTrack 정책(블루투스 이어폰 → 유선 이어폰 → 폰 아래쪽 스피커)을 따른다.
+     */
+    public boolean startOutputOnly() {
+        stop();
+        micListener = null;
+        communicationRoute = false;
+        forceSpeaker = false;
+        bluetoothOutput = AudioRouter.findBluetoothOutputDevice(context);
+        bluetoothOutputKey = bluetoothKey(bluetoothOutput);
+        wiredOutput = findWiredOutputDevice(context);
+        wiredOutputKey = bluetoothKey(wiredOutput);
+        lastVoiceAtMs = 0L;
+        inputPeak = 0;
+        running.set(true);
+        boolean outputOk = startOutput();
+        if (!outputOk) {
+            running.set(false);
+            Log.e(TAG, "startOutputOnly: no output track");
+            return false;
+        }
+        registerDeviceCallback();
+        return true;
+    }
+
+    /** 이 엔진이 마이크 입력(recordLoop)을 열고 있는지(동영상 소리 번역에서는 false 여야 한다). */
+    public boolean hasInput() {
+        return record != null;
+    }
+
     /** 0.7.8 — 대화 도중 장치 변화를 알려 줄 리스너를 등록한다(LiveSessionService). */
     public void setRouteChangeListener(RouteChangeListener listener) {
         this.routeChangeListener = listener;

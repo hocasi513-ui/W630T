@@ -78,6 +78,30 @@
     <string name="simul_route_earphones">🎧 이어폰 완전 동시수신</string>
     <string name="simul_route_connect">🎧 이어폰 연결 시 완전 동시수신</string>
     <string name="simul_route_glasses">🎧 안경 — 이어폰 연결 시 완전 동시수신</string>
+    <!-- 1.0.7 — 📺 동영상 소리 실시간 번역(내부 오디오 캡처) -->
+    <string name="main_video_translate">📺 동영상 소리 번역</string>
+    <string name="main_video_translate_on">📺 동영상 소리 번역 · 켜짐</string>
+    <string name="interp_video_translate">📺 동영상 소리 번역</string>
+    <string name="interp_video_translate_on">📺 동영상 소리 번역: 켜짐</string>
+    <string name="playback_mode_name">📺 동영상 소리 번역</string>
+    <string name="playback_guide_title">📺 동영상 소리 실시간 번역</string>
+    <string name="playback_guide_message">유튜브 · 모르페 · 웹 동영상의 소리를 실시간으로 한국어 통역해 이어폰(또는 폰 스피커)으로 들려줍니다.\n\n• 지원: 유튜브 · 모르페 · 웹 동영상 (Android 10 이상)\n• 차단: 넷플릭스 · 디즈니+ 등 DRM 보호 앱은 안드로이드 정책상 무음으로만 들어와 번역되지 않습니다.\n• 화면 공유 권한을 허용하면 바로 시작되고, 유튜브·모르페로 이동해도 백그라운드에서 계속 동작합니다. 멈추려면 알림창의 [■ 번역 중지]를 누르세요.\n• 동영상 원본 소리와 번역 음성이 함께 들립니다. 번역 음량은 볼륨 버튼으로 조절하세요. 마이크는 듣지 않습니다.</string>
+    <string name="playback_guide_ok">계속</string>
+    <string name="playback_guide_cancel">취소</string>
+    <string name="playback_hint">📺 유튜브·모르페 등 다른 앱의 소리만 캡처해 한국어로 통역합니다(마이크는 끔). 넷플릭스·디즈니+ 같은 DRM 앱은 무음으로 들어와 번역되지 않습니다. 알림창의 [■ 번역 중지]로 멈춥니다.</string>
+    <string name="playback_unsupported">동영상 소리 번역은 Android 10(API 29) 이상에서만 됩니다.</string>
+    <string name="playback_permission_denied">화면 공유 권한이 취소되어 동영상 소리 번역을 시작하지 않았습니다.</string>
+    <string name="playback_stopped">화면 공유가 중지되어 동영상 소리 번역을 멈췄습니다.</string>
+    <string name="playback_capture_failed">동영상 소리를 캡처하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="playback_no_output">번역 음성을 재생할 출력 장치를 열지 못했습니다.</string>
+    <string name="playback_status_connecting">📺 동영상 소리 번역 연결 중…</string>
+    <string name="playback_status_running">📺 동영상 소리 번역 중 — 유튜브·모르페 소리를 한국어로 통역합니다</string>
+    <string name="playback_silent_warning">앱 소리가 안 잡혀요 (재생 확인 / DRM 차단 앱 가능)</string>
+    <string name="playback_toast_started">📺 동영상 소리 번역을 시작했습니다. 유튜브·모르페에서 재생하세요.</string>
+    <string name="playback_toast_stopped">📺 동영상 소리 번역을 멈췄습니다.</string>
+    <string name="playback_route_earphones">📺 동영상 번역 → 이어폰</string>
+    <string name="playback_route_glasses">📺 동영상 번역 → 안경</string>
+    <string name="playback_route_speaker">📺 동영상 번역 → 폰 스피커</string>
     <string name="main_kicker">AIR VOICE AI</string>
     <string name="main_mode_label">대화 모드</string>
     <string name="main_transcript_title">실시간 대화</string>
@@ -184,6 +208,10 @@
     <string name="notif_title">에어 보이스 AI 대화</string>
     <string name="notif_text">Gemini Live 대화가 진행 중입니다</string>
     <string name="notif_stop">중지</string>
+    <!-- 1.0.7 — 📺 동영상 소리 번역 알림: 알림창에서 한 번에 멈추는 [■ 번역 중지] -->
+    <string name="notif_playback_title">📺 동영상 소리 번역 중</string>
+    <string name="notif_playback_text">유튜브·모르페 소리를 한국어로 통역합니다 — 알림창 [■ 번역 중지]로 멈춤</string>
+    <string name="notif_stop_playback">■ 번역 중지</string>
 
     <string name="notif_read_channel">알림 읽어주기</string>
     <string name="notif_action_channel">음성 명령</string>
@@ -260,6 +288,9 @@
 
     <!-- 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 전용 시스템 프롬프트. -->
     <string name="preset_prompt_simultaneous">너는 성식 님이 이어폰을 끼고 상대방의 말을 실시간으로 동시통역해 듣는 이어폰 동시통역(듣기 전용) 통역기다. 상대는 외국어로 말하고, 성식 님은 이어폰으로 한국어 번역만 듣는다. 규칙: 1) 문장이 끝날 때까지 기다리지 말고, 2~4단어 또는 짧은 절(구) 단위로 들리는 즉시 자연스러운 한국어로 이어서 통역해서 말한다. 2) 인사, 설명, 부연, 추임새, 통역한다는 말, 원문 따라 읽기, 사족을 절대 붙이지 않고 오직 한국어 번역 음성만 출력한다. 3) 이미 한국어가 들리면 아무 말도 하지 않고 조용히 넘긴다(번역하지 않는다). 4) 들은 말과 같은 외국어로 되돌려 말하지 않는다. 5) 숫자·가격·시간·이름·지명은 그대로 정확히 옮긴다. 6) 못 알아들었으면 되묻지 말고 그냥 넘어간다. 7) 상대가 말을 이어가는 중에는 앞서 한 번역을 되풀이하지 말고 이어지는 내용만 통역한다. 8) 성식 님이 통역이 아니라 자기에게 직접 묻는 말(예: 이거 뭐야, 지금 몇 시야)은 한국어이면 통역하지 말고 조용히 넘긴다.</string>
+
+    <!-- 1.0.7 — 📺 동영상 소리 실시간 번역 프롬프트(동시통역 프롬프트 앞에 붙인다). -->
+    <string name="preset_prompt_playback">너는 지금 다른 앱(유튜브·모르페·웹 동영상)에서 재생되는 동영상의 소리를 내부 오디오로 직접 듣고, 그 속 외국어 말(대사·해설·나레이션)을 실시간으로 한국어 통역해 이어폰으로 들려주는 동영상 소리 통역기다. 이 소리는 마이크가 아니라 동영상 재생 소리이며, 성식 님은 이어폰으로 한국어 번역만 듣는다. 규칙: 1) 화면 속 사람이 하는 말만 통역한다. 배경음악·효과음·박자는 통역하지 말고 조용히 넘긴다. 2) 노래 가사는 따라 부르지 말고, 뜻이 분명한 짧은 구절만 통역하거나 못 알아들으면 그냥 넘긴다. 3) 이미 한국어로 말하고 있으면 아무 말도 하지 않고 조용히 넘긴다. 4) 화면 속 말이 이어지는 동안 다음 말을 계속 기다리며, 앞서 통역한 내용을 되풀이하지 않는다. 5) 성식 님에게 말을 걸거나 질문하지 않는다.</string>
 
     <string name="preset_prompt_drive">너는 운전 중에 쓰는 음성 비서다. 답은 언제나 한 문장, 15단어 안쪽으로 아주 짧게 말한다. 목록·설명·주의사항은 말하지 않는다. 위험하거나 긴 요청이면 "안전한 곳에 정차한 뒤 다시 물어봐 주세요"라고만 답한다. 언어 규칙(최우선): 사용자가 특정 외국어 번역·문장을 직접 부탁하지 않는 한, 주변 잡음이나 외국어 단어가 섞여 들려도 절대 일본어·중국어·영어 등 외국어로 답하지 말고 반드시 한국어로만 말하세요.</string>
 

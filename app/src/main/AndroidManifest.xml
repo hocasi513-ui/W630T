@@ -44,6 +44,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 1.0.7 — 📺 동영상 소리 실시간 번역(MediaProjection + AudioPlaybackCapture) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 
     <!-- 0.6.0: "유튜브 열어줘"처럼 말로 앱을 찾아 열기 위해 설치된 앱 목록을 본다 -->
     <queries>
@@ -153,10 +155,13 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- 1.0.7 — 평소 대화는 microphone 형식만 넘기고(startInForeground), 동영상 소리 번역일 때만
+             MediaProjection 동의를 받은 뒤 mediaProjection 형식으로 startForeground 한다(startPlaybackForeground).
+             두 형식을 선언해 두되, 토큰 없이 mediaProjection 형식을 조건 없이 넘기지 않는다. -->
         <service
             android:name=".LiveSessionService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|mediaProjection" />
 
         <service
             android:name=".GlassesNotificationListener"

@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.projection.MediaProjectionManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
@@ -44,6 +45,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final int REQUEST_WIFI_CLEAR = 105;
     /** 1.0.0 — 메인 화면 인라인 안경 실시간 화면(+자동 라이브 대화) 권한 요청. */
     private static final int REQUEST_GLASSES_LIVE = 106;
+    /** 1.0.7 — 📺 동영상 소리 실시간 번역: 시스템 MediaProjection(화면 공유) 동의 창. */
+    private static final int REQUEST_MEDIA_PROJECTION = 107;
 
     private TextView statusText;
     private View statusDot;
@@ -63,6 +66,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button interpreterButton;
     /** 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 원터치 토글. */
     private Button simulButton;
+    /** 1.0.7 — 📺 동영상 소리 실시간 번역 버튼·상태 줄. */
+    private Button videoTranslateButton;
+    private TextView playbackStatusText;
+    /** 1.0.7 — 권한을 허용한 뒤 화면 공유 동의 창을 이어서 띄운다. */
+    private boolean pendingVideoTranslate = false;
     private Button cameraButton;
     private ImageView cameraPreview;
     private TextView cameraStatusText;
@@ -128,6 +136,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         presetSpinner = findViewById(R.id.presetSpinner);
         interpreterButton = findViewById(R.id.interpreterButton);
         simulButton = findViewById(R.id.simulButton);
+        videoTranslateButton = findViewById(R.id.videoTranslateButton);
+        playbackStatusText = findViewById(R.id.playbackStatusText);
         // 1.0.2 — 메인 화면에서 '폰 카메라 실시간' 카드를 제거해 cameraButton·cameraPreview·
         // cameraStatusText 는 activity_main.xml 에 없다(필드는 null 로 남고 아래 코드는 모두 null-safe).
         wakeButton = findViewById(R.id.wakeButton);
@@ -346,6 +356,16 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             });
         }
 
+        // 1.0.7 — 📺 동영상 소리 실시간 번역(유튜브·모르페 소리를 내부 오디오로 캡처해 한국어 통역)
+        if (videoTranslateButton != null) {
+            videoTranslateButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onVideoTranslateClicked();
+                }
+            });
+        }
+
         // 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면)
         findViewById(R.id.meetingButton).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -412,6 +432,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
         updateInterpreterButton();
         updateSimulButton();
+        renderPlaybackState(LiveSessionService.isPlaybackMode(),
+                LiveSessionService.isPlaybackSilent(), LiveSessionService.lastStatus());
         updateApiModeBadge();
         // 대화가 이미 끝났는데 켜짐으로 남아 있으면 정리하고, 대화 중이면 다시 켠다.
         if (Prefs.phoneCamera(this) && !LiveSessionService.isRunning()) {
@@ -955,6 +977,14 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, R.string.main_mic_permission, Toast.LENGTH_LONG).show();
         }
+        // 1.0.7 — 📺 동영상 소리 번역이 권한을 기다리던 중이었으면 허용됐을 때 화면 공유 동의 창을 띄운다.
+        if (pendingVideoTranslate) {
+            pendingVideoTranslate = false;
+            if (missingPermissions().length == 0) {
+                launchMediaProjectionConsent();
+            }
+            return;
+        }
         // 0.8.8 — [📸 찍어서 물어보기]가 권한을 기다리던 중이었으면, 허용됐을 때 바로 이어서 시작한다.
         if (pendingPhotoLive) {
             pendingPhotoLive = false;
@@ -969,6 +999,94 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             pendingCameraOn = false;
             turnCameraOn();
         }
+    }
+
+    // ---- 1.0.7: 📺 동영상 소리 실시간 번역 ----
+
+    /**
+     * [📺 동영상 소리 번역] 버튼: 꺼져 있으면 안내 창을 먼저 보여 주고, 켜져 있으면 바로 멈춘다.
+     */
+    void onVideoTranslateClicked() {
+        if (LiveSessionService.isPlaybackMode()) {
+            VideoTranslateUi.stopService(this);
+            Toast.makeText(this, R.string.playback_toast_stopped, Toast.LENGTH_SHORT).show();
+            renderPlaybackState(false, false, "");
+            return;
+        }
+        VideoTranslateUi.showGuide(this, new Runnable() {
+            @Override
+            public void run() {
+                requestVideoTranslate();
+            }
+        });
+    }
+
+    /** 지원 버전·API 키·필요 권한을 확인하고 화면 공유 동의 창을 띄운다. */
+    void requestVideoTranslate() {
+        if (!VideoTranslateUi.supported()) {
+            Toast.makeText(this, R.string.playback_unsupported, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (ApiModePrefs.activeKey(this).isEmpty()) {
+            Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, SettingsActivity.class));
+            return;
+        }
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            pendingVideoTranslate = true;
+            ActivityCompat.requestPermissions(this, missing, REQUEST_PERMISSIONS);
+            return;
+        }
+        launchMediaProjectionConsent();
+    }
+
+    /** 시스템 MediaProjection(화면 공유) 동의 창을 띄운다. 결과는 onActivityResult 로 온다. */
+    void launchMediaProjectionConsent() {
+        try {
+            MediaProjectionManager manager =
+                    (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (manager == null) {
+                Toast.makeText(this, R.string.playback_unsupported, Toast.LENGTH_LONG).show();
+                return;
+            }
+            startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION);
+        } catch (Exception e) {
+            Log.w(TAG, "MediaProjection consent failed", e);
+            Toast.makeText(this, R.string.playback_unsupported, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_MEDIA_PROJECTION) {
+            return;
+        }
+        if (resultCode == RESULT_OK && data != null) {
+            VideoTranslateUi.startService(this, resultCode, data);
+            Toast.makeText(this, R.string.playback_toast_started, Toast.LENGTH_LONG).show();
+            renderPlaybackState(true, false, getString(R.string.playback_status_connecting));
+        } else {
+            Toast.makeText(this, R.string.playback_permission_denied, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 동영상 소리 번역 버튼·상태 줄을 지금 상태에 맞춘다. */
+    void renderPlaybackState(boolean active, boolean silentStuck, String status) {
+        VideoTranslateUi.renderButton(videoTranslateButton, active,
+                R.string.main_video_translate, R.string.main_video_translate_on);
+        VideoTranslateUi.renderStatus(playbackStatusText, active, silentStuck, status);
+    }
+
+    @Override
+    public void onPlaybackState(final boolean active, final boolean silentStuck, final String status) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                renderPlaybackState(active, silentStuck, status);
+            }
+        });
     }
 
     // ---- 폰 카메라 실시간 보기 ----

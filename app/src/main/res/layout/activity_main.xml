@@ -262,6 +262,29 @@
         android:text="@string/main_simul"
         android:textSize="15sp" />
 
+    <!-- 1.0.7 — 📺 동영상 소리 실시간 번역 (유튜브·모르페 소리를 내부 오디오로 캡처해 한국어 통역) -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/videoTranslateButton"
+        style="@style/W630T.Button.CardActive"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:layout_marginTop="10dp"
+        android:text="@string/main_video_translate"
+        android:textSize="15sp" />
+
+    <!-- 1.0.7 — 동영상 소리 번역 상태/무음 경고(“앱 소리가 안 잡혀요”) -->
+    <TextView
+        android:id="@+id/playbackStatusText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_card"
+        android:lineSpacingExtra="2dp"
+        android:padding="10dp"
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
     <!-- 1.0.3 — 🎙️ 회의 녹음 · 회의록 (독립 화면으로 진입) -->
     <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/meetingButton"

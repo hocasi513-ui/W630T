@@ -1,5 +1,6 @@
 package com.kangseongsig.w630t;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -11,6 +12,8 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -26,6 +29,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.IntentCompat;
 
 import org.json.JSONObject;
 
@@ -71,6 +75,12 @@ public class LiveSessionService extends Service {
      * Live 가 준비되지 못하면 REST 답변으로 폴백한다.
      */
     public static final String EXTRA_PHOTO_QUESTION = "photo_question";
+
+    /** 1.0.7 — 📺 동영상 소리 실시간 번역 시작. MediaProjection 동의 결과(코드·데이터)를 함께 보낸다. */
+    public static final String ACTION_START_PLAYBACK =
+            "com.kangseongsig.w630t.action.START_PLAYBACK";
+    public static final String EXTRA_PROJECTION_RESULT_CODE = "projection_result_code";
+    public static final String EXTRA_PROJECTION_DATA = "projection_data";
 
     public interface Listener {
         void onSession(String status, boolean running);
@@ -133,6 +143,16 @@ public class LiveSessionService extends Service {
          */
         default void onMicDiag(String text, int level) {
         }
+
+        /**
+         * 1.0.7 — 📺 동영상 소리 번역 상태가 바뀌었을 때(켜짐/꺼짐, 5초 이상 무음 = silentStuck).
+         *
+         * @param active      지금 동영상 소리 번역이 도는지
+         * @param silentStuck 계속 무음이라 "앱 소리가 안 잡혀요" 안내가 필요한지
+         * @param status      화면에 보여 줄 상태 문구(없으면 빈 문자열)
+         */
+        default void onPlaybackState(boolean active, boolean silentStuck, String status) {
+        }
     }
 
     private static final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -145,6 +165,9 @@ public class LiveSessionService extends Service {
     private static volatile LiveSessionService instance;
     /** 1.0.0 — 메인 화면이 뒤에 있을 때 들어온 toggle_glasses_live 요청을 다음 onResume 에서 처리하기 위해 남긴다. */
     private static volatile Boolean pendingGlassesLiveRequest;
+    /** 1.0.7 — 지금 동영상 소리 번역이 도는지(화면이 서비스 없이도 버튼 상태를 맞추게). */
+    private static volatile boolean playbackCaptureActive = false;
+    private static volatile boolean playbackSilentStuckGlobal = false;
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -193,6 +216,12 @@ public class LiveSessionService extends Service {
 
     // ---- 대면 통역 상태 ----
     private volatile boolean interpreterMode = false;
+    // ---- 1.0.7: 📺 동영상 소리 실시간 번역(내부 오디오 캡처) ----
+    /** 이번 세션이 동영상 소리 번역인지(마이크 대신 MediaProjection 내부 오디오를 쓴다). */
+    private volatile boolean playbackMode = false;
+    private MediaProjection mediaProjection;
+    private PlaybackCaptureEngine playbackCapture;
+    private volatile boolean playbackSilentStuck = false;
     /**
      * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용). 통역 모드에서 켜면 상대 말을 이어폰으로 텀 없이
      * 한국어로 동시통역한다. 출력은 언제나 내 귀(routeForCounterpart=false), 이어폰이면 풀듀플렉스 상시 수신.
@@ -423,6 +452,12 @@ public class LiveSessionService extends Service {
             stopSession();
             return START_NOT_STICKY;
         }
+        if (ACTION_START_PLAYBACK.equals(action)) {
+            // 1.0.7 — 📺 동영상 소리 실시간 번역. 여기서는 startInForeground(microphone)를 부르지 않고
+            // MediaProjection 동의 토큰을 받아 mediaProjection 형식으로 startForeground 한다.
+            handleStartPlayback(intent);
+            return START_NOT_STICKY;
+        }
         if (ACTION_WAKE_OFF.equals(action)) {
             // 스위치를 끈 경우: 듣던 마이크를 놓고 앱을 완전히 내린다.
             Prefs.setWakeWord(this, false);
@@ -473,17 +508,50 @@ public class LiveSessionService extends Service {
         return START_NOT_STICKY;
     }
 
+    /**
+     * 1.0.7 — startForeground 에 넘길 foregroundServiceType.
+     *
+     * <p>평소 대화(playbackMode=false)는 microphone 형식만 넘겨, MediaProjection 동의 토큰이 없어도
+     * Android 14+ 에서 SecurityException 이 나지 않는다. 동영상 소리 번역일 때만(동의를 받아
+     * MediaProjection 을 얻은 뒤) mediaProjection 형식을 넘긴다.
+     */
+    static int foregroundServiceType(boolean playbackMode, boolean api29Plus) {
+        if (!api29Plus) {
+            return 0;
+        }
+        return playbackMode
+                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                : ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+    }
+
     private void startInForeground() {
         try {
-            int type = 0;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            }
+            int type = foregroundServiceType(false, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
             ServiceCompat.startForeground(this, NOTIFICATION_ID,
                     liveNotification(getString(R.string.notif_text)), type);
         } catch (Exception e) {
             Log.e(TAG, "startForeground failed", e);
         }
+    }
+
+    /**
+     * 1.0.7 — 동영상 소리 번역용 포그라운드 알림. 사용자가 유튜브·모르페를 전체화면으로 보다가도
+     * 알림창에서 [■ 번역 중지] 를 한 번에 누를 수 있는 PendingIntent 액션을 붙인다.
+     */
+    Notification playbackNotification(String text) {
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(getString(R.string.notif_playback_title))
+                .setContentText(text)
+                .setSmallIcon(R.drawable.ic_stat_live)
+                .setOngoing(true)
+                .setContentIntent(openAppPending())
+                .addAction(0, getString(R.string.notif_stop_playback),
+                        servicePending(ACTION_STOP, 4))
+                .addAction(0, getString(R.string.notif_full_exit),
+                        servicePending(ACTION_FULL_EXIT, 3))
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .build();
     }
 
     /** 앱 열기 알림 인텐트. */
@@ -504,7 +572,11 @@ public class LiveSessionService extends Service {
     /**
      * 대화 중 알림 — [중지] 와 [⏻ 앱 완전 종료].
      */
-    private Notification liveNotification(String text) {
+    Notification liveNotification(String text) {
+        if (playbackMode) {
+            // 1.0.7 — 동영상 소리 번역 중에는 제목·[■ 번역 중지] 액션이 붙은 알림을 쓴다.
+            return playbackNotification(text);
+        }
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(getString(R.string.notif_title))
                 .setContentText(text)
@@ -647,10 +719,7 @@ public class LiveSessionService extends Service {
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
                 .build();
         try {
-            int type = 0;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            }
+            int type = foregroundServiceType(false, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type);
         } catch (Exception e) {
             Log.e(TAG, "startWakeForeground failed", e);
@@ -966,6 +1035,341 @@ public class LiveSessionService extends Service {
         }
     };
 
+    // ---- 1.0.7: 📺 동영상 소리 실시간 번역(내부 오디오 캡처) ----
+
+    /** 1.0.7 — 이 세션에서 마이크 입력(AudioRecord)을 여는지. 동영상 소리 번역은 내부 오디오만 쓴다. */
+    static boolean usesMicInput(boolean playbackMode) {
+        return !playbackMode;
+    }
+
+    /**
+     * 1.0.7 — 세션 출력 갈래. 동영상 소리 번역은 언제나 내 귀(통화 경로 = 이어폰/안경/폰 스피커)로만
+     * 내보낸다(동시통역과 같은 규칙 — 상대용 미디어 출력 없음).
+     */
+    static int outputRouteFor(boolean playbackMode, boolean simultaneousMode,
+                              boolean forceSpeaker, boolean routeForCounterpart) {
+        if (playbackMode || simultaneousMode || forceSpeaker) {
+            return AudioEngine.OUTPUT_COMM;
+        }
+        return routeForCounterpart ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM;
+    }
+
+    /**
+     * 1.0.7 — 업링크 잠금(모델 발화 중 일시 정지)을 쓰는지.
+     * 동영상 소리 번역은 마이크가 없고 excludeUid 로 우리 번역 음성이 빠져 에코가 없으므로
+     * 모델이 말하는 중에도 캡처한 동영상 소리를 계속 보낸다.
+     */
+    static boolean uplinkMuteApplies(boolean playbackMode) {
+        return !playbackMode;
+    }
+
+    /**
+     * 1.0.7 — 세션에 음성 명령 도구를 넣을지. 동영상 소리(대사·노래)로 모드가 바뀌거나
+     * 대화가 끝나지 않게 재생 모드에서는 도구를 아예 보내지 않는다.
+     */
+    static boolean toolsForSession(boolean playbackMode, boolean prefVoiceCommands) {
+        return !playbackMode && prefVoiceCommands;
+    }
+
+    /** 1.0.7 — 세션 시스템 프롬프트. 재생 모드면 동영상 소리 전용 + 동시통역 규칙을 재사용한다. */
+    static String sessionPrompt(Context context, boolean playbackMode, int preset) {
+        if (playbackMode) {
+            return playbackPrompt(context);
+        }
+        if (preset == 1) {
+            return Prefs.interpSimultaneous(context) ? simultaneousPrompt(context) : interpreterPrompt(context);
+        }
+        if (preset == 2) {
+            return context.getString(R.string.preset_prompt_drive);
+        }
+        return Prefs.systemPrompt(context);
+    }
+
+    /**
+     * 1.0.7 — 📺 동영상 소리 실시간 번역 프롬프트.
+     * 동영상 소리 전용 규칙(preset_prompt_playback) + 1.0.6 동시통역 프롬프트·상대 언어 규칙.
+     */
+    static String playbackPrompt(Context context) {
+        return context.getString(R.string.preset_prompt_playback)
+                + "\n\n" + simultaneousPrompt(context);
+    }
+
+    /** 1.0.7 — 지금 동영상 소리 번역이 도는지. */
+    public static boolean isPlaybackMode() {
+        return playbackCaptureActive;
+    }
+
+    /** 1.0.7 — 지금 "앱 소리가 안 잡혀요" 상태인지. */
+    public static boolean isPlaybackSilent() {
+        return playbackSilentStuckGlobal;
+    }
+
+    /** 1.0.7 시험용: 재생 모드 정적 표시를 직접 맞춘다. */
+    static void setPlaybackFlagsForTest(boolean active, boolean silentStuck) {
+        playbackCaptureActive = active;
+        playbackSilentStuckGlobal = silentStuck;
+    }
+
+    /** 1.0.7 — 화면(Activity)이 받아 온 MediaProjection 동의 결과로 동영상 소리 번역 세션을 연다. */
+    private void handleStartPlayback(Intent intent) {
+        int resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED);
+        Intent data = IntentCompat.getParcelableExtra(intent, EXTRA_PROJECTION_DATA, Intent.class);
+        startPlaybackSession(resultCode, data);
+    }
+
+    /**
+     * 1.0.7 — 📺 동영상 소리 실시간 번역 세션 시작.
+     *
+     * <p>순서: 기존 세션 정리 → MediaProjection 얻기 → mediaProjection 형식으로 startForeground
+     * (Android 14+ 는 동의 토큰이 있어야 이 형식을 허용한다) → 내부 오디오 캡처 시작 →
+     * 마이크 없이 출력 트랙만 열기 → 동시통역 파이프라인(저지연 VAD + 전용 프롬프트 + 내 귀 출력)으로 Gemini 연결.
+     */
+    void startPlaybackSession(int resultCode, Intent data) {
+        if (!PlaybackCapture.isSupported(Build.VERSION.SDK_INT)) {
+            notifyError(getString(R.string.playback_unsupported));
+            if (!running) {
+                shutDownQuietly();
+            }
+            return;
+        }
+        String apiKey = ApiModePrefs.activeKey(this);
+        if (apiKey.isEmpty()) {
+            skipWakeRearm = true;
+            notifyError(getString(R.string.session_no_key));
+            if (!running) {
+                shutDownQuietly();
+            }
+            return;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            notifyError(getString(R.string.playback_permission_denied));
+            if (!running) {
+                shutDownQuietly();
+            }
+            return;
+        }
+        MediaProjectionManager manager =
+                (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (manager == null) {
+            notifyError(getString(R.string.playback_unsupported));
+            if (!running) {
+                shutDownQuietly();
+            }
+            return;
+        }
+        // 이미 대화·통역·호출 세션이 있으면 먼저 깨끗이 정리한다(알림 형식도 새로 잡기 위해 포그라운드 내림).
+        if (running) {
+            running = false;
+            releaseRunningSession(true);
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        }
+        skipWakeRearm = false;
+        // 1.0.7 — 동영상 소리 번역은 마이크를 쓰지 않으므로 호출어 대기 마이크도 놓는다
+        // (유튜브 소리에 호출어가 오인 반응하지 않게). 끝나면 stopSession 이 설정대로 다시 듣는다.
+        stopWakeListening(true);
+        // 1) MediaProjection 동의 토큰을 먼저 얻는다(Android 14+ mediaProjection FGS 규칙).
+        MediaProjection projection;
+        try {
+            projection = manager.getMediaProjection(resultCode, data);
+        } catch (Exception e) {
+            Log.e(TAG, "getMediaProjection failed", e);
+            projection = null;
+        }
+        if (projection == null) {
+            notifyError(getString(R.string.playback_permission_denied));
+            shutDownQuietly();
+            return;
+        }
+        mediaProjection = projection;
+        playbackMode = true;
+        playbackSilentStuck = false;
+        playbackCaptureActive = true;
+        playbackSilentStuckGlobal = false;
+        // 2) mediaProjection 형식으로 포그라운드 시작(알림에 [■ 번역 중지]).
+        if (!startPlaybackForeground()) {
+            notifyError(getString(R.string.playback_capture_failed));
+            stopPlaybackCapture();
+            shutDownQuietly();
+            return;
+        }
+        try {
+            projection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    Log.i(TAG, "MediaProjection stopped");
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (playbackMode) {
+                                pendingStopStatus = getString(R.string.playback_stopped);
+                                stopSession();
+                            }
+                        }
+                    });
+                }
+            }, main);
+        } catch (Exception e) {
+            Log.w(TAG, "registerCallback failed", e);
+        }
+
+        running = true;
+        sessionText.clear();
+        resetInterpreterState();
+        resetRecentTranscript();
+        pendingEnd = false;
+        pendingModeNotice = null;
+        main.removeCallbacks(forceEnd);
+        main.removeCallbacks(micDiagTick);
+        sessionReady = false;
+        resetLatestGlassesFrame();
+        sessionHeardVoice = false;
+        sessionStartedAtMs = SystemClock.elapsedRealtime();
+        lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
+        pendingStopStatus = null;
+        // 3) 번역 파이프라인: 1.0.6 동시통역(듣기 전용) 규칙을 그대로 재사용한다.
+        interpreterMode = true;
+        simultaneousMode = true;
+        forceSpeaker = false;
+        routeForCounterpart = false;
+        outputRouteLocked = true;
+        AudioYieldGuard guard = yieldGuard;
+        if (guard != null) {
+            // 1.0.7 — 오디오 초점을 요청하지 않는다(GAIN_TRANSIENT 를 잡으면 유튜브·모르페가 일시정지된다).
+            guard.setSessionActive(false);
+        }
+        // 4) 내부 오디오 캡처(excludeUid(우리 UID) — 이어폰으로 나가는 번역 음성은 다시 들어오지 않는다).
+        final PlaybackCaptureEngine capture = new PlaybackCaptureEngine(this, projection,
+                new PlaybackCaptureEngine.Listener() {
+                    @Override
+                    public void onPcm(byte[] pcm, int length) {
+                        if (!playbackMode) {
+                            return;
+                        }
+                        GeminiLiveClient active = client;
+                        if (active != null) {
+                            active.sendAudio(pcm, length);
+                        }
+                    }
+
+                    @Override
+                    public void onLevel(int rms, boolean silentStuck) {
+                        onPlaybackLevel(silentStuck);
+                    }
+                });
+        playbackCapture = capture;
+        if (!capture.start()) {
+            notifyError(getString(R.string.playback_capture_failed));
+            pendingStopStatus = getString(R.string.playback_capture_failed);
+            stopSession();
+            return;
+        }
+        // 5) 마이크 없이 번역 음성 출력 트랙만 연다(이어폰 → 유선 → 폰 스피커 순).
+        final AudioEngine engine = new AudioEngine(this);
+        audio = engine;
+        engine.setRouteChangeListener(new AudioEngine.RouteChangeListener() {
+            @Override
+            public void onAudioRouteChanged(boolean bluetoothOutputActive) {
+                if (!running || audio != engine) {
+                    return;
+                }
+                refreshUplinkMute();
+                applyOutputRoute();
+            }
+        });
+        if (!engine.startOutputOnly()) {
+            notifyError(getString(R.string.playback_no_output));
+            pendingStopStatus = getString(R.string.playback_no_output);
+            stopSession();
+            return;
+        }
+        engine.setUplinkMuted(!uplinkMuteApplies(true));
+        status(getString(R.string.playback_status_connecting), true);
+        dispatchPlaybackState(true, false, getString(R.string.playback_status_connecting));
+        updateNotificationText(getString(R.string.notif_playback_text));
+        // 6) 동시통역 파이프라인(저지연 VAD + 동영상 소리 프롬프트 + 내 귀 출력)으로 연결.
+        String prompt = buildPrompt(Prefs.preset(this));
+        final int generation = clientGeneration.incrementAndGet();
+        client = new GeminiLiveClient(
+                apiKey,
+                Prefs.model(this),
+                prompt,
+                Prefs.voice(this),
+                toolsForSession(true, Prefs.voiceCommands(this)),
+                true,               // 1.0.7 — 동시통역과 같은 저지연 VAD
+                new GatedListener(generation));
+        applyOutputRoute();
+        client.connect();
+    }
+
+    /** 1.0.7 — mediaProjection 형식으로 포그라운드를 시작한다(동의 토큰을 얻은 뒤에만 부른다). */
+    private boolean startPlaybackForeground() {
+        try {
+            int type = foregroundServiceType(true, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID,
+                    playbackNotification(getString(R.string.notif_playback_text)), type);
+            return true;
+        } catch (Throwable e) {
+            Log.e(TAG, "startForeground(mediaProjection) failed", e);
+            return false;
+        }
+    }
+
+    /** 1.0.7 — 캡처 무음 상태가 바뀌었다: 5초 이상 무음이면 "앱 소리가 안 잡혀요" 안내. */
+    private void onPlaybackLevel(boolean stuck) {
+        if (!playbackMode) {
+            return;
+        }
+        playbackSilentStuck = stuck;
+        playbackSilentStuckGlobal = stuck;
+        String text = getString(stuck
+                ? R.string.playback_silent_warning : R.string.playback_status_running);
+        status(text, true);
+        updateNotificationText(text);
+        dispatchPlaybackState(true, stuck, text);
+    }
+
+    /** 1.0.7 — 내부 오디오 캡처와 MediaProjection 을 멈추고 놓는다. */
+    private void stopPlaybackCapture() {
+        boolean wasActive = playbackCaptureActive;
+        playbackMode = false;
+        playbackCaptureActive = false;
+        playbackSilentStuck = false;
+        playbackSilentStuckGlobal = false;
+        PlaybackCaptureEngine capture = playbackCapture;
+        playbackCapture = null;
+        if (capture != null) {
+            try {
+                capture.stop();
+            } catch (Exception ignored) {
+            }
+        }
+        MediaProjection projection = mediaProjection;
+        mediaProjection = null;
+        if (projection != null) {
+            try {
+                projection.stop();
+            } catch (Exception ignored) {
+            }
+        }
+        if (wasActive) {
+            dispatchPlaybackState(false, false, "");
+        }
+    }
+
+    private void dispatchPlaybackState(final boolean active, final boolean silentStuck, final String text) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                for (Listener value : listeners) {
+                    try {
+                        value.onPlaybackState(active, silentStuck, text == null ? "" : text);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
     private String promptForPreset(int preset) {
         switch (preset) {
             case 1:
@@ -1004,14 +1408,24 @@ public class LiveSessionService extends Service {
      * 음성 명령을 끈 사용자에게는 도구도 보내지 않으므로 안내도 붙이지 않는다.
      */
     private String buildPrompt(int preset) {
-        String base = (preset == 0) ? Prefs.systemPrompt(this) : promptForPreset(preset);
-        if (Prefs.voiceCommands(this)) {
+        String base;
+        if (playbackMode) {
+            // 1.0.7 — 📺 동영상 소리 번역: 동영상 소리 전용 + 동시통역 규칙.
+            base = sessionPrompt(this, true, preset);
+        } else {
+            base = (preset == 0) ? Prefs.systemPrompt(this) : promptForPreset(preset);
+        }
+        if (toolsForSession(playbackMode, Prefs.voiceCommands(this))) {
             base = base + "\n\n" + getString(R.string.prompt_voice_commands);
         }
         return base;
     }
 
     private String presetName() {
+        if (playbackMode) {
+            // 1.0.7 — 동영상 소리 번역 중에는 상태·알림·노트에 그 이름을 보여 준다.
+            return getString(R.string.playback_mode_name);
+        }
         String[] presets = getResources().getStringArray(R.array.presets);
         int index = Prefs.preset(this);
         // 1.0.6 — 동시통역(듣기 전용) 중에는 상태·알림에 그 이름을 보여 준다.
@@ -1054,6 +1468,10 @@ public class LiveSessionService extends Service {
      */
     private void applyPreset(int preset, boolean fromVoice) {
         final int clamped = Math.max(0, Math.min(2, preset));
+        if (playbackMode) {
+            // 1.0.7 — 동영상 소리 번역 중 모드를 바꾸면 재생 번역을 끝내고 일반 모드로 돌아간다.
+            stopSession();
+        }
         // 1.0.1 — 음성 명령으로 자유 대화("자유 모드로"·"자유 대화로"·"일반 모드로" 등)로 전환하면
         // 켜져 있던 안경 실시간 화면(RTSP·Wi-Fi AP)도 함께 꺼서 순수 음성 자유 대화만 남긴다.
         // 지금 preset 이 이미 0(자유 대화)이어도 반드시 실행한다(early-return 없음).
@@ -1120,8 +1538,9 @@ public class LiveSessionService extends Service {
         // 0.9.6 — 새 세션에 이전 세션의 말하기·잔향·차례·종료 상태가 섞이지 않게 모두 비운다.
         resetStateForRestart();
 
-        interpreterMode = preset == 1;
-        simultaneousMode = interpreterMode && Prefs.interpSimultaneous(this);
+        // 1.0.7 — 동영상 소리 번역 중에는(언어 변경 등) 재생 파이프라인을 그대로 유지한다.
+        interpreterMode = preset == 1 || playbackMode;
+        simultaneousMode = interpreterMode && (playbackMode || Prefs.interpSimultaneous(this));
         // 1.0.6 — 동시통역은 언제나 내 귀(이어폰)로만 내보내므로 폰 스피커 강제를 쓰지 않는다.
         forceSpeaker = interpreterMode && !simultaneousMode && Prefs.interpForceSpeaker(this);
         AudioRouter activeRouter = router;
@@ -1141,7 +1560,7 @@ public class LiveSessionService extends Service {
                 Prefs.model(this),
                 buildPrompt(preset),
                 Prefs.voice(this),
-                Prefs.voiceCommands(this),
+                toolsForSession(playbackMode, Prefs.voiceCommands(this)),
                 simultaneousMode,   // 1.0.6 — 동시통역일 때만 저지연 VAD 설정을 보낸다
                 new GatedListener(generation));
         client = fresh;
@@ -1921,19 +2340,16 @@ public class LiveSessionService extends Service {
         if (engine == null) {
             return;
         }
-        if (simultaneousMode) {
+        if (simultaneousMode || playbackMode) {
             // 1.0.6 — 동시통역(듣기 전용): 상대 말의 한국어 번역을 언제나 내 귀(통화 경로 =
             // 안경/블루투스 이어폰/유선 이어폰)로만 내보낸다. 상대용 폰 스피커 출력은 없다.
+            // 1.0.7 — 동영상 소리 번역도 같은 규칙(이어폰/안경/폰 스피커로만).
             routeForCounterpart = false;
-            engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
-        } else if (forceSpeaker) {
-            // 통화 기기 자체가 폰 스피커로 바뀐 상태라 통화 경로로 보낸다.
-            engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
-        } else {
-            engine.setOutputRoute(routeForCounterpart
-                    ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM);
         }
-        boolean speakerOut = !simultaneousMode && (forceSpeaker || routeForCounterpart);
+        engine.setOutputRoute(outputRouteFor(playbackMode, simultaneousMode,
+                forceSpeaker, routeForCounterpart));
+        boolean speakerOut = !playbackMode && !simultaneousMode
+                && (forceSpeaker || routeForCounterpart);
         // 0.7.2 — 통역 재생 중이거나, 실제로 다른 앱이 마이크를 쓰고 있을 때만 잠시 멈춘다.
         refreshUplinkMute();
         dispatchInterpreterRoute(speakerOut, routeDescription());
@@ -1966,6 +2382,12 @@ public class LiveSessionService extends Service {
     private void refreshUplinkMute() {
         AudioEngine engine = audio;
         if (engine == null) {
+            return;
+        }
+        if (!uplinkMuteApplies(playbackMode)) {
+            // 1.0.7 — 동영상 소리 번역은 내부 오디오만 쓰고(마이크 없음), excludeUid 로 우리 번역 음성도
+            // 빠져 있어 에코 잠금이 필요 없다. 모델이 말하는 중에도 캡처 소리를 계속 흘려보낸다.
+            engine.setUplinkMuted(false);
             return;
         }
         AudioRouter activeRouter = router;
@@ -2070,6 +2492,22 @@ public class LiveSessionService extends Service {
     }
 
     private String routeDescription() {
+        if (playbackMode) {
+            // 1.0.7 — 📺 동영상 소리 번역: 번역 음성이 어디로 나가는지.
+            AudioEngine activeEngine = audio;
+            boolean bt = activeEngine != null && activeEngine.isBluetoothOutputActive();
+            boolean wired = activeEngine != null && activeEngine.isWiredHeadsetActive();
+            int state = SimulInterp.outputState(false, bt,
+                    activeEngine == null ? "" : activeEngine.bluetoothOutputLabel(),
+                    Prefs.glassesName(this), Prefs.glassesAddress(this), wired);
+            if (state == SimulInterp.OUT_GLASSES) {
+                return getString(R.string.playback_route_glasses);
+            }
+            if (state == SimulInterp.OUT_EARPHONES) {
+                return getString(R.string.playback_route_earphones);
+            }
+            return getString(R.string.playback_route_speaker);
+        }
         if (simultaneousMode) {
             // 1.0.6 — 🎧 이어폰 동시통역: 이어폰 연결 시 완전 동시수신, 아니면 안내 문구.
             AudioEngine activeEngine = audio;
@@ -2671,16 +3109,19 @@ public class LiveSessionService extends Service {
      * @param keepHandoff true 면 사진→라이브 전환 객체를 취소하지 않는다.
      *                    (전환 자신이 실패를 처리해 폴백으로 넘어가는 중이거나, 세션 시작이 실패한 직후)
      */
-    private void stopSession(boolean keepHandoff) {
-        if (!keepHandoff) {
-            PhotoLiveHandoff pendingPhoto = handoff;
+    /**
+     * 1.0.7 — 지금 돌고 있는 세션 자원(클라이언트·오디오·라우터·내부 오디오 캡처)을 조용히 놓는다.
+     * 서비스는 유지하므로 호출어 대기 재개·알림 정리는 부르는 쪽(stopSession)이 한다.
+     */
+    private void releaseRunningSession(boolean cancelHandoff) {
+        PhotoLiveHandoff pendingPhoto = handoff;
+        if (cancelHandoff) {
             handoff = null;
             if (pendingPhoto != null) {
                 pendingPhoto.cancel();
             }
         }
         photoLiveNoticePending = false;
-        running = false;
         sessionReady = false;
         // 0.9.5 — 세션이 끝나면 캐시한 안경 실시간 화면 프레임도 버린다.
         resetLatestGlassesFrame();
@@ -2705,6 +3146,8 @@ public class LiveSessionService extends Service {
         if (activeRouter != null) {
             activeRouter.stop();
         }
+        // 1.0.7 — 동영상 소리 번역이면 캡처와 MediaProjection 도 놓고 화면에 꺼짐을 알린다.
+        stopPlaybackCapture();
         if (speakerTts != null) {
             speakerTts.stop();
         }
@@ -2716,18 +3159,24 @@ public class LiveSessionService extends Service {
         // 0.9.6 — 닫은 뒤 예전 클라이언트 콜백이 세션을 다시 건드리지 못하게 막는다.
         clientGeneration.incrementAndGet();
         resetRecentTranscript();
+        interpreterMode = false;
+        resetInterpreterState();
+    }
+
+    private void stopSession(boolean keepHandoff) {
+        final boolean wasPlayback = playbackMode;
+        running = false;
+        releaseRunningSession(!keepHandoff);
         if (Prefs.phoneCamera(this)) {
             // 대화가 끝나면 폰 카메라는 자동으로 끈다(배터리·API 한도).
             Prefs.setPhoneCamera(this, false);
             dispatchPhoneCameraChanged(false);
         }
-        interpreterMode = false;
-        resetInterpreterState();
         // 0.7.2 — 연결 실패 등으로 멈추면 그 원인을 상태 줄에 남긴다(대기 중으로 덮지 않는다).
         String finalStatus = pendingStopStatus;
         pendingStopStatus = null;
         status(finalStatus != null ? finalStatus : "대기 중", false);
-        saveNote();
+        saveNote(wasPlayback ? getString(R.string.playback_mode_name) : presetName());
         // 0.6.0 — 호출 대기가 켜져 있으면 서비스를 살려 두고 조용히 새 호출어를 다시 듣는다.
         if (!skipWakeRearm && Prefs.wakeWord(this)) {
             skipWakeRearm = false;
@@ -2741,12 +3190,16 @@ public class LiveSessionService extends Service {
 
     /** 대화가 끝나면 노트로 남긴다. (기록 화면에서 다시 볼 수 있다) */
     private void saveNote() {
+        saveNote(presetName());
+    }
+
+    private void saveNote(String name) {
         String text = sessionText.text();
         sessionText.clear();
         if (text.trim().isEmpty()) {
             return;
         }
-        NoteStore.save(this, presetName(), text);
+        NoteStore.save(this, name, text);
     }
 
     private void status(String text, boolean isRunning) {
@@ -2927,6 +3380,14 @@ public class LiveSessionService extends Service {
         public void onReady() {
             sessionReady = true;
             status("대화 중", true);
+            if (playbackMode) {
+                // 1.0.7 — 동영상 소리 번역 준비 완료.
+                String readyText = getString(playbackSilentStuck
+                        ? R.string.playback_silent_warning : R.string.playback_status_running);
+                status(readyText, true);
+                updateNotificationText(readyText);
+                dispatchPlaybackState(true, playbackSilentStuck, readyText);
+            }
             // 0.8.8 — 사진을 기다리던 전환이 있으면 준비된 이 대화에 사진과 질문을 넣는다.
             final PhotoLiveHandoff pendingPhoto = handoff;
             if (pendingPhoto != null && pendingPhoto.isConnecting()) {
@@ -2987,7 +3448,8 @@ public class LiveSessionService extends Service {
             recordUserTranscript(text);
             // 0.9.15 — "대화 종료"처럼 분명한 종료 명령이면 Gemini 가 end_session 도구를 부르지 않아도
             // 클라이언트가 확정적으로 대화를 마무리한다(질문·부정 문맥은 isClearVoiceEndCommand 가 거른다).
-            if (isClearVoiceEndCommand(recentTranscriptForGuard())) {
+            // 1.0.7 — 동영상 소리 번역에서는 영상 속 대사로 대화가 끝나지 않게 이 판단을 건너뛴다.
+            if (!playbackMode && isClearVoiceEndCommand(recentTranscriptForGuard())) {
                 finishByVoice();
             }
             // 0.9.10 — 사용자 발화가 시작되면 열려 있던 AI 줄은 닫는다(다음 AI 출력은 새 "AI: " 줄).
@@ -3112,6 +3574,8 @@ public class LiveSessionService extends Service {
     public void onDestroy() {
         running = false;
         sessionReady = false;
+        // 1.0.7 — 동영상 소리 번역 캡처·MediaProjection 정리.
+        stopPlaybackCapture();
         resetLatestGlassesFrame();
         wakeYielded = false;
         main.removeCallbacks(micDiagTick);
