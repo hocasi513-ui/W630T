@@ -224,9 +224,13 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
             return;
         }
         if (resultCode == RESULT_OK && data != null) {
-            VideoTranslateUi.startService(this, resultCode, data);
-            Toast.makeText(this, R.string.playback_toast_started, Toast.LENGTH_LONG).show();
-            renderPlaybackState(true, false, getString(R.string.playback_status_connecting));
+            if (VideoTranslateUi.startService(this, resultCode, data)) {
+                Toast.makeText(this, R.string.playback_toast_started, Toast.LENGTH_LONG).show();
+                renderPlaybackState(true, false, getString(R.string.playback_status_connecting));
+            } else {
+                Toast.makeText(this, R.string.playback_toast_not_started, Toast.LENGTH_LONG).show();
+                renderPlaybackState(false, false, "");
+            }
         } else {
             Toast.makeText(this, R.string.playback_permission_denied, Toast.LENGTH_LONG).show();
         }

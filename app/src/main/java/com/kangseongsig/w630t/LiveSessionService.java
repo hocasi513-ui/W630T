@@ -1,5 +1,6 @@
 package com.kangseongsig.w630t;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -9,6 +10,7 @@ import android.app.SearchManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
@@ -221,6 +223,8 @@ public class LiveSessionService extends Service {
     private volatile boolean playbackMode = false;
     private MediaProjection mediaProjection;
     private PlaybackCaptureEngine playbackCapture;
+    /** 1.0.8 — startForeground(mediaProjection) 실패 시 원인(짧은 예외 메시지). */
+    private String playbackForegroundError;
     private volatile boolean playbackSilentStuck = false;
     /**
      * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용). 통역 모드에서 켜면 상대 말을 이어폰으로 텀 없이
@@ -1120,41 +1124,39 @@ public class LiveSessionService extends Service {
     /**
      * 1.0.7 — 📺 동영상 소리 실시간 번역 세션 시작.
      *
-     * <p>순서: 기존 세션 정리 → MediaProjection 얻기 → mediaProjection 형식으로 startForeground
-     * (Android 14+ 는 동의 토큰이 있어야 이 형식을 허용한다) → 내부 오디오 캡처 시작 →
-     * 마이크 없이 출력 트랙만 열기 → 동시통역 파이프라인(저지연 VAD + 전용 프롬프트 + 내 귀 출력)으로 Gemini 연결.
+     * <p>1.0.8 — 순서 교정: 기존 세션 정리 → <b>mediaProjection 형식으로 startForeground() 먼저</b> →
+     * <b>그다음에</b> MediaProjection 얻기(Android 14+ 필수 순서) → 캡처 시작 전 콜백 등록 →
+     * 내부 오디오 캡처 시작 → 마이크 없이 출력 트랙만 열기 → 동시통역 파이프라인으로 Gemini 연결.
+     *
+     * <p>v1.0.7 은 getMediaProjection() 을 먼저 불러 SecurityException 이 나고, startForeground() 를
+     * 한 번도 못 부른 채 서비스가 끝나 ForegroundServiceDidNotStartInTimeException 으로 앱이 죽었다.
+     * 그래서 이 메서드의 어느 실패 경로든 {@link #abortPlaybackStart} 로 모아 startForegroundService()
+     * 계약을 반드시 지킨다.
      */
     void startPlaybackSession(int resultCode, Intent data) {
         if (!PlaybackCapture.isSupported(Build.VERSION.SDK_INT)) {
             notifyError(getString(R.string.playback_unsupported));
-            if (!running) {
-                shutDownQuietly();
-            }
+            abortPlaybackStart(resultCode, data, false);
             return;
         }
         String apiKey = ApiModePrefs.activeKey(this);
         if (apiKey.isEmpty()) {
             skipWakeRearm = true;
             notifyError(getString(R.string.session_no_key));
-            if (!running) {
-                shutDownQuietly();
-            }
+            abortPlaybackStart(resultCode, data, false);
             return;
         }
         if (resultCode != Activity.RESULT_OK || data == null) {
+            // 사용자가 실제로 화면 공유를 취소한 경우에만 이 문구를 쓴다.
             notifyError(getString(R.string.playback_permission_denied));
-            if (!running) {
-                shutDownQuietly();
-            }
+            abortPlaybackStart(resultCode, data, false);
             return;
         }
         MediaProjectionManager manager =
                 (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (manager == null) {
             notifyError(getString(R.string.playback_unsupported));
-            if (!running) {
-                shutDownQuietly();
-            }
+            abortPlaybackStart(resultCode, data, false);
             return;
         }
         // 이미 대화·통역·호출 세션이 있으면 먼저 깨끗이 정리한다(알림 형식도 새로 잡기 위해 포그라운드 내림).
@@ -1167,17 +1169,31 @@ public class LiveSessionService extends Service {
         // 1.0.7 — 동영상 소리 번역은 마이크를 쓰지 않으므로 호출어 대기 마이크도 놓는다
         // (유튜브 소리에 호출어가 오인 반응하지 않게). 끝나면 stopSession 이 설정대로 다시 듣는다.
         stopWakeListening(true);
-        // 1) MediaProjection 동의 토큰을 먼저 얻는다(Android 14+ mediaProjection FGS 규칙).
+        // 1.0.8 — 호출어 대기 포그라운드(마이크 형식)가 남아 있으면 내려서 알림 형식을 새로 잡는다.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        // 1) 1.0.8 — Android 14+ 필수 순서: mediaProjection 형식으로 startForeground() 를 먼저 부른다.
+        //    (동의 토큰을 받은 뒤라야 이 형식이 허용된다. getMediaProjection() 보다 뒤에 부르면
+        //     SecurityException 이 나고 포그라운드도 못 잡아 앱이 ForegroundServiceDidNotStartInTime 으로 죽는다)
+        if (!startPlaybackForeground()) {
+            String detail = playbackForegroundError == null ? "" : playbackForegroundError;
+            notifyError(getString(R.string.playback_foreground_failed, detail));
+            abortPlaybackStart(resultCode, data, false);
+            return;
+        }
+        // 2) 포그라운드가 mediaProjection 형식으로 잡힌 뒤에야 MediaProjection 동의 토큰을 얻는다.
         MediaProjection projection;
+        String projectionError = null;
         try {
             projection = manager.getMediaProjection(resultCode, data);
         } catch (Exception e) {
             Log.e(TAG, "getMediaProjection failed", e);
             projection = null;
+            projectionError = shortErrorDetail(e);
         }
         if (projection == null) {
-            notifyError(getString(R.string.playback_permission_denied));
-            shutDownQuietly();
+            notifyError(getString(R.string.playback_projection_failed,
+                    projectionError == null ? "" : projectionError));
+            abortPlaybackStart(resultCode, data, true);
             return;
         }
         mediaProjection = projection;
@@ -1185,13 +1201,7 @@ public class LiveSessionService extends Service {
         playbackSilentStuck = false;
         playbackCaptureActive = true;
         playbackSilentStuckGlobal = false;
-        // 2) mediaProjection 형식으로 포그라운드 시작(알림에 [■ 번역 중지]).
-        if (!startPlaybackForeground()) {
-            notifyError(getString(R.string.playback_capture_failed));
-            stopPlaybackCapture();
-            shutDownQuietly();
-            return;
-        }
+        // 3) 1.0.8 — Android 14+ 공식 권장: 캡처를 시작하기 전에 MediaProjection.Callback 을 먼저 등록한다.
         try {
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override
@@ -1226,7 +1236,7 @@ public class LiveSessionService extends Service {
         sessionStartedAtMs = SystemClock.elapsedRealtime();
         lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
         pendingStopStatus = null;
-        // 3) 번역 파이프라인: 1.0.6 동시통역(듣기 전용) 규칙을 그대로 재사용한다.
+        // 4) 번역 파이프라인: 1.0.6 동시통역(듣기 전용) 규칙을 그대로 재사용한다.
         interpreterMode = true;
         simultaneousMode = true;
         forceSpeaker = false;
@@ -1237,7 +1247,7 @@ public class LiveSessionService extends Service {
             // 1.0.7 — 오디오 초점을 요청하지 않는다(GAIN_TRANSIENT 를 잡으면 유튜브·모르페가 일시정지된다).
             guard.setSessionActive(false);
         }
-        // 4) 내부 오디오 캡처(excludeUid(우리 UID) — 이어폰으로 나가는 번역 음성은 다시 들어오지 않는다).
+        // 5) 내부 오디오 캡처(excludeUid(우리 UID) — 이어폰으로 나가는 번역 음성은 다시 들어오지 않는다).
         final PlaybackCaptureEngine capture = new PlaybackCaptureEngine(this, projection,
                 new PlaybackCaptureEngine.Listener() {
                     @Override
@@ -1263,7 +1273,7 @@ public class LiveSessionService extends Service {
             stopSession();
             return;
         }
-        // 5) 마이크 없이 번역 음성 출력 트랙만 연다(이어폰 → 유선 → 폰 스피커 순).
+        // 6) 마이크 없이 번역 음성 출력 트랙만 연다(이어폰 → 유선 → 폰 스피커 순).
         final AudioEngine engine = new AudioEngine(this);
         audio = engine;
         engine.setRouteChangeListener(new AudioEngine.RouteChangeListener() {
@@ -1286,7 +1296,7 @@ public class LiveSessionService extends Service {
         status(getString(R.string.playback_status_connecting), true);
         dispatchPlaybackState(true, false, getString(R.string.playback_status_connecting));
         updateNotificationText(getString(R.string.notif_playback_text));
-        // 6) 동시통역 파이프라인(저지연 VAD + 동영상 소리 프롬프트 + 내 귀 출력)으로 연결.
+        // 7) 동시통역 파이프라인(저지연 VAD + 동영상 소리 프롬프트 + 내 귀 출력)으로 연결.
         String prompt = buildPrompt(Prefs.preset(this));
         final int generation = clientGeneration.incrementAndGet();
         client = new GeminiLiveClient(
@@ -1301,8 +1311,15 @@ public class LiveSessionService extends Service {
         client.connect();
     }
 
-    /** 1.0.7 — mediaProjection 형식으로 포그라운드를 시작한다(동의 토큰을 얻은 뒤에만 부른다). */
+    /**
+     * 1.0.8 — mediaProjection 형식으로 포그라운드를 시작한다.
+     *
+     * <p>Android 14+ 에서는 이 호출을 {@link MediaProjectionManager#getMediaProjection} 보다 <b>먼저</b>
+     * 해야 한다(동의 토큰은 이미 Activity 가 받아 두었다). 실패하면 {@link #playbackForegroundError} 에
+     * 짧은 원인을 남긴다.
+     */
     private boolean startPlaybackForeground() {
+        playbackForegroundError = null;
         try {
             int type = foregroundServiceType(true, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
             ServiceCompat.startForeground(this, NOTIFICATION_ID,
@@ -1310,8 +1327,81 @@ public class LiveSessionService extends Service {
             return true;
         } catch (Throwable e) {
             Log.e(TAG, "startForeground(mediaProjection) failed", e);
+            playbackForegroundError = shortErrorDetail(e);
             return false;
         }
+    }
+
+    /** 1.0.8 — 오류 문구에 붙일 짧은 예외 설명(한 줄·90자 이하). */
+    static String shortErrorDetail(Throwable e) {
+        if (e == null) {
+            return "";
+        }
+        String message = e.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = e.getClass().getSimpleName();
+        }
+        message = message.trim().replace('\n', ' ').replace('\r', ' ');
+        if (message.length() > 90) {
+            message = message.substring(0, 90) + "…";
+        }
+        return message;
+    }
+
+    /**
+     * 1.0.8 — 동영상 소리 번역 시작이 실패로 끝날 때의 안전 정리.
+     *
+     * <p>서비스가 {@code startForegroundService()} 로 시작된 경우 5초 안에 {@code startForeground()} 를
+     * 부르지 않으면 Android 14+ 가 {@code ForegroundServiceDidNotStartInTimeException} 으로 앱을 죽인다
+     * (v1.0.7 실기기 스택트레이스). 아직 포그라운드를 잡지 못했으면 가벼운 알림으로 계약을 먼저 채우고
+     * ({@link #startForegroundForContract}) 바로 내린다. 실제 재생 세션이 돌고 있으면 그대로 둔다.
+     */
+    private void abortPlaybackStart(int resultCode, Intent data, boolean foregroundStarted) {
+        playbackMode = false;
+        playbackCaptureActive = false;
+        playbackSilentStuck = false;
+        playbackSilentStuckGlobal = false;
+        dispatchPlaybackState(false, false, "");
+        if (running) {
+            return;
+        }
+        if (!foregroundStarted) {
+            startForegroundForContract(resultCode, data);
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    /**
+     * 1.0.8 — 실제 시작에는 실패했지만 {@code startForegroundService()} 계약만 채우기 위한 최소 포그라운드.
+     *
+     * <p>동의 토큰이 있으면 mediaProjection 형식, 없으면 microphone 형식(RECORD_AUDIO 가 있을 때)을
+     * 시도한다. 이 호출 뒤에 호출 쪽이 곧바로 stopForeground + stopSelf 로 내린다.
+     */
+    private void startForegroundForContract(int resultCode, Intent data) {
+        boolean api29 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+        Notification notification = playbackNotification(getString(R.string.playback_status_connecting));
+        if (api29 && resultCode == Activity.RESULT_OK && data != null) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
+                        foregroundServiceType(true, true));
+                return;
+            } catch (Throwable e) {
+                Log.w(TAG, "contract startForeground(mediaProjection) failed", e);
+            }
+        }
+        boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        if (hasMic) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
+                        foregroundServiceType(false, api29));
+                return;
+            } catch (Throwable e) {
+                Log.w(TAG, "contract startForeground(microphone) failed", e);
+            }
+        }
+        Log.w(TAG, "contract startForeground skipped: no allowed foreground service type");
     }
 
     /** 1.0.7 — 캡처 무음 상태가 바뀌었다: 5초 이상 무음이면 "앱 소리가 안 잡혀요" 안내. */

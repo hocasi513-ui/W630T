@@ -3,6 +3,7 @@ package com.kangseongsig.w630t;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -503,5 +504,139 @@ public class VideoSoundTranslateTest {
                 android.Manifest.permission.BLUETOOTH_CONNECT,
                 android.Manifest.permission.BLUETOOTH_SCAN,
                 android.Manifest.permission.NEARBY_WIFI_DEVICES);
+    }
+
+    // ---- 7. 1.0.8 — startForeground 를 getMediaProjection 보다 먼저(Android 14+ 필수 순서), 실패해도 계약 준수 ----
+
+    private static String playbackSessionSource() throws Exception {
+        File source = new File("src/main/java/com/kangseongsig/w630t/LiveSessionService.java");
+        if (!source.exists()) {
+            source = new File("app/src/main/java/com/kangseongsig/w630t/LiveSessionService.java");
+        }
+        assertTrue(source.exists());
+        String text = new String(Files.readAllBytes(source.toPath()), StandardCharsets.UTF_8);
+        int start = text.indexOf("void startPlaybackSession(");
+        assertTrue("startPlaybackSession 메서드를 찾는다", start >= 0);
+        int end = text.indexOf("private boolean startPlaybackForeground()", start);
+        assertTrue(end > start);
+        return text.substring(start, end);
+    }
+
+    @Test
+    public void playbackStartCallsStartForegroundBeforeGetMediaProjection() throws Exception {
+        String body = playbackSessionSource();
+        int foreground = body.indexOf("startPlaybackForeground()");
+        int projection = body.indexOf("manager.getMediaProjection(");
+        assertTrue("startPlaybackForeground() 호출", foreground >= 0);
+        assertTrue("manager.getMediaProjection() 호출", projection >= 0);
+        assertTrue("Android 14+ 필수 순서: startForeground(mediaProjection) 가 getMediaProjection 보다 먼저여야 한다"
+                + " (foreground=" + foreground + ", projection=" + projection + ")", foreground < projection);
+        int callback = body.indexOf("projection.registerCallback(");
+        assertTrue("MediaProjection.Callback 등록", callback > projection);
+        int captureStart = body.indexOf("capture.start()");
+        assertTrue("캡처 시작 전에 콜백을 등록한다", callback < captureStart);
+    }
+
+    @Test
+    public void validConsentStartsPlaybackForegroundBeforeProjectionAndFailsSafely() {
+        ApiModePrefs.setMode(app, ApiModePrefs.MODE_FREE);
+        ApiModePrefs.setFreeApiKey(app, "test-free-key");
+        serviceController = Robolectric.buildService(LiveSessionService.class).create();
+        LiveSessionService service = serviceController.get();
+        org.robolectric.shadows.ShadowService shadow = Shadows.shadowOf(service);
+        Intent data = new Intent().setData(Uri.parse("content://projection/token"));
+        service.startPlaybackSession(Activity.RESULT_OK, data);
+
+        // Robolectric 에는 MediaProjection 서비스가 없어 getMediaProjection 이 실패한다.
+        // 그런데도 startForeground() 가 먼저 불렸다는 증거: 실패 뒤에도 마지막 포그라운드 알림 id 가 남는다
+        // (getMediaProjection 을 먼저 불렀다면 예외로 startForeground 를 못 부르므로 id 가 0 이다).
+        assertTrue("getMediaProjection 보다 먼저 startForeground() 를 부른다",
+                shadow.getLastForegroundNotificationId() > 0);
+        assertFalse("playbackMode 로 남지 않는다", LiveSessionService.isPlaybackMode());
+        assertTrue("실패 시 스스로 서비스를 멈춘다", shadow.isStoppedBySelf());
+        assertTrue("실패 시 포그라운드도 내린다", shadow.isForegroundStopped());
+        LiveSessionService.setPlaybackFlagsForTest(false, false);
+    }
+
+    @Test
+    public void earlyReturnFromCanceledConsentStillCallsStartForegroundOnce() {
+        grantAll();
+        ApiModePrefs.setMode(app, ApiModePrefs.MODE_FREE);
+        ApiModePrefs.setFreeApiKey(app, "test-free-key");
+        serviceController = Robolectric.buildService(LiveSessionService.class).create();
+        LiveSessionService service = serviceController.get();
+        org.robolectric.shadows.ShadowService shadow = Shadows.shadowOf(service);
+        service.startPlaybackSession(Activity.RESULT_CANCELED, null);
+
+        assertFalse(LiveSessionService.isPlaybackMode());
+        assertTrue("startForegroundService() 계약: 실패 경로라도 startForeground() 를 한 번은 부른다",
+                shadow.getLastForegroundNotificationId() > 0);
+        assertTrue("곧바로 스스로 서비스를 내린다", shadow.isStoppedBySelf());
+        assertTrue("곧바로 포그라운드도 내린다", shadow.isForegroundStopped());
+    }
+
+    @Test
+    public void earlyReturnWithoutApiKeyStillCallsStartForegroundOnce() {
+        grantAll();
+        Prefs.setApiKey(app, "");
+        ApiModePrefs.setMode(app, ApiModePrefs.MODE_FREE);
+        ApiModePrefs.setFreeApiKey(app, "");
+        ApiModePrefs.setPaidApiKey(app, "");
+        serviceController = Robolectric.buildService(LiveSessionService.class).create();
+        LiveSessionService service = serviceController.get();
+        org.robolectric.shadows.ShadowService shadow = Shadows.shadowOf(service);
+        Intent data = new Intent().setData(Uri.parse("content://projection/token"));
+        service.startPlaybackSession(Activity.RESULT_OK, data);
+
+        assertFalse(LiveSessionService.isPlaybackMode());
+        assertTrue("API 키가 없어 조기 리턴해도 startForeground() 는 한 번 부른다",
+                shadow.getLastForegroundNotificationId() > 0);
+        assertTrue("곧바로 서비스를 내린다", shadow.isStoppedBySelf());
+        assertTrue("곧바로 포그라운드도 내린다", shadow.isForegroundStopped());
+    }
+
+    @Test
+    public void startServiceRefusesWhenPreconditionsFail() {
+        grantAll();
+        Shadows.shadowOf(app).clearStartedServices();
+        Intent data = new Intent().setData(Uri.parse("content://projection/token"));
+
+        assertFalse("동의 취소면 서비스를 부르지 않는다",
+                VideoTranslateUi.startService(app, Activity.RESULT_CANCELED, null));
+        assertFalse("동의 데이터가 없으면 부르지 않는다",
+                VideoTranslateUi.startService(app, Activity.RESULT_OK, null));
+        assertNull("사전 조건이 안 맞으면 서비스를 아예 부르지 않는다",
+                Shadows.shadowOf(app).getNextStartedService());
+
+        Prefs.setApiKey(app, "");
+        assertFalse("API 키가 없으면 부르지 않는다",
+                VideoTranslateUi.startService(app, Activity.RESULT_OK, data));
+        assertNull(Shadows.shadowOf(app).getNextStartedService());
+
+        Prefs.setApiKey(app, "test-key");
+        shadowApp.denyPermissions(android.Manifest.permission.RECORD_AUDIO);
+        assertFalse("RECORD_AUDIO 없이는 내부 오디오 캡처를 열 수 없으니 부르지 않는다",
+                VideoTranslateUi.startService(app, Activity.RESULT_OK, data));
+        assertNull(Shadows.shadowOf(app).getNextStartedService());
+
+        grantAll();
+        assertTrue("조건이 맞으면 startForegroundService 로 부른다",
+                VideoTranslateUi.startService(app, Activity.RESULT_OK, data));
+        Intent started = Shadows.shadowOf(app).getNextStartedService();
+        assertNotNull(started);
+        assertEquals(LiveSessionService.ACTION_START_PLAYBACK, started.getAction());
+    }
+
+    @Test
+    public void errorDetailKeepsMessageShortAndSingleLine() {
+        assertEquals("", LiveSessionService.shortErrorDetail(null));
+        assertEquals("SecurityException",
+                LiveSessionService.shortErrorDetail(new SecurityException()));
+        String longMessage = new String(new char[200]).replace('\0', 'x');
+        String detail = LiveSessionService.shortErrorDetail(new RuntimeException(longMessage));
+        assertTrue(detail.length() <= 91);
+        assertTrue(detail.endsWith("…"));
+        assertEquals("line1 line2",
+                LiveSessionService.shortErrorDetail(new RuntimeException(" line1\nline2 ")));
     }
 }

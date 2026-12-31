@@ -1,9 +1,11 @@
 package com.kangseongsig.w630t;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.view.View;
 import android.widget.Button;
@@ -54,14 +56,47 @@ public final class VideoTranslateUi {
         return intent;
     }
 
-    /** 서비스에 동영상 소리 번역 시작을 부탁한다(Android 8+ 는 startForegroundService). */
-    static void startService(Context context, int resultCode, Intent data) {
+    /**
+     * 1.0.8 — startForegroundService() 를 불러도 되는지 미리 검사한다.
+     *
+     * <p>startForegroundService() 로 시작한 서비스는 5초 안에 startForeground() 를 한 번은 불러야 한다
+     * (안 부르면 Android 14+ 가 ForegroundServiceDidNotStartInTimeException 으로 앱을 죽인다).
+     * 시작할 수 없는 조건이면 아예 서비스를 부르지 않도록 여기서 먼저 걸러 낸다.
+     */
+    static boolean canStart(Context context, int resultCode, Intent data) {
+        if (context == null) {
+            return false;
+        }
+        if (!supported()) {
+            return false;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            return false;
+        }
+        if (ApiModePrefs.activeKey(context).isEmpty()) {
+            return false;
+        }
+        // 내부 오디오 캡처(AudioPlaybackCapture)와 비상용 마이크 형식 포그라운드 모두 RECORD_AUDIO 가 필요하다.
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * 서비스에 동영상 소리 번역 시작을 부탁한다(Android 8+ 는 startForegroundService).
+     *
+     * @return 실제로 시작을 부탁했으면 true. 사전 조건이 맞지 않아 부르지 않았으면 false.
+     */
+    static boolean startService(Context context, int resultCode, Intent data) {
+        if (!canStart(context, resultCode, data)) {
+            return false;
+        }
         Intent intent = buildStartIntent(context, resultCode, data);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
+            ContextCompat.startForegroundService(context, intent);
         } else {
             context.startService(intent);
         }
+        return true;
     }
 
     /** 서비스에 중지(ACTION_STOP)를 보낸다. */

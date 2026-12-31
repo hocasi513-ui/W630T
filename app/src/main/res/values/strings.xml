@@ -91,6 +91,9 @@
     <string name="playback_hint">📺 유튜브·모르페 등 다른 앱의 소리만 캡처해 한국어로 통역합니다(마이크는 끔). 넷플릭스·디즈니+ 같은 DRM 앱은 무음으로 들어와 번역되지 않습니다. 알림창의 [■ 번역 중지]로 멈춥니다.</string>
     <string name="playback_unsupported">동영상 소리 번역은 Android 10(API 29) 이상에서만 됩니다.</string>
     <string name="playback_permission_denied">화면 공유 권한이 취소되어 동영상 소리 번역을 시작하지 않았습니다.</string>
+    <string name="playback_foreground_failed">화면 공유 준비(포그라운드 서비스)에 실패했습니다: %1$s</string>
+    <string name="playback_projection_failed">화면 공유를 시작하지 못했습니다: %1$s</string>
+    <string name="playback_toast_not_started">지금은 동영상 소리 번역을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요.</string>
     <string name="playback_stopped">화면 공유가 중지되어 동영상 소리 번역을 멈췄습니다.</string>
     <string name="playback_capture_failed">동영상 소리를 캡처하지 못했습니다. 다시 시도해 주세요.</string>
     <string name="playback_no_output">번역 음성을 재생할 출력 장치를 열지 못했습니다.</string>
