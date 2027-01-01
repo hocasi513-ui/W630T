@@ -84,6 +84,14 @@ public class GlassesCamera {
     static final long CAPTURE_COOLDOWN_MS = 1_100L;
     /** 1.0.12 — 마지막 촬영이 끝난 시각(없으면 0). SystemClock.elapsedRealtime 기준. */
     private static volatile long lastCaptureFinishedAtMs = 0L;
+    /**
+     * 1.0.13 — 촬영이 끝난 연결을 그대로 다시 쓰면 안경 카메라가 바빠(0x41 020101FFFF) 셔터를
+     * 또 눌러 사진이 여러 장 찍히므로, 다음 촬영은 반드시 깨끗한 GATT 연결에서 시작한다.
+     * 그 닫기(closeGatt) → 새 연결 전 안정화 대기.
+     */
+    static final long FRESH_GATT_SETTLE_MS = 650L;
+    /** 1.0.13 — 촬영을 마친 연결은 다음 촬영 전에 끊었다 새로 열어야 하는지 기억한다. */
+    private static final FreshGattState FRESH_GATT = new FreshGattState();
 
     /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
     private static final QualityState QUALITY_STATE = new QualityState();
@@ -110,6 +118,32 @@ public class GlassesCamera {
     /** 0.9.19 — 안경 BLE 연결이 끊기거나 새로 붙을 때 마지막 적용 화질 기억을 지운다. */
     static void resetAppliedQuality() {
         QUALITY_STATE.reset();
+    }
+
+    /**
+     * 1.0.13 — 촬영 한 번이 끝나면 그 연결은 '더러운 연결'이 된다(안경이 같은 연결에서 이어진
+     * 촬영을 020101FFFF 로 거절하면서도 셔터는 눌러 사진이 여러 장 찍혔다). 다음 촬영은
+     * closeGatt() 로 끊고 새 연결을 열어야 하며, 그 판단을 이 작은 상태 객체가 맡는다.
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class FreshGattState {
+
+        private volatile boolean needsFreshGatt;
+
+        /** 이번 연결에서 촬영을 마쳤다 — 다음 촬영 전에 GATT 를 새로 열어야 한다. */
+        void markCaptured() {
+            needsFreshGatt = true;
+        }
+
+        /** 새 연결을 열 준비(또는 새 연결 확보)를 마쳤다 — 다음 촬영은 이 연결에서 바로 한다. */
+        void markFresh() {
+            needsFreshGatt = false;
+        }
+
+        /** 다음 촬영 전에 GATT 를 끊고 새로 연결해야 하는지. */
+        boolean needsFreshGatt() {
+            return needsFreshGatt;
+        }
     }
 
     /** 사진 한 장을 찍어 콜백으로 넘긴다. 이미 찍는 중이면 false. */
@@ -173,15 +207,26 @@ public class GlassesCamera {
                     stage.onStage(1, "1/4 안경 카메라 준비 중…", 5);
                     Thread.sleep(cooldown);
                 }
-                // 1.0.12 — 0x41 020101FFFF 촬영 실패가 확정되면 CaptureRetry 가
-                // 같은 연결 재촬영(1.5초 뒤) → GATT 재연결 뒤 재촬영 순서로 자동 복구한다.
+                // 1.0.13 — 직전 촬영에 쓴 연결은 안경 카메라가 바빠 다음 촬영을 거절(020101FFFF)
+                // 하면서도 셔터를 다시 눌러 사진이 여러 장 찍혔다. 다음 촬영은 link() 직전에
+                // GATT 를 완전히 끊어(closeGatt + QUALITY_STATE 리셋 + 짧은 안정화) 새 연결에서
+                // 시작한다 — v1.0.11·v1.0.12 에서 첫 촬영이 한 방에 성공하던 그 깨끗한 연결이다.
+                if (FRESH_GATT.needsFreshGatt()) {
+                    stage.onStage(1, "1/4 안경 연결을 새로 잡는 중…", 8);
+                    frames.clear();
+                    reader.reset();
+                    ble.closeGatt();
+                    resetAppliedQuality();
+                    Thread.sleep(FRESH_GATT_SETTLE_MS);
+                    FRESH_GATT.markFresh();
+                }
+                // 1.0.13 — 020101FFFF 가 확정되면 CaptureRetry 가 GATT 재연결 뒤 딱 한 번만
+                // 다시 찍는다(같은 연결 헛재시도 없음 → 셔터는 최대 2번).
                 return new CaptureRetry().execute(new CaptureRetry.Attempt() {
                     @Override
                     public byte[] run(int attemptNo) throws Exception {
-                        // 2차 시도는 같은 연결 그대로, 1차·3차(재연결 뒤)는 연결을 확인한다.
-                        if (attemptNo != 2 || !ble.isHeyCyanReady()) {
-                            link();
-                        }
+                        // 1차는 위에서 연 깨끗한 연결, 2차는 reconnect 훅이 끊은 뒤 link() 가 새로 연다.
+                        link();
                         boolean burstMode = shoot();
                         return download(burstMode);
                     }
@@ -198,17 +243,20 @@ public class GlassesCamera {
 
                     @Override
                     public void reconnect() {
-                        // 1.0.12 — 기존 GATT 를 disconnect()+close() 로 완전히 닫고 화질 기억도 지운다.
+                        // 1.0.13 — 기존 GATT 를 disconnect()+close() 로 완전히 닫고 화질 기억도 지운다.
                         // (closeGatt 안에서 GlassesCamera.resetAppliedQuality() 호출)
                         frames.clear();
                         reader.reset();
                         ble.closeGatt();
                         resetAppliedQuality();
+                        FRESH_GATT.markFresh();
                     }
                 });
             } finally {
                 ble.setNotifyListener(null);
                 lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();
+                // 1.0.13 — 이 연결은 이제 촬영을 마쳤으니 다음 촬영은 새 연결에서 시작한다.
+                FRESH_GATT.markCaptured();
             }
         }
 
@@ -905,35 +953,35 @@ public class GlassesCamera {
     }
 
     /**
-     * 1.0.12 — 연속 촬영에서 020101FFFF 촬영 실패가 확정됐을 때의 자동 복구 순서.
+     * 1.0.13 — 020101FFFF 촬영 실패가 확정됐을 때의 자동 복구 순서(최대 2회 시도, 재시도 1회).
+     *
+     * <p>v1.0.12 는 같은 연결에서 1.5초 뒤 한 번 더 찍고(2차), 또 실패하면 GATT 를 재연결해
+     * 3차까지 찍었다. 그런데 020101FFFF 를 보내는 시도에서도 안경은 셔터를 눌러 사진이 3장씩
+     * 찍혔다. 그래서 v1.0.13 은 같은 연결 헛재시도를 없애고, 1차 실패 → 바로 GATT 를 끊어
+     * 새로 연결(reconnect) + 650ms 안정화 → 2차 촬영 한 번 → 또 실패하면 포기한다.
      *
      * <ul>
-     *   <li>1차 실패 → 약 1,500ms 대기 뒤 같은 연결에서 2차 촬영(RETRY_SAME_CONNECTION)</li>
-     *   <li>2차 실패 → hooks.reconnect() 로 기존 GATT 를 완전히 끊고 다시 연결한 뒤(QUALITY_STATE
-     *       리셋은 reconnect 가 담당) 약 650ms 안정화 뒤 3차 촬영(RETRY_AFTER_RECONNECT)</li>
-     *   <li>3차 실패 → 시도·재시도 횟수와 진단 요약이 담긴 IllegalStateException(GIVE_UP)</li>
+     *   <li>1차 실패 → hooks.reconnect() 로 기존 GATT 를 완전히 끊고(QUALITY_STATE 리셋 포함)
+     *       약 650ms 안정화 뒤 2차 촬영(RETRY_AFTER_RECONNECT)</li>
+     *   <li>2차 실패 → 시도·재시도 횟수와 진단 요약이 담긴 IllegalStateException(GIVE_UP)</li>
      * </ul>
      * CaptureFailedException 이 아닌 예외(연결 실패·전송 실패 등)는 재시도하지 않고 그대로 알린다.
      * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
      */
     static final class CaptureRetry {
 
-        static final int MAX_ATTEMPTS = 3;
-        static final int MAX_RETRIES = 2;
-        /** 1차 실패 뒤 같은 연결에서 다시 찍기 전 대기. */
-        static final long FIRST_RETRY_DELAY_MS = 1_500L;
+        static final int MAX_ATTEMPTS = 2;
+        static final int MAX_RETRIES = 1;
         /** GATT 재연결(끊기 → 새 연결) 뒤 마지막 촬영 전 안정화 대기. */
         static final long RECONNECT_SETTLE_MS = 650L;
 
-        static final int RETRY_SAME_CONNECTION = 1;
-        static final int RETRY_AFTER_RECONNECT = 2;
-        static final int GIVE_UP = 3;
+        static final int RETRY_AFTER_RECONNECT = 1;
+        static final int GIVE_UP = 2;
 
-        static final String STAGE_RETRY_TEXT = "2/4 안경이 바빴습니다 — 잠시 후 다시 찍는 중…";
         static final String STAGE_RECONNECT_TEXT = "2/4 안경 연결을 다시 잡는 중…";
 
         interface Attempt {
-            /** attemptNo 1(처음), 2(같은 연결 재촬영), 3(재연결 뒤 재촬영). */
+            /** attemptNo 1(처음), 2(재연결 뒤 재촬영). */
             byte[] run(int attemptNo) throws Exception;
         }
 
@@ -958,7 +1006,7 @@ public class GlassesCamera {
             if (failedAttempts >= MAX_ATTEMPTS) {
                 return GIVE_UP;
             }
-            return failedAttempts == 1 ? RETRY_SAME_CONNECTION : RETRY_AFTER_RECONNECT;
+            return RETRY_AFTER_RECONNECT;
         }
 
         byte[] execute(Attempt attempt, Hooks hooks) throws Exception {
@@ -972,14 +1020,9 @@ public class GlassesCamera {
                         throw new IllegalStateException(captureFailedMessage(
                                 failure.diag, failedAttempts, failedAttempts - 1));
                     }
-                    if (decision == RETRY_SAME_CONNECTION) {
-                        hooks.onStage(2, STAGE_RETRY_TEXT, 30);
-                        hooks.sleep(FIRST_RETRY_DELAY_MS);
-                    } else {
-                        hooks.onStage(1, STAGE_RECONNECT_TEXT, 25);
-                        hooks.reconnect();
-                        hooks.sleep(RECONNECT_SETTLE_MS);
-                    }
+                    hooks.onStage(1, STAGE_RECONNECT_TEXT, 25);
+                    hooks.reconnect();
+                    hooks.sleep(RECONNECT_SETTLE_MS);
                     attemptNo = failedAttempts + 1;
                 }
             }

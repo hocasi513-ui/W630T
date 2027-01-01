@@ -16,19 +16,25 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * 1.0.12 — 연속 사진 촬영 020101FFFF 복구 검증.
+ * 1.0.12 / 1.0.13 — 연속 사진 촬영 020101FFFF 복구 검증.
  *
  * 실기기 v1.0.11에서 첫 촬영 뒤 두 번째 촬영이 0x41 카메라 보고 {@code 02 01 01 FF FF} 를 받고도
- * 12초 동안 빈 세션만 21번 받으며 실패했다. 이 시험은 그 복구의 순수 자바 부분을 검증한다.
+ * 12초 동안 빈 세션만 21번 받으며 실패했다. v1.0.12 가 짧은 유예·자동 재시도·GATT 재연결·쿨다운으로
+ * 답은 얻게 했지만, 실패한 시도에서도 안경이 셔터를 눌러 한 번 물을 때마다 사진이 3장씩 찍혔다.
+ * v1.0.13 은 <b>촬영 한 번이 끝난 GATT 연결은 다시 쓰지 않는다</b> — 다음 촬영은 link() 직전에
+ * closeGatt() + QUALITY_STATE 리셋 + 650ms 안정화로 깨끗한 새 연결을 열고, 020101FFFF 가 그래도
+ * 나면 <b>GATT 재연결 뒤 딱 한 번(총 최대 2회)</b>만 다시 찍는다(같은 연결 헛재시도 제거).
  *
  * <ul>
  *   <li>{@code HeyCyanProtocol.isPhotoCaptureFailedReport} — 020101FFFF 판별(정상 보고 0201010000 등과 구분)</li>
  *   <li>{@code GlassesCamera.ReadyWait} — 020101FFFF 뒤 짧은 유예(FAILURE_GRACE_MS)만 기다리고
  *       CAPTURE_FAILED, 그 안에 0x73 준비·사진 조각이 오면 정상 진행</li>
- *   <li>{@code GlassesCamera.CaptureRetry} — 1차 실패 → 1,500ms 뒤 같은 연결 재촬영,
- *       2차 실패 → GATT 재연결 + 650ms 뒤 3차 촬영, 3차 실패 → 진단 요약·재시도 횟수 오류</li>
+ *   <li>{@code GlassesCamera.CaptureRetry} — 1차 실패 → 바로 reconnect + 650ms 뒤 2차 촬영(성공),
+ *       2차 실패 → 진단 요약·재시도 횟수 오류(총 2회 시도, 재시도 1회). 같은 연결 재시도 없음</li>
+ *   <li>{@code GlassesCamera.FreshGattState} — 촬영을 마친 연결 표시(markCaptured)와 새 연결 표시(markFresh)</li>
  *   <li>쿨다운 계산({@code cooldownRemainingMs}) — 이전 촬영 종료 뒤 CAPTURE_COOLDOWN_MS</li>
- *   <li>Runner 배선(소스 검사) — CaptureRetry 사용·ble.closeGatt()·QUALITY_STATE 리셋·쿨다운 저장</li>
+ *   <li>Runner 배선(소스 검사) — 촬영 전 FreshGatt closeGatt·QUALITY_STATE 리셋·안정화·markFresh,
+ *       종료 시 markCaptured, CaptureRetry·link()·쿨다운 저장</li>
  * </ul>
  */
 public class GlassesCameraRetryTest {
@@ -284,11 +290,12 @@ public class GlassesCameraRetryTest {
     }
 
     // =====================================================================
-    // 3. CaptureRetry — 1차 실패 → 1.5초 뒤 같은 연결 재촬영 → 2차 실패 → GATT 재연결 → 3차
+    // 3. CaptureRetry (1.0.13) — 1차 실패 → 바로 GATT 재연결 + 650ms → 2차 촬영.
+    //    같은 연결 헛재시도 없음(최대 2회 시도 = 셔터 최대 2번).
     // =====================================================================
 
     @Test
-    public void captureFailedExceptionRetriesSameConnectionThenSucceeds() throws Exception {
+    public void firstFailureReconnectsThenSecondAttemptSucceeds() throws Exception {
         final GlassesCamera.Diagnostics diag = diagWithFailureReport();
         final List<String> log = new ArrayList<>();
         final byte[] jpeg = new byte[] {9, 8, 7};
@@ -309,62 +316,26 @@ public class GlassesCameraRetryTest {
         byte[] result = retry.execute(attempt, new RecordingHooks(log));
 
         assertSame(jpeg, result);
-        assertEquals(2, ran[0]);
+        assertEquals("총 2회 시도", 2, ran[0]);
         assertEquals(1, retry.failedAttempts());
+        // 1차 실패 → 같은 연결 재촬영 없이 곧바로 재연결 → 650ms 안정화 → 2차 시도.
         assertEquals(Arrays.asList(
                 "attempt:1",
-                "stage:2:" + GlassesCamera.CaptureRetry.STAGE_RETRY_TEXT + ":30",
-                "sleep:" + GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS,
-                "attempt:2"), log);
-        assertFalse("1차 실패는 같은 연결 재촬영이라 재연결하지 않는다", log.contains("reconnect"));
-        assertEquals("1차 재시도 대기는 약 1.5초", 1_500L, GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS);
-        assertTrue("1,000~2,000ms 범위",
-                GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS >= 1_000L
-                        && GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS <= 2_000L);
-    }
-
-    @Test
-    public void secondFailureReconnectsThenSettlesBeforeThirdAttemptSucceeds() throws Exception {
-        final GlassesCamera.Diagnostics diag = diagWithFailureReport();
-        final List<String> log = new ArrayList<>();
-        final byte[] jpeg = new byte[] {4, 5, 6};
-        final GlassesCamera.CaptureRetry.Attempt attempt = new GlassesCamera.CaptureRetry.Attempt() {
-            @Override
-            public byte[] run(int attemptNo) throws Exception {
-                log.add("attempt:" + attemptNo);
-                if (attemptNo <= 2) {
-                    throw new GlassesCamera.CaptureFailedException(diag);
-                }
-                return jpeg;
-            }
-        };
-
-        GlassesCamera.CaptureRetry retry = new GlassesCamera.CaptureRetry();
-        byte[] result = retry.execute(attempt, new RecordingHooks(log));
-
-        assertSame(jpeg, result);
-        assertEquals(2, retry.failedAttempts());
-        assertEquals(Arrays.asList(
-                "attempt:1",
-                "stage:2:" + GlassesCamera.CaptureRetry.STAGE_RETRY_TEXT + ":30",
-                "sleep:" + GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS,
-                "attempt:2",
                 "stage:1:" + GlassesCamera.CaptureRetry.STAGE_RECONNECT_TEXT + ":25",
                 "reconnect",
                 "sleep:" + GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS,
-                "attempt:3"), log);
-        // 재연결이 끝난 뒤 안정화 대기 → 마지막 촬영 순서가 지켜진다.
-        int reconnectAt = log.indexOf("reconnect");
-        assertTrue("재연결이 3차 시도보다 먼저", reconnectAt >= 0 && reconnectAt < log.indexOf("attempt:3"));
+                "attempt:2"), log);
+        assertEquals("재연결은 1차 실패 뒤 바로 한 번", 1, countOf(log, "reconnect"));
+        assertEquals("같은 연결 헛재시도 대기(1.5초) 없음", 0, countOf(log, "sleep:1500"));
         assertEquals("재연결 뒤 안정화 대기", "sleep:" + GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS,
-                log.get(reconnectAt + 1));
-        assertEquals("안정화 대기는 500~800ms", 650L, GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS);
-        assertTrue(GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS >= 500L
+                log.get(log.indexOf("reconnect") + 1));
+        assertEquals("안정화 대기는 650ms", 650L, GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS);
+        assertTrue("안정화 대기는 500~800ms", GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS >= 500L
                 && GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS <= 800L);
     }
 
     @Test
-    public void thirdFailureGivesUpWithDiagnosticsAndRetryCounts() throws Exception {
+    public void secondFailureGivesUpWithDiagnosticsAndRetryCounts() throws Exception {
         final GlassesCamera.Diagnostics diag = diagWithFailureReport();
         diag.recordEmptySession();
         diag.recordEmptySession();
@@ -382,41 +353,39 @@ public class GlassesCameraRetryTest {
         GlassesCamera.CaptureRetry retry = new GlassesCamera.CaptureRetry();
         try {
             retry.execute(attempt, new RecordingHooks(log));
-            fail("3차 시도까지 실패하면 IllegalStateException 이어야 한다");
+            fail("2차 시도까지 실패하면 IllegalStateException 이어야 한다");
         } catch (IllegalStateException expected) {
             String message = expected.getMessage();
-            assertTrue("시도 횟수 포함: " + message, message.contains("총 3회 시도"));
-            assertTrue("재시도 횟수 포함: " + message, message.contains("재시도 2회"));
+            assertTrue("시도 횟수 포함: " + message, message.contains("총 2회 시도"));
+            assertTrue("재시도 횟수 포함: " + message, message.contains("재시도 1회"));
+            assertFalse("3회 시도 문구가 남아 있으면 안 된다", message.contains("총 3회 시도"));
             assertTrue("기존 진단 요약 형식 유지: " + message,
                     message.contains("(73준비=X, 버스트=X, 폴백=X, 41보고=020101FFFF, 빈세션=2)"));
-            assertEquals(GlassesCamera.captureFailedMessage(diag, 3, 2), message);
+            assertEquals(GlassesCamera.captureFailedMessage(diag, 2, 1), message);
         }
 
-        assertEquals(3, ran[0]);
-        assertEquals(3, retry.failedAttempts());
-        assertEquals("1차 1.5초 대기 + 2차 재연결 + 650ms 뒤 3차",
+        assertEquals("셔터는 최대 2번까지만", 2, ran[0]);
+        assertEquals(2, retry.failedAttempts());
+        assertEquals("1차 실패 → 재연결 + 650ms → 2차, 더 이상 재시도 없음",
                 Arrays.asList("attempt:1",
-                        "stage:2:" + GlassesCamera.CaptureRetry.STAGE_RETRY_TEXT + ":30",
-                        "sleep:" + GlassesCamera.CaptureRetry.FIRST_RETRY_DELAY_MS,
-                        "attempt:2",
                         "stage:1:" + GlassesCamera.CaptureRetry.STAGE_RECONNECT_TEXT + ":25",
                         "reconnect",
                         "sleep:" + GlassesCamera.CaptureRetry.RECONNECT_SETTLE_MS,
-                        "attempt:3"), log);
+                        "attempt:2"), log);
         assertEquals("재연결은 한 번만", 1, countOf(log, "reconnect"));
     }
 
     @Test
-    public void retryLimitsAreTwoRetriesForThreeAttemptsTotal() throws Exception {
-        assertEquals("총 3회 시도", 3, GlassesCamera.CaptureRetry.MAX_ATTEMPTS);
-        assertEquals("재시도 2회", 2, GlassesCamera.CaptureRetry.MAX_RETRIES);
+    public void retryLimitsAreOneRetryForTwoAttemptsTotal() {
+        assertEquals("총 2회 시도", 2, GlassesCamera.CaptureRetry.MAX_ATTEMPTS);
+        assertEquals("재시도 1회", 1, GlassesCamera.CaptureRetry.MAX_RETRIES);
         assertEquals(GlassesCamera.CaptureRetry.MAX_ATTEMPTS,
                 GlassesCamera.CaptureRetry.MAX_RETRIES + 1);
 
         GlassesCamera.CaptureRetry retry = new GlassesCamera.CaptureRetry();
-        assertEquals(GlassesCamera.CaptureRetry.RETRY_SAME_CONNECTION, retry.onCaptureFailed());
-        assertEquals(GlassesCamera.CaptureRetry.RETRY_AFTER_RECONNECT, retry.onCaptureFailed());
-        assertEquals(GlassesCamera.CaptureRetry.GIVE_UP, retry.onCaptureFailed());
+        assertEquals("1차 실패는 재연결 뒤 재촬영", GlassesCamera.CaptureRetry.RETRY_AFTER_RECONNECT,
+                retry.onCaptureFailed());
+        assertEquals("2차 실패는 포기", GlassesCamera.CaptureRetry.GIVE_UP, retry.onCaptureFailed());
         assertEquals("그 뒤에는 계속 GIVE_UP", GlassesCamera.CaptureRetry.GIVE_UP,
                 retry.onCaptureFailed());
     }
@@ -465,8 +434,21 @@ public class GlassesCameraRetryTest {
         } catch (Exception expected) {
             assertEquals("reconnect failed", expected.getMessage());
         }
-        assertEquals("재연결이 실패하면 3차 시도는 하지 않는다", 1, countOf(log, "reconnect"));
-        assertFalse(log.contains("attempt:3"));
+        assertEquals("재연결이 실패하면 2차 시도는 하지 않는다", 1, countOf(log, "reconnect"));
+        assertFalse(log.contains("attempt:2"));
+    }
+
+    @Test
+    public void sameConnectionRetryIsRemovedFromSource() throws Exception {
+        String source = readSource("src/main/java/com/kangseongsig/w630t/GlassesCamera.java");
+        assertFalse("1.5초 같은 연결 재시도 상수가 없어야 한다",
+                source.contains("FIRST_RETRY_DELAY_MS"));
+        assertFalse("같은 연결 재시도 분기 상수가 없어야 한다",
+                source.contains("RETRY_SAME_CONNECTION"));
+        assertFalse("1,500ms 대기 상수가 없어야 한다",
+                source.contains("1_500L"));
+        assertFalse("'안경이 바빴습니다' 같은 연결 재촬영 문구가 없어야 한다",
+                source.contains("안경이 바빴습니다"));
     }
 
     // =====================================================================
@@ -551,23 +533,53 @@ public class GlassesCameraRetryTest {
     }
 
     // =====================================================================
+    // 4-1. FreshGattState (1.0.13) — 촬영을 마친 연결은 다음 촬영 전에 새로 연다
+    // =====================================================================
+
+    @Test
+    public void freshGattStartsCleanAndBecomesDirtyAfterCapture() {
+        GlassesCamera.FreshGattState state = new GlassesCamera.FreshGattState();
+        assertFalse("처음에는 깨끗한 연결 그대로 써도 된다", state.needsFreshGatt());
+
+        state.markCaptured();
+        assertTrue("촬영을 마친 연결은 다음 촬영 전에 새로 열어야 한다", state.needsFreshGatt());
+
+        // 여러 번 표시해도 여전히 '새로 열어야 함'.
+        state.markCaptured();
+        assertTrue(state.needsFreshGatt());
+
+        state.markFresh();
+        assertFalse("closeGatt 로 끊고 새 연결을 열 준비를 마쳤다", state.needsFreshGatt());
+
+        state.markFresh();
+        assertFalse("이미 깨끗하면 그대로 유지", state.needsFreshGatt());
+    }
+
+    @Test
+    public void freshGattSettleIsShort() {
+        assertEquals(650L, GlassesCamera.FRESH_GATT_SETTLE_MS);
+        assertTrue("끊은 뒤 안정화는 500ms 이상", GlassesCamera.FRESH_GATT_SETTLE_MS >= 500L);
+        assertTrue("끊은 뒤 안정화는 800ms 이하", GlassesCamera.FRESH_GATT_SETTLE_MS <= 800L);
+    }
+
+    // =====================================================================
     // 5. 최종 오류 문구
     // =====================================================================
 
     @Test
     public void captureFailedMessageIncludesCountsAndDiagnosticsSummary() {
         GlassesCamera.Diagnostics diag = diagWithFailureReport();
-        assertEquals("안경이 사진을 찍지 못했습니다(총 3회 시도, 재시도 2회). "
+        assertEquals("안경이 사진을 찍지 못했습니다(총 2회 시도, 재시도 1회). "
                         + "안경을 착용한 뒤 다시 시도해 주세요. "
                         + "(73준비=X, 버스트=X, 폴백=X, 41보고=020101FFFF, 빈세션=0)",
-                GlassesCamera.captureFailedMessage(diag, 3, 2));
+                GlassesCamera.captureFailedMessage(diag, 2, 1));
     }
 
     @Test
     public void captureFailedMessageWithoutDiagnosticsIsPlain() {
-        assertEquals("안경이 사진을 찍지 못했습니다(총 3회 시도, 재시도 2회). "
+        assertEquals("안경이 사진을 찍지 못했습니다(총 2회 시도, 재시도 1회). "
                         + "안경을 착용한 뒤 다시 시도해 주세요.",
-                GlassesCamera.captureFailedMessage(null, 3, 2));
+                GlassesCamera.captureFailedMessage(null, 2, 1));
     }
 
     // =====================================================================
@@ -575,25 +587,60 @@ public class GlassesCameraRetryTest {
     // =====================================================================
 
     @Test
-    public void runnerWiresRetryCooldownAndGattReconnect() throws Exception {
+    public void runnerStartsEveryCaptureFromAFreshGattConnection() throws Exception {
         String source = readSource("src/main/java/com/kangseongsig/w630t/GlassesCamera.java");
 
-        assertTrue("Runner 가 CaptureRetry 로 촬영을 감싼다",
-                source.contains("return new CaptureRetry().execute("));
-        assertTrue("2차 시도는 같은 연결, 1차·3차는 연결 확인",
-                source.contains("if (attemptNo != 2 || !ble.isHeyCyanReady())"));
+        int freshAt = source.indexOf("if (FRESH_GATT.needsFreshGatt()) {");
+        assertTrue("촬영 전에 FreshGatt 상태를 확인한다", freshAt >= 0);
+        int retryAt = source.indexOf("return new CaptureRetry().execute(");
+        assertTrue("CaptureRetry 로 촬영을 감싼다", retryAt >= 0);
+        assertTrue("깨끗한 연결로 다시 잡는 일이 CaptureRetry 시작(link)보다 먼저다",
+                freshAt < retryAt);
+
+        String freshBlock = source.substring(freshAt, retryAt);
+        assertTrue("frames 큐를 비운다", freshBlock.contains("frames.clear();"));
+        assertTrue("프레임 리더를 비운다", freshBlock.contains("reader.reset();"));
+        assertTrue("기존 GATT 를 완전히 끊는다(disconnect+close)", freshBlock.contains("ble.closeGatt();"));
+        assertTrue("QUALITY_STATE 도 지운다", freshBlock.contains("resetAppliedQuality();"));
+        assertTrue("끊은 뒤 잠시 안정화한다", freshBlock.contains("Thread.sleep(FRESH_GATT_SETTLE_MS);"));
+        assertTrue("새 연결 준비를 마쳤다고 표시한다", freshBlock.contains("FRESH_GATT.markFresh();"));
+        assertTrue("새 연결 안내 문구", freshBlock.contains("1/4 안경 연결을 새로 잡는 중…"));
+
+        assertTrue("매 시도는 link() 로 연결을 확인·수립한 뒤 촬영한다",
+                source.contains("// 1차는 위에서 연 깨끗한 연결, 2차는 reconnect 훅이 끊은 뒤 link() 가 새로 연다.\n                        link();"));
+        assertFalse("같은 연결 2차 시도를 건너뛰던 예전 분기가 없어야 한다",
+                source.contains("attemptNo != 2 || !ble.isHeyCyanReady()"));
         assertTrue("0x41 020101FFFF 유예 뒤 CaptureFailedException 을 던진다",
                 source.contains("throw new CaptureFailedException(diag);"));
-        assertTrue("재연결 훅은 GATT 를 완전히 닫는다(disconnect+close)",
-                source.contains("ble.closeGatt();"));
-        assertTrue("재연결 훅은 QUALITY_STATE 도 지운다",
-                source.contains("resetAppliedQuality();"));
-        assertTrue("재연결 뒤 link() 로 다시 연결한다", source.contains("private void link()"));
         assertTrue("촬영 종료 시각을 기록한다",
                 source.contains("lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();"));
+        assertTrue("촬영을 마친 연결을 표시한다", source.contains("FRESH_GATT.markCaptured();"));
         assertTrue("촬영 전 쿨다운을 계산해 기다린다",
                 source.contains("cooldownRemainingMs(lastCaptureFinishedAtMs"));
         assertTrue("쿨다운만큼 대기", source.contains("Thread.sleep(cooldown);"));
+
+        int finallyAt = source.indexOf("} finally {\n                ble.setNotifyListener(null);");
+        assertTrue("finally 에서 정리한다", finallyAt >= 0);
+        String finallyBlock = source.substring(finallyAt, source.indexOf("private void link()", finallyAt));
+        assertTrue("종료 시각 기록 뒤에 markCaptured", finallyBlock.contains(
+                "lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();\n"
+                        + "                // 1.0.13 — 이 연결은 이제 촬영을 마쳤으니 다음 촬영은 새 연결에서 시작한다.\n"
+                        + "                FRESH_GATT.markCaptured();"));
+    }
+
+    @Test
+    public void runnerReconnectHookClosesGattAndResetsQuality() throws Exception {
+        String source = readSource("src/main/java/com/kangseongsig/w630t/GlassesCamera.java");
+        int hookAt = source.indexOf("public void reconnect() {");
+        assertTrue(hookAt >= 0);
+        int hookEnd = source.indexOf("});\n            } finally", hookAt);
+        assertTrue(hookEnd > hookAt);
+        String hook = source.substring(hookAt, hookEnd);
+        assertTrue("reconnect 훅은 frames/reader 를 비운다",
+                hook.contains("frames.clear();") && hook.contains("reader.reset();"));
+        assertTrue("reconnect 훅은 GATT 를 완전히 닫는다", hook.contains("ble.closeGatt();"));
+        assertTrue("reconnect 훅은 QUALITY_STATE 도 지운다", hook.contains("resetAppliedQuality();"));
+        assertTrue("reconnect 훅은 새 연결 준비 표시", hook.contains("FRESH_GATT.markFresh();"));
     }
 
     @Test
