@@ -3,6 +3,7 @@ package com.kangseongsig.w630t;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.projection.MediaProjection;
@@ -24,6 +25,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       {@link PlaybackCapture#toMono16k} 로 맞춰 40ms(1,280바이트) 안팎 조각을 리스너에게 넘긴다.</li>
  *   <li>매 조각 RMS 를 재서 일정 시간(5초) 완전 무음이면 {@code onLevel(rms, true)} 로 알린다
  *       (재생이 안 됐거나 넷플릭스 같은 DRM 차단 앱일 수 있음).</li>
+ *   <li>1.0.9 — 이어폰을 끼고 동영상을 볼 때처럼 16kHz 모노로는 계속 0(peak 0)만 들어오면
+ *       약 3초 뒤 다음 형식(48kHz 스테레오 → 44.1kHz 스테레오)으로 한 번 자동 재시도한다.
+ *       또 약 1초마다 {@code onStats(형식·peak·오디오 모드)} 를 알려 화면 상태 줄에
+ *       {@code [캡처 48kHz/2ch · peak 0 · normal]} 같은 진단 표시를 붙일 수 있게 한다.</li>
  * </ul>
  * 이 클래스는 캡처만 한다 — Gemini 업링크 전송과 통역 파이프라인은 {@link LiveSessionService} 가 맡는다.
  */
@@ -31,12 +36,22 @@ public class PlaybackCaptureEngine {
 
     private static final String TAG = "PlaybackCapture";
 
+    /** 1.0.9 — 진단값(형식·peak)을 알리는 간격(ms). */
+    static final long STATS_INTERVAL_MS = 1000L;
+
     public interface Listener {
         /** 16kHz 모노 PCM16 조각. */
         void onPcm(byte[] data, int length);
 
         /** 무음 감지 상태가 바뀌었을 때(5초 이상 계속 무음 = true, 소리가 돌아오면 false). */
         void onLevel(int rms, boolean silentStuck);
+
+        /**
+         * 1.0.9 — 약 1초마다 지금 캡처 형식·peak·소리 크기·오디오 모드를 알린다(진단 표시용).
+         * 기본 구현은 아무것도 하지 않으므로 기존 구현이 깨지지 않는다.
+         */
+        default void onStats(int rms, int peak, int sampleRate, int channels, int audioMode) {
+        }
     }
 
     /**
@@ -58,9 +73,12 @@ public class PlaybackCaptureEngine {
 
     private volatile AudioRecord record;
     private Thread thread;
-    private int sampleRate = PlaybackCapture.TARGET_SAMPLE_RATE;
-    private int channels = PlaybackCapture.TARGET_CHANNELS;
+    private volatile int sampleRate = PlaybackCapture.TARGET_SAMPLE_RATE;
+    private volatile int channels = PlaybackCapture.TARGET_CHANNELS;
+    /** 1.0.9 — 지금 쓰고 있는 CAPTURE_FORMATS 번호(0=16k 모노, 1=48k 스테레오, 2=44.1k 스테레오). */
+    private volatile int formatIndex = 0;
     private volatile int lastRms = 0;
+    private volatile int lastPeak = 0;
     private volatile boolean lastStuck = false;
 
     public PlaybackCaptureEngine(Context context, MediaProjection projection, Listener listener) {
@@ -98,11 +116,14 @@ public class PlaybackCaptureEngine {
             AudioPlaybackCaptureConfiguration config = buildConfig(projection, Process.myUid());
             int usedRate = 0;
             int usedChannels = 0;
-            for (int[] candidate : CAPTURE_FORMATS) {
+            int usedIndex = 0;
+            for (int i = 0; i < CAPTURE_FORMATS.length; i++) {
+                int[] candidate = CAPTURE_FORMATS[i];
                 rec = openRecord(config, candidate[0], candidate[1]);
                 if (rec != null) {
                     usedRate = candidate[0];
                     usedChannels = candidate[2];
+                    usedIndex = i;
                     break;
                 }
             }
@@ -120,9 +141,11 @@ public class PlaybackCaptureEngine {
             }
             sampleRate = rate;
             channels = ch;
+            formatIndex = usedIndex;
             silence.reset();
             lastStuck = false;
             lastRms = 0;
+            lastPeak = 0;
             rec.startRecording();
             record = rec;
             running.set(true);
@@ -185,13 +208,95 @@ public class PlaybackCaptureEngine {
         }
     }
 
+    /** 1.0.9 — 지금 캡처 형식에 맞춰 약 40ms 분량 버퍼를 만든다(16k 모노면 1,280바이트). */
+    private byte[] newBufferForCurrentFormat() {
+        int bytesPerSec = Math.max(1, sampleRate * Math.max(1, channels) * 2);
+        int readSize = Math.max(PlaybackCapture.CHUNK_BYTES, bytesPerSec / 25);
+        return new byte[readSize];
+    }
+
+    /**
+     * 1.0.9 — 16kHz 모노로 열렸는데도 완전히 0(peak 0)만 올 때 다음 형식(48kHz 스테레오 등)으로
+     * 한 번 자동 재시도한다. MediaProjection·캡처 설정은 그대로 두고 AudioRecord 만 다시 연다.
+     */
+    @SuppressLint("MissingPermission")
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private boolean switchToNextFormat(int nextIndex) {
+        if (projection == null || nextIndex < 0 || nextIndex >= CAPTURE_FORMATS.length) {
+            return false;
+        }
+        AudioPlaybackCaptureConfiguration config;
+        try {
+            config = buildConfig(projection, Process.myUid());
+        } catch (Throwable error) {
+            Log.w(TAG, "capture config rebuild failed", error);
+            return false;
+        }
+        for (int i = nextIndex; i < CAPTURE_FORMATS.length; i++) {
+            int[] candidate = CAPTURE_FORMATS[i];
+            AudioRecord fresh = openRecord(config, candidate[0], candidate[1]);
+            if (fresh == null) {
+                continue;
+            }
+            if (!running.get()) {
+                fresh.release();
+                return false;
+            }
+            try {
+                fresh.startRecording();
+            } catch (Throwable error) {
+                Log.w(TAG, "capture format switch startRecording failed", error);
+                try {
+                    fresh.release();
+                } catch (Exception ignored) {
+                }
+                continue;
+            }
+            int oldRate = sampleRate;
+            int oldChannels = channels;
+            AudioRecord old = record;
+            record = fresh;
+            int rate = fresh.getSampleRate();
+            int ch = fresh.getChannelCount();
+            sampleRate = rate > 0 ? rate : candidate[0];
+            channels = ch > 0 ? ch : candidate[2];
+            formatIndex = i;
+            lastPeak = 0;
+            Log.w(TAG, "capture all-zero for "
+                    + PlaybackCapture.rateLabel(oldRate) + "/" + oldChannels + "ch — switched to "
+                    + PlaybackCapture.rateLabel(sampleRate) + "/" + channels + "ch (format#" + i + ")");
+            if (old != null) {
+                try {
+                    old.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    old.release();
+                } catch (Exception ignored) {
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 1.0.9 — 지금 AudioManager 오디오 모드(진단 표시용, 실패하면 MODE_NORMAL). */
+    private int currentAudioMode() {
+        try {
+            AudioManager manager = context == null ? null
+                    : (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            return manager == null ? AudioManager.MODE_NORMAL : manager.getMode();
+        } catch (Exception e) {
+            return AudioManager.MODE_NORMAL;
+        }
+    }
+
     private final Runnable readLoop = new Runnable() {
         @Override
         public void run() {
-            // 실제 샘플레이트·채널에 맞춰 약 40ms 분량을 읽는다(16kHz 모노면 1,280바이트).
-            int bytesPerSec = Math.max(1, sampleRate * Math.max(1, channels) * 2);
-            int readSize = Math.max(PlaybackCapture.CHUNK_BYTES, bytesPerSec / 25);
-            byte[] buffer = new byte[readSize];
+            byte[] buffer = newBufferForCurrentFormat();
+            int zeroPeakChunks = 0;
+            long lastStatsAtNs = System.nanoTime();
             while (running.get()) {
                 AudioRecord rec = record;
                 if (rec == null) {
@@ -214,7 +319,9 @@ public class PlaybackCaptureEngine {
                     continue;
                 }
                 int rms = PlaybackCapture.rms(pcm, pcm.length);
+                int peak = PlaybackCapture.peak(pcm, pcm.length);
                 lastRms = rms;
+                lastPeak = peak;
                 silence.onChunk(rms, PlaybackCapture.chunkMillis(pcm.length));
                 boolean stuck = silence.isStuck();
                 Listener current = listener;
@@ -234,6 +341,36 @@ public class PlaybackCaptureEngine {
                         Log.w(TAG, "listener.onLevel failed", e);
                     }
                 }
+                // 1.0.9 — 완전히 0(peak 0)인 조각이 약 3초 이어지면 다음 캡처 형식으로 한 번 재시도한다.
+                if (peak == 0) {
+                    zeroPeakChunks++;
+                } else {
+                    zeroPeakChunks = 0;
+                }
+                if (PlaybackCapture.shouldRetryCaptureFormat(zeroPeakChunks, formatIndex,
+                        CAPTURE_FORMATS.length)) {
+                    zeroPeakChunks = 0;
+                    int next = PlaybackCapture.nextCaptureFormat(formatIndex, CAPTURE_FORMATS.length);
+                    if (Build.VERSION.SDK_INT >= PlaybackCapture.MIN_SDK && switchToNextFormat(next)) {
+                        buffer = newBufferForCurrentFormat();
+                        lastStatsAtNs = 0L;
+                        try {
+                            current.onStats(rms, peak, sampleRate, channels, currentAudioMode());
+                        } catch (Exception e) {
+                            Log.w(TAG, "listener.onStats failed", e);
+                        }
+                        continue;
+                    }
+                }
+                long nowNs = System.nanoTime();
+                if (nowNs - lastStatsAtNs >= STATS_INTERVAL_MS * 1_000_000L) {
+                    lastStatsAtNs = nowNs;
+                    try {
+                        current.onStats(rms, peak, sampleRate, channels, currentAudioMode());
+                    } catch (Exception e) {
+                        Log.w(TAG, "listener.onStats failed", e);
+                    }
+                }
             }
         }
     };
@@ -241,6 +378,26 @@ public class PlaybackCaptureEngine {
     /** 마지막으로 읽은 조각의 RMS. */
     public int lastRms() {
         return lastRms;
+    }
+
+    /** 1.0.9 — 마지막으로 읽은 조각의 최대 진폭(peak). */
+    public int lastPeak() {
+        return lastPeak;
+    }
+
+    /** 1.0.9 — 지금 캡처 중인 샘플레이트. */
+    public int sampleRate() {
+        return sampleRate;
+    }
+
+    /** 1.0.9 — 지금 캡처 중인 채널 수. */
+    public int channels() {
+        return channels;
+    }
+
+    /** 1.0.9 — 지금 쓰는 CAPTURE_FORMATS 번호. */
+    public int formatIndex() {
+        return formatIndex;
     }
 
     /** 지금 "앱 소리가 안 잡혀요" 상태인지. */

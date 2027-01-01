@@ -403,6 +403,13 @@ public class AudioRouter {
 
     @SuppressLint("MissingPermission")
     private void routeToGlasses(BluetoothDevice device) {
+        // 1.0.9 — 동영상 소리 번역(playbackMode) 중에는 통화(SCO) 기기를 잡지 않는다.
+        // 번역 음성은 시스템 기본 미디어 출력(USAGE_MEDIA)으로 보내야 블루투스 이어폰이 A2DP 로 유지된다.
+        // (동영상 번역 세션은 AudioRouter 자체를 만들지 않지만, 남아 있는 라우터가 있더라도 여기서 막는다)
+        if (LiveSessionService.isPlaybackMode()) {
+            routeToPhone("동영상 소리 번역 중에는 통화 연결(SCO)을 잡지 않습니다");
+            return;
+        }
         String name = safeName(device);
         String label = (name == null || name.isEmpty()) ? "블루투스 기기" : name;
         try {
@@ -663,6 +670,10 @@ public class AudioRouter {
         if (!routedToGlasses) {
             return;
         }
+        // 1.0.9 — 동영상 소리 번역 중에는 통화 모드로 바꾸지 않는다.
+        if (LiveSessionService.isPlaybackMode()) {
+            return;
+        }
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             markAudioModeOwned();
@@ -684,6 +695,10 @@ public class AudioRouter {
 
     @SuppressLint("MissingPermission")
     private void restoreCommunicationDevice() {
+        // 1.0.9 — 동영상 소리 번역 중에는 통화 모드·SCO 를 다시 잡지 않는다.
+        if (LiveSessionService.isPlaybackMode()) {
+            return;
+        }
         try {
             audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
             markAudioModeOwned();

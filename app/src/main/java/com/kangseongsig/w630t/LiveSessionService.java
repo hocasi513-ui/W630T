@@ -227,6 +227,32 @@ public class LiveSessionService extends Service {
     private String playbackForegroundError;
     private volatile boolean playbackSilentStuck = false;
     /**
+     * 1.0.9 — 동영상 소리 번역 워치독: 유효한 동영상 소리(RMS ≥ 무음 기준)가 계속 들어오는데
+     * 이 시간(13초) 동안 모델 음성·자막(번역)이 전혀 없으면 Gemini Live 소켓만 재연결한다.
+     */
+    static final long PLAYBACK_STALL_RECONNECT_MS = 13000L;
+    /** 1.0.9 — 워치독 재연결 사이 최소 간격(쿨다운, 무한 루프 방지). */
+    static final long PLAYBACK_RECONNECT_COOLDOWN_MS = 20000L;
+    /** 1.0.9 — 모델 응답이 한 번도 오지 않을 때 워치독 재연결 최대 횟수(무한 루프 방지). */
+    static final int PLAYBACK_WATCHDOG_MAX_RECONNECTS = 4;
+    /** 1.0.9 — 최근 이 시간(ms) 안에 유효한 동영상 소리가 들어왔는지. */
+    static final long PLAYBACK_VALID_AUDIO_WINDOW_MS = 2500L;
+    /** 1.0.9 — 워치독 점검 간격(ms). */
+    static final long PLAYBACK_WATCHDOG_INTERVAL_MS = 1000L;
+    /** 1.0.9 — 마지막으로 유효한(무음 아닌) 동영상 소리가 잡힌 시각(elapsedRealtime). */
+    private volatile long playbackLastValidAudioAtMs = 0L;
+    /** 1.0.9 — 마지막으로 모델 번역 음성·자막이 온 시각(elapsedRealtime). */
+    private volatile long playbackLastModelAtMs = 0L;
+    /** 1.0.9 — 마지막 워치독 재연결 시각(elapsedRealtime). */
+    private volatile long playbackLastWatchdogReconnectAtMs = 0L;
+    /** 1.0.9 — 모델 응답이 없는 동안의 워치독 재연결 횟수(모델 응답이 오면 0으로 돌아간다). */
+    private volatile int playbackWatchdogReconnects = 0;
+    /** 1.0.9 — 화면 상태 줄 끝에 붙이는 캡처 진단 표시(예: [캡처 48kHz/2ch · peak 0 · normal]). */
+    private volatile String playbackDiagTag = "";
+    /** 1.0.9 — 마지막으로 잡힌 동영상 소리 RMS·peak(진단·시험용). */
+    private volatile int playbackLastRms = 0;
+    private volatile int playbackLastPeak = 0;
+    /**
      * 1.0.6 — 🎧 이어폰 동시통역(듣기 전용). 통역 모드에서 켜면 상대 말을 이어폰으로 텀 없이
      * 한국어로 동시통역한다. 출력은 언제나 내 귀(routeForCounterpart=false), 이어폰이면 풀듀플렉스 상시 수신.
      */
@@ -290,6 +316,27 @@ public class LiveSessionService extends Service {
             refreshUplinkMute();
             emitMicDiag();
             main.postDelayed(this, MIC_DIAG_INTERVAL_MS);
+        }
+    };
+
+    /**
+     * 1.0.9 — 📺 동영상 소리 번역 워치독(1초마다).
+     * 동영상 소리는 잡히는데(유효 RMS) 일정 시간(13초) 모델 번역이 전혀 안 오면,
+     * MediaProjection·PlaybackCapture·출력 트랙은 그대로 두고 Gemini Live 소켓만 새로 연결한다.
+     */
+    private final Runnable playbackWatchdogTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!playbackMode || !running) {
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (playbackStalled(true, playbackSilentStuck, sessionReady, now,
+                    playbackLastValidAudioAtMs, playbackLastModelAtMs,
+                    playbackLastWatchdogReconnectAtMs, playbackWatchdogReconnects)) {
+                reconnectPlaybackClient();
+            }
+            main.postDelayed(this, PLAYBACK_WATCHDOG_INTERVAL_MS);
         }
     };
 
@@ -1047,12 +1094,18 @@ public class LiveSessionService extends Service {
     }
 
     /**
-     * 1.0.7 — 세션 출력 갈래. 동영상 소리 번역은 언제나 내 귀(통화 경로 = 이어폰/안경/폰 스피커)로만
-     * 내보낸다(동시통역과 같은 규칙 — 상대용 미디어 출력 없음).
+     * 1.0.7 — 세션 출력 갈래.
+     * 1.0.9 — 동영상 소리 번역은 {@link AudioEngine#OUTPUT_MEDIA} 로 보내, startOutputOnly() 가 연
+     * <b>시스템 기본 미디어 출력</b>(USAGE_MEDIA, preferredDevice=null) 트랙으로 번역 음성이 나가게 한다.
+     * 이어폰을 끼면 동영상 소리와 같은 이어폰(A2DP·유선)으로 믹싱되고, 안 끼면 폰 스피커로 나간다.
+     * 동시통역·폰 스피커 강제는 기존처럼 내 귀(통화 경로)다.
      */
     static int outputRouteFor(boolean playbackMode, boolean simultaneousMode,
                               boolean forceSpeaker, boolean routeForCounterpart) {
-        if (playbackMode || simultaneousMode || forceSpeaker) {
+        if (playbackMode) {
+            return AudioEngine.OUTPUT_MEDIA;
+        }
+        if (simultaneousMode || forceSpeaker) {
             return AudioEngine.OUTPUT_COMM;
         }
         return routeForCounterpart ? AudioEngine.OUTPUT_MEDIA : AudioEngine.OUTPUT_COMM;
@@ -1230,10 +1283,19 @@ public class LiveSessionService extends Service {
         pendingModeNotice = null;
         main.removeCallbacks(forceEnd);
         main.removeCallbacks(micDiagTick);
+        main.removeCallbacks(playbackWatchdogTick);
         sessionReady = false;
         resetLatestGlassesFrame();
         sessionHeardVoice = false;
         sessionStartedAtMs = SystemClock.elapsedRealtime();
+        // 1.0.9 — 번역 워치독(동영상 소리는 잡히는데 번역이 멈춘 경우) 상태를 초기화한다.
+        playbackLastValidAudioAtMs = 0L;
+        playbackLastModelAtMs = 0L;
+        playbackLastWatchdogReconnectAtMs = 0L;
+        playbackWatchdogReconnects = 0;
+        playbackDiagTag = "";
+        playbackLastRms = 0;
+        playbackLastPeak = 0;
         lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
         pendingStopStatus = null;
         // 4) 번역 파이프라인: 1.0.6 동시통역(듣기 전용) 규칙을 그대로 재사용한다.
@@ -1264,6 +1326,11 @@ public class LiveSessionService extends Service {
                     @Override
                     public void onLevel(int rms, boolean silentStuck) {
                         onPlaybackLevel(silentStuck);
+                    }
+
+                    @Override
+                    public void onStats(int rms, int peak, int rate, int ch, int audioMode) {
+                        onPlaybackStats(rms, peak, rate, ch, audioMode);
                     }
                 });
         playbackCapture = capture;
@@ -1296,7 +1363,7 @@ public class LiveSessionService extends Service {
         status(getString(R.string.playback_status_connecting), true);
         dispatchPlaybackState(true, false, getString(R.string.playback_status_connecting));
         updateNotificationText(getString(R.string.notif_playback_text));
-        // 7) 동시통역 파이프라인(저지연 VAD + 동영상 소리 프롬프트 + 내 귀 출력)으로 연결.
+        // 7) 동시통역 파이프라인(연속 대사용 VAD + 동영상 소리 프롬프트 + 미디어 출력)으로 연결.
         String prompt = buildPrompt(Prefs.preset(this));
         final int generation = clientGeneration.incrementAndGet();
         client = new GeminiLiveClient(
@@ -1305,10 +1372,14 @@ public class LiveSessionService extends Service {
                 prompt,
                 Prefs.voice(this),
                 toolsForSession(true, Prefs.voiceCommands(this)),
-                true,               // 1.0.7 — 동시통역과 같은 저지연 VAD
+                true,               // 1.0.6 — 동시통역과 같은 저지연 VAD
+                true,               // 1.0.9 — 연속 대사용 VAD(400ms·END_SENSITIVITY_LOW·NO_INTERRUPTION)
                 new GatedListener(generation));
         applyOutputRoute();
         client.connect();
+        // 1.0.9 — 번역 워치독 시작(1초마다: 동영상 소리는 잡히는데 번역이 멈췄는지 점검).
+        main.removeCallbacks(playbackWatchdogTick);
+        main.postDelayed(playbackWatchdogTick, PLAYBACK_WATCHDOG_INTERVAL_MS);
     }
 
     /**
@@ -1411,11 +1482,139 @@ public class LiveSessionService extends Service {
         }
         playbackSilentStuck = stuck;
         playbackSilentStuckGlobal = stuck;
-        String text = getString(stuck
+        String base = getString(stuck
                 ? R.string.playback_silent_warning : R.string.playback_status_running);
+        String text = playbackDisplayText(base);
         status(text, true);
-        updateNotificationText(text);
+        updateNotificationText(base);
         dispatchPlaybackState(true, stuck, text);
+    }
+
+    /**
+     * 1.0.9 — 캡처 진단값(약 1초마다): 현재 캡처 형식·peak·오디오 모드를 상태 줄 끝에 붙이고,
+     * 유효한 동영상 소리가 들어오는 시각을 기록한다(번역 워치독 판단용).
+     */
+    private void onPlaybackStats(int rms, int peak, int sampleRate, int channels, int audioMode) {
+        if (!playbackMode) {
+            return;
+        }
+        playbackLastRms = rms;
+        playbackLastPeak = peak;
+        long now = SystemClock.elapsedRealtime();
+        if (!PlaybackCapture.isSilentRms(rms)) {
+            playbackLastValidAudioAtMs = now;
+        }
+        playbackDiagTag = PlaybackCapture.diagTag(sampleRate, channels, peak, audioMode);
+        String base = getString(playbackSilentStuck
+                ? R.string.playback_silent_warning
+                : (sessionReady ? R.string.playback_status_running : R.string.playback_status_connecting));
+        String text = playbackDisplayText(base);
+        status(text, true);
+        updateNotificationText(base);
+        dispatchPlaybackState(true, playbackSilentStuck, text);
+    }
+
+    /** 1.0.9 — 상태 문구 끝에 캡처 진단 표시를 붙인다(진단값이 없으면 원문 그대로). */
+    static String withDiag(String base, String diagTag) {
+        if (base == null) {
+            base = "";
+        }
+        if (diagTag == null || diagTag.isEmpty()) {
+            return base;
+        }
+        return base + " " + diagTag;
+    }
+
+    /** 지금 동영상 소리 번역 상태 문구(기본 문구 + 캡처 진단 표시). */
+    private String playbackDisplayText(String base) {
+        return withDiag(base, playbackDiagTag);
+    }
+
+    /**
+     * 1.0.9 — 동영상 소리 번역이 "동영상 소리는 잡히는데 번역만 멈췄는지" 판단하는 순수 함수.
+     *
+     * <ul>
+     *   <li>재생 모드이고, 세션이 준비됐고, 무음(playbackSilentStuck)이 아니어야 한다 —
+     *       캡처 자체가 무음일 때는 재연결해도 소용없다.</li>
+     *   <li>최근에 유효한 동영상 소리(RMS ≥ 무음 기준)가 들어오고 있어야 한다(무음이 아니라 캡처는 살아 있음).</li>
+     *   <li>마지막 모델 반응(음성·자막)이 13초 넘게 없으면 참.</li>
+     *   <li>재연결 간 쿨다운(20초)을 지켰고, 모델 응답이 없는 동안의 재연결 횟수가 4회를 넘지 않아야 한다.</li>
+     * </ul>
+     */
+    static boolean playbackStalled(boolean playbackMode, boolean silentStuck, boolean sessionReady,
+                                   long nowMs, long lastValidAudioAtMs, long lastModelAtMs,
+                                   long lastReconnectAtMs, int reconnects) {
+        if (!playbackMode || silentStuck || !sessionReady) {
+            return false;
+        }
+        if (reconnects >= PLAYBACK_WATCHDOG_MAX_RECONNECTS) {
+            return false;
+        }
+        if (lastValidAudioAtMs <= 0L || nowMs - lastValidAudioAtMs > PLAYBACK_VALID_AUDIO_WINDOW_MS) {
+            return false;
+        }
+        if (lastModelAtMs <= 0L || nowMs - lastModelAtMs < PLAYBACK_STALL_RECONNECT_MS) {
+            return false;
+        }
+        if (lastReconnectAtMs > 0L && nowMs - lastReconnectAtMs < PLAYBACK_RECONNECT_COOLDOWN_MS) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 1.0.9 — 번역 워치독: MediaProjection·PlaybackCapture·출력 트랙·재생 모드는 그대로 두고
+     * Gemini Live WebSocket 세션만 새로 연결한다.
+     */
+    private void reconnectPlaybackClient() {
+        if (!playbackMode || !running) {
+            return;
+        }
+        String apiKey = ApiModePrefs.activeKey(this);
+        if (apiKey.isEmpty()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        playbackLastWatchdogReconnectAtMs = now;
+        playbackLastModelAtMs = now;
+        playbackWatchdogReconnects++;
+        Log.w(TAG, "playback watchdog: valid video audio but no translation for "
+                + PLAYBACK_STALL_RECONNECT_MS + "ms — reconnecting Gemini only ("
+                + playbackWatchdogReconnects + "/" + PLAYBACK_WATCHDOG_MAX_RECONNECTS + ")");
+        GeminiLiveClient oldClient = client;
+        client = null;
+        final int generation = clientGeneration.incrementAndGet();
+        if (oldClient != null) {
+            try {
+                oldClient.close();
+            } catch (Exception ignored) {
+            }
+        }
+        // 새 소켓에 이전 차례의 말하기·발화 상태가 섞이지 않게 최소한만 비운다(캡처·재생 모드는 유지).
+        sessionReady = false;
+        modelSpeaking = false;
+        echoTail = false;
+        main.removeCallbacks(releaseUplink);
+        AudioEngine active = audio;
+        if (active != null) {
+            active.interruptPlayback();
+        }
+        sessionText.endOutput();
+        turnOpen = false;
+        GeminiLiveClient fresh = new GeminiLiveClient(
+                apiKey,
+                Prefs.model(this),
+                buildPrompt(Prefs.preset(this)),
+                Prefs.voice(this),
+                toolsForSession(true, Prefs.voiceCommands(this)),
+                true,
+                true,
+                new GatedListener(generation));
+        client = fresh;
+        String text = playbackDisplayText(getString(R.string.playback_status_connecting));
+        status(text, true);
+        dispatchPlaybackState(true, playbackSilentStuck, text);
+        fresh.connect();
     }
 
     /** 1.0.7 — 내부 오디오 캡처와 MediaProjection 을 멈추고 놓는다. */
@@ -1425,6 +1624,15 @@ public class LiveSessionService extends Service {
         playbackCaptureActive = false;
         playbackSilentStuck = false;
         playbackSilentStuckGlobal = false;
+        // 1.0.9 — 번역 워치독과 진단 상태 정리.
+        main.removeCallbacks(playbackWatchdogTick);
+        playbackLastValidAudioAtMs = 0L;
+        playbackLastModelAtMs = 0L;
+        playbackLastWatchdogReconnectAtMs = 0L;
+        playbackWatchdogReconnects = 0;
+        playbackDiagTag = "";
+        playbackLastRms = 0;
+        playbackLastPeak = 0;
         PlaybackCaptureEngine capture = playbackCapture;
         playbackCapture = null;
         if (capture != null) {
@@ -1645,6 +1853,10 @@ public class LiveSessionService extends Service {
 
         pendingModeNotice = notice;
         sessionReady = false;
+        if (playbackMode) {
+            // 1.0.9 — 재연결 뒤 워치독 타이머를 새로 센다.
+            playbackLastModelAtMs = SystemClock.elapsedRealtime();
+        }
         GeminiLiveClient fresh = new GeminiLiveClient(
                 ApiModePrefs.activeKey(this),
                 Prefs.model(this),
@@ -1652,6 +1864,7 @@ public class LiveSessionService extends Service {
                 Prefs.voice(this),
                 toolsForSession(playbackMode, Prefs.voiceCommands(this)),
                 simultaneousMode,   // 1.0.6 — 동시통역일 때만 저지연 VAD 설정을 보낸다
+                playbackMode,       // 1.0.9 — 동영상 소리 번역은 연속 대사용 VAD(NO_INTERRUPTION · 400ms)
                 new GatedListener(generation));
         client = fresh;
         applyOutputRoute();
@@ -2434,6 +2647,8 @@ public class LiveSessionService extends Service {
             // 1.0.6 — 동시통역(듣기 전용): 상대 말의 한국어 번역을 언제나 내 귀(통화 경로 =
             // 안경/블루투스 이어폰/유선 이어폰)로만 내보낸다. 상대용 폰 스피커 출력은 없다.
             // 1.0.7 — 동영상 소리 번역도 같은 규칙(이어폰/안경/폰 스피커로만).
+            // 1.0.9 — 동영상 소리 번역의 OUTPUT_MEDIA 는 통역 상대방(폰 스피커 고정)이 아니라
+            // startOutputOnly() 가 연 시스템 기본 미디어 출력(USAGE_MEDIA) 트랙이다(이어폰에서 동영상 소리와 믹싱).
             routeForCounterpart = false;
         }
         engine.setOutputRoute(outputRouteFor(playbackMode, simultaneousMode,
@@ -3472,10 +3687,13 @@ public class LiveSessionService extends Service {
             status("대화 중", true);
             if (playbackMode) {
                 // 1.0.7 — 동영상 소리 번역 준비 완료.
-                String readyText = getString(playbackSilentStuck
+                // 1.0.9 — 번역 워치독의 마지막 모델 반응 시각을 여기서부터 센다(진단 표시도 함께).
+                playbackLastModelAtMs = SystemClock.elapsedRealtime();
+                String base = getString(playbackSilentStuck
                         ? R.string.playback_silent_warning : R.string.playback_status_running);
+                String readyText = playbackDisplayText(base);
                 status(readyText, true);
-                updateNotificationText(readyText);
+                updateNotificationText(base);
                 dispatchPlaybackState(true, playbackSilentStuck, readyText);
             }
             // 0.8.8 — 사진을 기다리던 전환이 있으면 준비된 이 대화에 사진과 질문을 넣는다.
@@ -3511,6 +3729,11 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onModelAudio(byte[] pcm24k) {
+            if (playbackMode) {
+                // 1.0.9 — 번역 반응이 왔다: 워치독 타이머·재연결 횟수를 초기화한다.
+                playbackLastModelAtMs = SystemClock.elapsedRealtime();
+                playbackWatchdogReconnects = 0;
+            }
             AudioEngine active = audio;
             if (active == null) {
                 return;
@@ -3552,6 +3775,11 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onOutputTranscript(String text) {
+            if (playbackMode) {
+                // 1.0.9 — 번역 자막이 왔으니 워치독 타이머·재연결 횟수를 초기화한다.
+                playbackLastModelAtMs = SystemClock.elapsedRealtime();
+                playbackWatchdogReconnects = 0;
+            }
             // 0.9.10 — 한 차례 안에서 이어지는 자막 조각은 같은 "AI: " 줄에 합친다.
             boolean newLine = sessionText.appendOutput(text);
             if (newLine) {

@@ -1,6 +1,9 @@
 package com.kangseongsig.w630t;
 
 import android.media.AudioAttributes;
+import android.media.AudioManager;
+
+import java.util.Locale;
 
 /**
  * 1.0.7 — 📺 동영상 소리 실시간 번역의 순수 판단·변환 규칙.
@@ -41,6 +44,12 @@ public final class PlaybackCapture {
     public static final int RMS_SILENCE_THRESHOLD = 60;
     /** 이만큼(ms) 계속 완전 무음이면 "앱 소리가 안 잡혀요" 안내를 띄운다. */
     public static final long SILENCE_STUCK_MS = 5000L;
+    /**
+     * 1.0.9 — 캡처한 조각이 완전히 0(peak 0)인 상태가 이만큼(40ms 조각 × 75 = 약 3초) 이어지면
+     * 다음 캡처 형식(48kHz 스테레오 → 44.1kHz 스테레오)으로 한 번 자동 재시도한다.
+     * 16kHz 모노로 열리기는 했는데 블루투스 이어폰 경로에서 계속 0만 오는 경우를 위한 안전장치.
+     */
+    public static final int ZERO_RETRY_CHUNKS = 75;
 
     private PlaybackCapture() {
     }
@@ -122,6 +131,79 @@ public final class PlaybackCapture {
     /** RMS 가 무음 기준 미만인가. */
     public static boolean isSilentRms(int rms) {
         return rms < RMS_SILENCE_THRESHOLD;
+    }
+
+    /**
+     * 1.0.9 — PCM16 조각에서 가장 큰 진폭(0~32768).
+     * 조각이 통째로 0인지(peak == 0) 판단해 캡처 형식 자동 재시도에 쓴다.
+     */
+    public static int peak(byte[] pcm, int length) {
+        if (pcm == null) {
+            return 0;
+        }
+        int count = Math.min(length, pcm.length);
+        int peak = 0;
+        for (int i = 0; i + 1 < count; i += 2) {
+            int sample = (short) ((pcm[i] & 0xFF) | ((pcm[i + 1] & 0xFF) << 8));
+            int abs = sample < 0 ? -sample : sample;
+            if (abs > peak) {
+                peak = abs;
+            }
+        }
+        return peak;
+    }
+
+    /**
+     * 1.0.9 — 지금 쓰는 캡처 형식 다음에 시도할 형식 번호. 더 없으면 -1.
+     * 16kHz 모노(0) → 48kHz 스테레오(1) → 44.1kHz 스테레오(2) 순으로 한 번씩만 넘어간다.
+     */
+    public static int nextCaptureFormat(int currentIndex, int formatCount) {
+        int next = currentIndex + 1;
+        return (next >= 0 && next < formatCount) ? next : -1;
+    }
+
+    /** 1.0.9 — 완전 0(peak 0) 조각이 기준을 넘었고 다음 형식이 있으면 형식을 바꿔 다시 시도해야 하는가. */
+    public static boolean shouldRetryCaptureFormat(int zeroPeakChunks, int currentFormatIndex,
+                                                   int formatCount) {
+        if (zeroPeakChunks < ZERO_RETRY_CHUNKS) {
+            return false;
+        }
+        return nextCaptureFormat(currentFormatIndex, formatCount) >= 0;
+    }
+
+    /**
+     * 1.0.9 — 화면 상태 줄 끝에 붙이는 아주 짧은 캡처 진단 표시.
+     * 예: {@code [캡처 48kHz/2ch · peak 0 · normal]}
+     * 무음이 또 나올 때 스크린샷 한 장으로 현재 캡처 형식·소리 크기·오디오 모드를 바로 알 수 있게 한다.
+     */
+    public static String diagTag(int sampleRate, int channels, int peak, int audioMode) {
+        return "[캡처 " + rateLabel(sampleRate) + "/" + Math.max(1, channels) + "ch · peak "
+                + Math.max(0, peak) + " · " + audioModeLabel(audioMode) + "]";
+    }
+
+    /** 1.0.9 — 캡처 진단 표시용 샘플레이트(예: 16kHz, 48kHz, 44.1kHz). */
+    public static String rateLabel(int sampleRate) {
+        int rate = sampleRate <= 0 ? TARGET_SAMPLE_RATE : sampleRate;
+        if (rate % 1000 == 0) {
+            return (rate / 1000) + "kHz";
+        }
+        return String.format(Locale.US, "%.1fkHz", rate / 1000.0);
+    }
+
+    /** 1.0.9 — 캡처 진단 표시용 오디오 모드 이름(AudioManager.getMode()). */
+    public static String audioModeLabel(int audioMode) {
+        switch (audioMode) {
+            case AudioManager.MODE_NORMAL:
+                return "normal";
+            case AudioManager.MODE_IN_COMMUNICATION:
+                return "통화모드";
+            case AudioManager.MODE_IN_CALL:
+                return "통화";
+            case AudioManager.MODE_RINGTONE:
+                return "벨";
+            default:
+                return "mode" + audioMode;
+        }
     }
 
     /**

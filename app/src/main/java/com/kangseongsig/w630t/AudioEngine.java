@@ -121,6 +121,17 @@ import java.util.concurrent.atomic.AtomicLong;
  *    isPlaybackActive(nowMs, tailMs) 로 "스피커에 아직 소리가 남아 있는지"를 정확히 알린다.
  *    LiveSessionService 는 turnComplete 뒤에도 이 값이 참이면 마이크 업링크를 계속 잠가,
  *    30초 동화를 5초에 다 받아 turnComplete 가 먼저 와도 이야기 도중 마이크가 열리지 않는다.
+ *
+ * 1.0.9 — 📺 동영상 소리 번역(startOutputOnly)은 통화 경로를 쓰지 않고 시스템 기본 미디어 출력 하나만 연다.
+ *  - 예전에는 startOutputOnly() 도 commTrack(USAGE_VOICE_COMMUNICATION) 을 만들고
+ *    setPreferredDevice(블루투스 이어폰)로 고정해, 이어폰으로 동영상(USAGE_MEDIA/A2DP)을 듣는 중에
+ *    통화 채널과 미디어 채널이 충돌해 번역 음성이 무음이 되거나 동영상 캡처가 무음이 됐다.
+ *  - 이제 outputOnlyMediaMode 에서는 USAGE_MEDIA + CONTENT_TYPE_SPEECH 트랙 하나만 만들고
+ *    setPreferredDevice(null)(시스템 기본 미디어 출력)로 둔다. 이어폰(블루투스 A2DP·유선)을 끼면
+ *    동영상 소리와 번역 음성이 같은 이어폰으로 자연스럽게 섞이고, 안 끼면 폰 스피커로 나간다.
+ *  - 진입 시 통화 모드(MODE_IN_COMMUNICATION)·SCO 를 안전하게 풀어(MODE_NORMAL) 미디어 채널을 확보한다
+ *    (진짜 전화 중이면 건드리지 않는다). 일반 대화·대면 통역·이어폰 동시통역(start 경로)의
+ *    commTrack/mediaTrack(PREFER_SPEAKER) 동작은 그대로 둔다.
  */
 public class AudioEngine {
 
@@ -225,6 +236,13 @@ public class AudioEngine {
     private volatile String wiredOutputKey = "";
     /** 0.7.8 — 연결된 오디오 장치 변화를 받는 콜백(AudioManager.registerAudioDeviceCallback). */
     private AudioDeviceCallback deviceCallback;
+    /**
+     * 1.0.9 — startOutputOnly()(📺 동영상 소리 번역) 전용 모드.
+     * true 면 통화(USAGE_VOICE_COMMUNICATION) 트랙을 만들지 않고 USAGE_MEDIA 트랙 하나만
+     * 시스템 기본 출력(preferredDevice=null)으로 연다 — 이어폰에서 동영상 소리와 번역 음성이 함께 믹싱된다.
+     * 일반 대화·통역(start 경로)은 언제나 false 다.
+     */
+    private volatile boolean outputOnlyMediaMode = false;
     /** 0.7.8 — 장치 변화로 출력 대상이 바뀌면 LiveSessionService 에 알리는 리스너. */
     private volatile RouteChangeListener routeChangeListener;
 
@@ -282,6 +300,7 @@ public class AudioEngine {
      */
     public boolean start(MicListener listener, boolean glassesRoute, boolean forceSpeakerOn) {
         stop();
+        outputOnlyMediaMode = false;
         micListener = listener;
         communicationRoute = glassesRoute;
         forceSpeaker = forceSpeakerOn;
@@ -310,13 +329,21 @@ public class AudioEngine {
      *
      * <p>입력(다른 앱의 재생 소리)은 {@link PlaybackCaptureEngine} 이 MediaProjection 으로 따로 받아
      * Gemini 로 보내므로, 여기서는 마이크(AudioRecord)를 아예 열지 않는다(자기 목소리·주변 소음 차단).
-     * 출력은 기존과 같은 commTrack 정책(블루투스 이어폰 → 유선 이어폰 → 폰 아래쪽 스피커)을 따른다.
+     *
+     * <p>1.0.9 — 출력은 <b>시스템 기본 미디어 출력</b>(USAGE_MEDIA + CONTENT_TYPE_SPEECH, preferredDevice=null)
+     * 트랙 하나로 낸다. 통화(USAGE_VOICE_COMMUNICATION) 트랙을 만들지 않아, 블루투스 이어폰을 끼고
+     * 동영상을 볼 때 통화(SCO) 채널과 미디어(A2DP) 채널이 충돌하지 않는다. 진입 시 통화 모드·SCO 를
+     * 안전하게 풀어(MODE_NORMAL) 미디어 채널을 확실히 확보한다.
      */
     public boolean startOutputOnly() {
         stop();
+        outputOnlyMediaMode = true;
         micListener = null;
         communicationRoute = false;
         forceSpeaker = false;
+        outputRoute = OUTPUT_MEDIA;
+        // 1.0.9 — 이전 세션(또는 다른 경로)이 남긴 통화 모드·SCO 를 풀어 미디어 출력을 확보한다.
+        resetCommunicationForMediaOutput();
         bluetoothOutput = AudioRouter.findBluetoothOutputDevice(context);
         bluetoothOutputKey = bluetoothKey(bluetoothOutput);
         wiredOutput = findWiredOutputDevice(context);
@@ -337,6 +364,80 @@ public class AudioEngine {
     /** 이 엔진이 마이크 입력(recordLoop)을 열고 있는지(동영상 소리 번역에서는 false 여야 한다). */
     public boolean hasInput() {
         return record != null;
+    }
+
+    /** 1.0.9 — startOutputOnly()(동영상 소리 번역 전용 미디어 출력) 모드인지. */
+    public boolean isOutputOnlyMediaMode() {
+        return outputOnlyMediaMode;
+    }
+
+    /** 1.0.9 — 통화(USAGE_VOICE_COMMUNICATION) 출력 트랙 commTrack 을 열었는지(동영상 번역은 false). */
+    boolean hasCommTrack() {
+        return commTrack != null;
+    }
+
+    /** 1.0.9 — 미디어 출력 전에 통화 모드·SCO 를 풀어도 되는지(진짜 전화 중이면 건드리지 않는다). */
+    public static boolean canResetToNormalMode(int audioMode) {
+        return audioMode != AudioManager.MODE_IN_CALL && audioMode != AudioManager.MODE_RINGTONE;
+    }
+
+    /**
+     * 1.0.9 — 출력 트랙의 AudioAttributes usage(순수 함수).
+     * 동영상 소리 번역(outputOnly)에서는 통화 경로를 절대 쓰지 않는다 — 언제나 USAGE_MEDIA 다.
+     */
+    public static int outputUsageFor(boolean outputOnlyMediaMode, boolean communication) {
+        return (outputOnlyMediaMode || !communication)
+                ? AudioAttributes.USAGE_MEDIA
+                : AudioAttributes.USAGE_VOICE_COMMUNICATION;
+    }
+
+    /**
+     * 1.0.9 — 출력 트랙의 preferred device 정책(순수 함수).
+     * 동영상 소리 번역(outputOnly)에서는 언제나 PREFER_DEFAULT(시스템 기본 미디어 출력, preferredDevice=null).
+     * 이어폰이 연결돼 있으면 동영상 소리와 같은 이어폰(A2DP·유선)으로, 없으면 폰 스피커로 섞여 나간다.
+     */
+    public static int outputTargetFor(boolean outputOnlyMediaMode, boolean communication,
+                                      boolean glassesRoute, boolean forceSpeaker,
+                                      boolean bluetoothOutput, boolean wiredHeadset) {
+        if (outputOnlyMediaMode) {
+            return PREFER_DEFAULT;
+        }
+        return preferredTarget(communication, glassesRoute, forceSpeaker, bluetoothOutput, wiredHeadset);
+    }
+
+    /**
+     * 1.0.9 — 동영상 소리 번역 진입 시 통화 모드(MODE_IN_COMMUNICATION)·SCO·통화 기기 지정을 푼다.
+     * 진짜 전화(벨·통화) 중이면 건드리지 않는다. 실패해도 예외를 삼켜 재생은 계속한다.
+     */
+    private void resetCommunicationForMediaOutput() {
+        try {
+            AudioManager manager =
+                    (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            int mode = manager.getMode();
+            if (!canResetToNormalMode(mode)) {
+                Log.i(TAG, "playback media output: real call in progress (mode=" + mode + "), skip reset");
+                return;
+            }
+            // 우리 앱이 잡아 둔 통화 모드 표시도 함께 푼다.
+            AudioRouter.resetOwnedAudioMode(context);
+            if (mode != AudioManager.MODE_NORMAL) {
+                manager.setMode(AudioManager.MODE_NORMAL);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                manager.clearCommunicationDevice();
+            } else {
+                manager.stopBluetoothSco();
+                manager.setBluetoothScoOn(false);
+            }
+            manager.setSpeakerphoneOn(false);
+            Log.i(TAG, "playback media output: audio mode reset to MODE_NORMAL, comm device/SCO cleared (was "
+                    + mode + ")");
+        } catch (Exception e) {
+            Log.w(TAG, "resetCommunicationForMediaOutput failed", e);
+        }
     }
 
     /** 0.7.8 — 대화 도중 장치 변화를 알려 줄 리스너를 등록한다(LiveSessionService). */
@@ -812,6 +913,17 @@ public class AudioEngine {
     }
 
     private boolean startOutput() {
+        if (outputOnlyMediaMode) {
+            // 1.0.9 — 동영상 소리 번역: 시스템 기본 미디어 출력 트랙 하나만 연다.
+            // USAGE_VOICE_COMMUNICATION 트랙(commTrack)을 아예 만들지 않아 이어폰이 통화 채널로 꺾이지 않는다.
+            commTrack = null;
+            mediaTrack = createTrack(false);
+            if (mediaTrack == null) {
+                return false;
+            }
+            mediaThread = startPlayer(mediaTrack, mediaQueue, "audio-play-media", true);
+            return true;
+        }
         commTrack = createTrack(true);
         mediaTrack = createTrack(false);
         boolean ok = false;
@@ -833,10 +945,9 @@ public class AudioEngine {
             minBuffer = 4096;
         }
         int bufferSize = outputBufferBytes(minBuffer);
+        int usage = outputUsageFor(outputOnlyMediaMode, communication);
         AudioAttributes attributes = new AudioAttributes.Builder()
-                .setUsage(communication
-                        ? AudioAttributes.USAGE_VOICE_COMMUNICATION
-                        : AudioAttributes.USAGE_MEDIA)
+                .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
         AudioFormat format = new AudioFormat.Builder()
@@ -924,14 +1035,24 @@ public class AudioEngine {
         return PREFER_SPEAKER;
     }
 
-    /** 트랙 하나에 0.7.6 preferred device 정책을 적용한다. */
+    /** 트랙 하나에 0.7.6 preferred device 정책을 적용한다(1.0.9 — outputOnly 는 항상 시스템 기본 미디어). */
     private void applyPreferredDevice(AudioTrack track, boolean communication) {
         if (track == null) {
             return;
         }
+        if (outputOnlyMediaMode) {
+            // 1.0.9 — 동영상 소리 번역: 이어폰이든 폰 스피커든 시스템 기본 미디어 출력으로 섞이게 둔다.
+            try {
+                boolean accepted = track.setPreferredDevice(null);
+                Log.i(TAG, "playback-media track -> default media routing (system): " + accepted);
+            } catch (Exception e) {
+                Log.w(TAG, "playback-media setPreferredDevice(null) failed", e);
+            }
+            return;
+        }
         AudioDeviceInfo bt = bluetoothOutput;
         AudioDeviceInfo wired = wiredOutput;
-        int target = preferredTarget(communication, communicationRoute, forceSpeaker,
+        int target = outputTargetFor(false, communication, communicationRoute, forceSpeaker,
                 bt != null, wired != null);
         String name = communication ? "comm" : "counterpart";
         try {
@@ -1112,6 +1233,16 @@ public class AudioEngine {
     /** 통역 상대방(counterpart) 트랙에 적용할 preferred device 정책(진단·테스트용). */
     int counterpartTrackTarget() {
         return preferredTarget(false, communicationRoute, forceSpeaker, bluetoothOutput != null);
+    }
+
+    /**
+     * 1.0.9 — media 트랙에 실제로 적용되는 preferred device 정책(진단·테스트용).
+     * 동영상 소리 번역(outputOnlyMediaMode)이면 언제나 PREFER_DEFAULT(시스템 기본 미디어 출력)이고,
+     * 그 밖에는 통역 상대방 트랙처럼 PREFER_SPEAKER(폰 스피커 고정)다.
+     */
+    int mediaTrackTarget() {
+        return outputTargetFor(outputOnlyMediaMode, false, communicationRoute, forceSpeaker,
+                bluetoothOutput != null, wiredOutput != null);
     }
 
     /**
@@ -1493,6 +1624,10 @@ public class AudioEngine {
         if (route != OUTPUT_COMM && route != OUTPUT_MEDIA) {
             return;
         }
+        // 1.0.9 — 동영상 소리 번역(outputOnly)은 항상 미디어 출력 하나뿐이다(통화 경로로 돌아가지 않는다).
+        if (outputOnlyMediaMode) {
+            route = OUTPUT_MEDIA;
+        }
         if (route == outputRoute) {
             return;
         }
@@ -1534,6 +1669,13 @@ public class AudioEngine {
      */
     public void play(byte[] pcm) {
         if (pcm == null || pcm.length == 0 || !running.get()) {
+            return;
+        }
+        if (outputOnlyMediaMode) {
+            // 1.0.9 — 동영상 소리 번역은 반드시 시스템 기본 미디어 트랙(USAGE_MEDIA, preferredDevice=null)으로.
+            if (mediaTrack != null) {
+                mediaQueue.offer(pcm);
+            }
             return;
         }
         if (outputRoute == OUTPUT_MEDIA && mediaTrack != null) {
@@ -1583,6 +1725,7 @@ public class AudioEngine {
         bluetoothOutputKey = "";
         wiredOutput = null;
         wiredOutputKey = "";
+        outputOnlyMediaMode = false;
 
         if (recordThread != null) {
             recordThread.interrupt();

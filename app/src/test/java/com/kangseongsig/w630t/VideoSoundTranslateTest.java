@@ -10,9 +10,12 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Dialog;
 import android.app.Notification;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.view.View;
 import android.widget.Button;
@@ -20,6 +23,7 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -31,8 +35,10 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.AudioDeviceInfoBuilder;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowApplication;
+import org.robolectric.shadows.ShadowAudioManager;
 import org.robolectric.shadows.ShadowDialog;
 
 import java.io.File;
@@ -258,8 +264,8 @@ public class VideoSoundTranslateTest {
         assertFalse("동영상 소리 번역은 마이크를 열지 않는다", LiveSessionService.usesMicInput(true));
         assertTrue("일반 대화는 기존처럼 마이크를 연다", LiveSessionService.usesMicInput(false));
 
-        assertEquals("재생 모드는 언제나 내 귀(OUTPUT_COMM)",
-                AudioEngine.OUTPUT_COMM,
+        assertEquals("1.0.9 — 재생 모드는 시스템 기본 미디어 출력(USAGE_MEDIA)으로",
+                AudioEngine.OUTPUT_MEDIA,
                 LiveSessionService.outputRouteFor(true, false, false, true));
         assertEquals("동시통역도 내 귀", AudioEngine.OUTPUT_COMM,
                 LiveSessionService.outputRouteFor(false, true, false, false));
@@ -293,6 +299,12 @@ public class VideoSoundTranslateTest {
         assertTrue("노래 가사 규칙", prompt.contains("노래 가사는 따라 부르지 말고"));
         assertTrue("동시통역 파이프라인 재사용(짧은 절 단위 즉시 통역)", prompt.contains("2~4단어"));
         assertTrue("오직 한국어 번역 음성만", prompt.contains("오직 한국어 번역 음성만 출력한다"));
+        assertTrue("1.0.9 — 화제·단어가 바뀌어도 번역을 멈추지 않는다",
+                prompt.contains("화제·단어·장면이 바뀌어도 번역을 멈추지 말고"));
+        assertTrue("1.0.9 — 새 외국어 대사는 처음부터 다시 이어서 통역",
+                prompt.contains("새로 들리는 외국어 대사는 처음부터 다시 이어서 한국어로 통역한다"));
+        assertTrue("1.0.9 — 잠깐 조용했다가 다시 들려도 이어 간다",
+                prompt.contains("바로 다시 통역을 이어 간다"));
         assertTrue("외국어는 무조건 한국어로", prompt.contains("한국어가 아닌 모든 외국어"));
         assertFalse("대면 양방향 규칙이 섞이면 안 된다", prompt.contains("한국어가 들리면 상대의 언어"));
 
@@ -638,5 +650,224 @@ public class VideoSoundTranslateTest {
         assertTrue(detail.endsWith("…"));
         assertEquals("line1 line2",
                 LiveSessionService.shortErrorDetail(new RuntimeException(" line1\nline2 ")));
+    }
+    // ---- 8. 1.0.9 — 이어폰 동영상 번역: 시스템 기본 미디어 출력 · 캡처 재시도/진단 · 번역 멈춤 방지 ----
+
+    private ShadowAudioManager shadowAudio() {
+        return Shadows.shadowOf((AudioManager) app.getSystemService(Context.AUDIO_SERVICE));
+    }
+
+    private void addOutputDevice(int type) {
+        shadowAudio().addOutputDevice(AudioDeviceInfoBuilder.newBuilder().setType(type).build(), true);
+    }
+
+    @Test
+    public void playbackOutputUsesSystemMediaUsageAndNeverVoiceCommunication() {
+        assertEquals("동영상 번역은 통화 usage 를 절대 쓰지 않는다",
+                AudioAttributes.USAGE_MEDIA, AudioEngine.outputUsageFor(true, true));
+        assertEquals(AudioAttributes.USAGE_MEDIA, AudioEngine.outputUsageFor(true, false));
+        assertEquals("일반 대화 comm 트랙은 기존처럼 VOICE_COMMUNICATION",
+                AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioEngine.outputUsageFor(false, true));
+        assertEquals(AudioAttributes.USAGE_MEDIA, AudioEngine.outputUsageFor(false, false));
+    }
+
+    @Test
+    public void playbackOutputTargetIsAlwaysSystemDefaultMedia() {
+        assertEquals("이어폰이 있어도 preferred device 를 강제하지 않는다(시스템 기본 미디어 출력)",
+                AudioEngine.PREFER_DEFAULT,
+                AudioEngine.outputTargetFor(true, true, false, false, true, false));
+        assertEquals("폰 스피커 강제·유선·안경 조합이어도 시스템 기본 미디어 출력",
+                AudioEngine.PREFER_DEFAULT,
+                AudioEngine.outputTargetFor(true, true, true, true, true, true));
+        assertEquals("동영상 모드가 아니면 media 트랙은 폰 스피커 고정 그대로",
+                AudioEngine.PREFER_SPEAKER,
+                AudioEngine.outputTargetFor(false, false, false, false, true, false));
+        assertEquals("일반 대화 comm 트랙 정책은 그대로 블루투스 이어폰",
+                AudioEngine.PREFER_BLUETOOTH,
+                AudioEngine.outputTargetFor(false, true, false, false, true, false));
+    }
+
+    @Test
+    public void startOutputOnlyOpensSingleSystemMediaTrackWithEarbuds() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+        AudioEngine engine = new AudioEngine(app);
+        try {
+            assertTrue("동영상 번역 출력 트랙이 열려야 한다", engine.startOutputOnly());
+            assertTrue(engine.isOutputOnlyMediaMode());
+            assertFalse("마이크는 열지 않는다", engine.hasInput());
+            assertFalse("통화(USAGE_VOICE_COMMUNICATION) 트랙을 만들지 않는다", engine.hasCommTrack());
+            assertEquals("이어폰이 있어도 preferred device 는 시스템 기본(미디어)",
+                    AudioEngine.PREFER_DEFAULT, engine.mediaTrackTarget());
+            assertTrue("이어폰 연결 상태는 경로 문구에 그대로 쓰인다", engine.isBluetoothOutputActive());
+            assertEquals(AudioEngine.OUTPUT_MEDIA, engine.outputRoute());
+            engine.setOutputRoute(AudioEngine.OUTPUT_COMM);
+            assertEquals("재생 모드에서는 통화 경로로 바꿀 수 없다",
+                    AudioEngine.OUTPUT_MEDIA, engine.outputRoute());
+        } finally {
+            engine.stop();
+        }
+        assertFalse("stop() 뒤에는 동영상 전용 모드가 풀린다", engine.isOutputOnlyMediaMode());
+    }
+
+    @Test
+    public void startOutputOnlyResetsLeftoverCommunicationModeToNormal() {
+        AudioManager manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        assertTrue(AudioEngine.canResetToNormalMode(AudioManager.MODE_IN_COMMUNICATION));
+        assertTrue(AudioEngine.canResetToNormalMode(AudioManager.MODE_NORMAL));
+        assertFalse("진짜 통화 중에는 건드리지 않는다", AudioEngine.canResetToNormalMode(AudioManager.MODE_IN_CALL));
+        assertFalse(AudioEngine.canResetToNormalMode(AudioManager.MODE_RINGTONE));
+
+        manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        AudioEngine engine = new AudioEngine(app);
+        try {
+            assertTrue(engine.startOutputOnly());
+            assertEquals("동영상 번역 진입 시 MODE_NORMAL 로 풀어 미디어 채널을 확보한다",
+                    AudioManager.MODE_NORMAL, manager.getMode());
+        } finally {
+            engine.stop();
+        }
+    }
+
+    @Test
+    public void normalStartKeepsCommunicationTrackAndSpeakerCounterpart() {
+        addOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        addOutputDevice(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP);
+        AudioEngine engine = new AudioEngine(app);
+        try {
+            assertTrue(engine.start(null, false, false));
+            assertFalse(engine.isOutputOnlyMediaMode());
+            assertTrue("일반 대화는 기존처럼 통화 트랙을 연다", engine.hasCommTrack());
+            assertEquals("일반 대화 comm 트랙은 블루투스 이어폰으로 그대로",
+                    AudioEngine.PREFER_BLUETOOTH, engine.commTrackTarget());
+            assertEquals("통역 상대방 트랙은 폰 스피커 고정 그대로",
+                    AudioEngine.PREFER_SPEAKER, engine.counterpartTrackTarget());
+            assertEquals("동영상 모드가 아니면 media 트랙은 폰 스피커 고정 그대로",
+                    AudioEngine.PREFER_SPEAKER, engine.mediaTrackTarget());
+        } finally {
+            engine.stop();
+        }
+    }
+
+    @Test
+    public void playbackRouteStringsSayMediaMix() {
+        assertTrue(app.getString(R.string.playback_route_earphones).contains("이어폰"));
+        assertTrue(app.getString(R.string.playback_route_earphones).contains("미디어 혼합"));
+        assertTrue(app.getString(R.string.playback_route_speaker).contains("폰 스피커"));
+        assertTrue(app.getString(R.string.playback_route_speaker).contains("미디어 혼합"));
+        assertTrue(app.getString(R.string.playback_route_glasses).contains("미디어 혼합"));
+    }
+
+    // ---- 8-1. 1.0.9 — AudioPlaybackCapture 무음 시 형식 재시도 + 진단 표시 ----
+
+    @Test
+    public void peakDetectsAllZeroChunksForFormatRetry() {
+        assertEquals(0, PlaybackCapture.peak(pcm16((short) 0, (short) 0, (short) 0), 6));
+        assertEquals(1500, PlaybackCapture.peak(pcm16((short) -1500, (short) 20), 4));
+        assertEquals("약 3초(40ms × 75) 동안 완전 0 이면 재시도 기준", 75, PlaybackCapture.ZERO_RETRY_CHUNKS);
+        assertEquals("40ms × 75 = 3,000ms", 3000,
+                PlaybackCapture.ZERO_RETRY_CHUNKS * PlaybackCapture.chunkMillis(1280));
+        assertEquals(1, PlaybackCapture.nextCaptureFormat(0, 3));
+        assertEquals(2, PlaybackCapture.nextCaptureFormat(1, 3));
+        assertEquals("마지막 형식 다음엔 없다", -1, PlaybackCapture.nextCaptureFormat(2, 3));
+        assertFalse("아직 3초 전에는 형식을 바꾸지 않는다",
+                PlaybackCapture.shouldRetryCaptureFormat(74, 0, 3));
+        assertTrue("3초 동안 0 이면 48kHz 스테레오로 재시도",
+                PlaybackCapture.shouldRetryCaptureFormat(75, 0, 3));
+        assertTrue("48kHz 에서도 0 이면 44.1kHz 스테레오로 한 번 더",
+                PlaybackCapture.shouldRetryCaptureFormat(75, 1, 3));
+        assertFalse("이미 마지막 형식이면 더 시도하지 않는다",
+                PlaybackCapture.shouldRetryCaptureFormat(75, 2, 3));
+    }
+
+    @Test
+    public void diagTagShowsCaptureFormatPeakAndAudioMode() {
+        assertEquals("[캡처 48kHz/2ch · peak 0 · normal]",
+                PlaybackCapture.diagTag(48000, 2, 0, AudioManager.MODE_NORMAL));
+        assertEquals("[캡처 16kHz/1ch · peak 1234 · normal]",
+                PlaybackCapture.diagTag(16000, 1, 1234, AudioManager.MODE_NORMAL));
+        String comm = PlaybackCapture.diagTag(44100, 2, 5, AudioManager.MODE_IN_COMMUNICATION);
+        assertTrue("44.1kHz 표시: " + comm, comm.contains("44.1kHz/2ch"));
+        assertTrue("통화 모드 표시: " + comm, comm.contains("통화모드"));
+        assertTrue("peak 표시", comm.contains("peak 5"));
+        assertEquals("동영상 번역 상태 문구 끝에 진단 표시를 붙인다",
+                "앱 소리가 안 잡혀요 [캡처 16kHz/1ch · peak 0 · normal]",
+                LiveSessionService.withDiag("앱 소리가 안 잡혀요", "[캡처 16kHz/1ch · peak 0 · normal]"));
+        assertEquals("진단값이 없으면 원문 그대로", "번역 중", LiveSessionService.withDiag("번역 중", ""));
+    }
+
+    // ---- 8-2. 1.0.9 — 번역이 다른 단어로 넘어갈 때 멈추지 않게(연속 대사 VAD + 프롬프트 + 워치독) ----
+
+    @Test
+    public void playbackVadKeepsTranslationFromBeingInterrupted() throws Exception {
+        GeminiLiveClient client = new GeminiLiveClient(
+                "test-key", "gemini-3.8-live", "prompt", "", false, true, true, null);
+        assertTrue(client.isLowLatencyVad());
+        assertTrue(client.isPlaybackVad());
+        JSONObject setup = new JSONObject(client.buildSetupForTest()).getJSONObject("setup");
+        JSONObject realtime = setup.getJSONObject("realtimeInputConfig");
+        assertEquals("새 대사가 들어와도 모델 번역을 끊지 않는다",
+                "NO_INTERRUPTION", realtime.getString("activityHandling"));
+        JSONObject detection = realtime.getJSONObject("automaticActivityDetection");
+        assertEquals("END_SENSITIVITY_LOW", detection.getString("endOfSpeechSensitivity"));
+        assertEquals(400, detection.getInt("silenceDurationMs"));
+        assertEquals("START_SENSITIVITY_HIGH", detection.getString("startOfSpeechSensitivity"));
+        assertEquals(100, detection.getInt("prefixPaddingMs"));
+
+        // 기존 동시통역 VAD(250ms · END_SENSITIVITY_HIGH)와 기존 생성자는 그대로다.
+        JSONObject simul = GeminiLiveClient.buildRealtimeInputConfig();
+        assertFalse(simul.has("activityHandling"));
+        assertEquals(250, simul.getJSONObject("automaticActivityDetection").getInt("silenceDurationMs"));
+        assertEquals("END_SENSITIVITY_HIGH",
+                simul.getJSONObject("automaticActivityDetection").getString("endOfSpeechSensitivity"));
+        GeminiLiveClient plain = new GeminiLiveClient(
+                "test-key", "gemini-3.8-live", "prompt", "", false, true, null);
+        assertFalse("기존 저지연 VAD 클라이언트는 동영상 VAD 가 아니다", plain.isPlaybackVad());
+        assertFalse(new JSONObject(plain.buildSetupForTest()).getJSONObject("setup")
+                .getJSONObject("realtimeInputConfig").has("activityHandling"));
+    }
+
+    @Test
+    public void playbackVadFallsBackActivityHandlingFirstThenVadThenTools() {
+        assertEquals(GeminiLiveClient.SETUP_FALLBACK_DROP_ACTIVITY_HANDLING,
+                GeminiLiveClient.setupFallbackAction(true, true, true));
+        assertEquals(GeminiLiveClient.SETUP_FALLBACK_DROP_VAD,
+                GeminiLiveClient.setupFallbackAction(true, false, true));
+        assertEquals(GeminiLiveClient.SETUP_FALLBACK_DROP_TOOLS,
+                GeminiLiveClient.setupFallbackAction(false, false, true));
+        assertEquals(GeminiLiveClient.SETUP_FALLBACK_NONE,
+                GeminiLiveClient.setupFallbackAction(false, false, false));
+        assertEquals("기존 2인자 규칙도 그대로",
+                GeminiLiveClient.SETUP_FALLBACK_DROP_VAD,
+                GeminiLiveClient.setupFallbackAction(true, true));
+    }
+
+    @Test
+    public void playbackWatchdogReconnectsOnlyWhenVideoAudioIsAliveButTranslationStops() {
+        assertEquals(13000L, LiveSessionService.PLAYBACK_STALL_RECONNECT_MS);
+        assertEquals(20000L, LiveSessionService.PLAYBACK_RECONNECT_COOLDOWN_MS);
+        assertEquals(4, LiveSessionService.PLAYBACK_WATCHDOG_MAX_RECONNECTS);
+
+        long now = 100_000L;
+        long voice = now - 500L;      // 방금까지 유효한 동영상 소리
+        long model = now - 14_000L;   // 14초째 번역 없음
+        assertTrue("동영상 소리는 잡히는데 13초 넘게 번역이 없으면 재연결",
+                LiveSessionService.playbackStalled(true, false, true, now, voice, model, 0L, 0));
+        assertFalse("캡처가 무음(playbackSilentStuck)이면 재연결하지 않는다",
+                LiveSessionService.playbackStalled(true, true, true, now, voice, model, 0L, 0));
+        assertFalse("재생 모드가 아니면 해당 없다",
+                LiveSessionService.playbackStalled(false, false, true, now, voice, model, 0L, 0));
+        assertFalse("세션이 아직 준비되지 않았으면 기다린다",
+                LiveSessionService.playbackStalled(true, false, false, now, voice, model, 0L, 0));
+        assertFalse("동영상 소리가 최근에 없으면(무음·정지) 재연결하지 않는다",
+                LiveSessionService.playbackStalled(true, false, true, now, now - 5000L, model, 0L, 0));
+        assertFalse("번역이 12초 전에 왔으면 아직 기다린다",
+                LiveSessionService.playbackStalled(true, false, true, now, voice, now - 12_000L, 0L, 0));
+        assertFalse("쿨다운(20초) 안에는 다시 재연결하지 않는다",
+                LiveSessionService.playbackStalled(true, false, true, now, voice, model, now - 10_000L, 1));
+        assertTrue("쿨다운이 지나면 다시 재연결",
+                LiveSessionService.playbackStalled(true, false, true, now, voice, model, now - 21_000L, 1));
+        assertFalse("최대 횟수(4회)를 넘으면 멈춘다",
+                LiveSessionService.playbackStalled(true, false, true, now, voice, model, 0L, 4));
     }
 }

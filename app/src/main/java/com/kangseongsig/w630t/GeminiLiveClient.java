@@ -111,6 +111,15 @@ public class GeminiLiveClient {
      * setup 에 이 필드를 보내지 않는다(기존 동작 그대로).
      */
     private volatile boolean lowLatencyVad;
+    /**
+     * 1.0.9 — 📺 동영상 소리 번역(연속 대사)용 VAD 설정.
+     * lowLatencyVad 와 함께 true 면 silenceDurationMs 400ms · END_SENSITIVITY_LOW 로 문장 사이 틈을
+     * 조금 더 기다리고, activityHandling = NO_INTERRUPTION 으로 번역 중 새 대사가 들어와도
+     * 모델 응답이 끊기지 않게 한다(연속 동영상 소리에서 턴이 자주 끊겨 번역이 멈추던 문제).
+     */
+    private volatile boolean playbackVad;
+    /** 1.0.9 — playbackVad 의 activityHandling=NO_INTERRUPTION 을 setup 에 집어넣을지(서버가 거부하면 떼고 재시도). */
+    private volatile boolean playbackNoInterruption;
     private int attempt = 0;
 
     /** 1.0.6 — 동시통역용 저지연 VAD(말 끝 감지) 설정 값. Gemini Live API v1beta 스키마 기준. */
@@ -118,10 +127,16 @@ public class GeminiLiveClient {
     static final String VAD_END_SENSITIVITY = "END_SENSITIVITY_HIGH";
     static final int VAD_PREFIX_PADDING_MS = 100;
     static final int VAD_SILENCE_DURATION_MS = 250;
-    /** setup 오류 때 설정을 떼고 다시 시도하는 동작: 없음 / 동시통역 VAD 를 뗌 / 도구를 뗌. */
+    /** 1.0.9 — 동영상 소리 번역용: 말 끝을 덜 민감하게 보고(연속 대사 흐름 유지) 400ms 틈을 기다린다. */
+    static final String VAD_PLAYBACK_END_SENSITIVITY = "END_SENSITIVITY_LOW";
+    static final int VAD_PLAYBACK_SILENCE_DURATION_MS = 400;
+    /** 1.0.9 — 새 대사가 들어와도 모델 응답을 끊지 않는다(기본 START_OF_ACTIVITY_INTERRUPTS 는 바로 끊음). */
+    static final String ACTIVITY_HANDLING_NO_INTERRUPTION = "NO_INTERRUPTION";
+    /** setup 오류 때 설정을 떼고 다시 시도하는 동작: 없음 / 동시통역 VAD 를 뗌 / 도구를 뗌 / activityHandling 만 뗌. */
     static final int SETUP_FALLBACK_NONE = 0;
     static final int SETUP_FALLBACK_DROP_VAD = 1;
     static final int SETUP_FALLBACK_DROP_TOOLS = 2;
+    static final int SETUP_FALLBACK_DROP_ACTIVITY_HANDLING = 3;
     /** 0.7.2 — 이전 소켓의 늦게 오는 콜백을 무시하기 위한 세대 번호. */
     private volatile int socketGeneration = 0;
     /** 0.7.3 — 지금 어느 단계에서 기다리는지(서버 접속 → 초기화 응답 대기). */
@@ -188,12 +203,24 @@ public class GeminiLiveClient {
      */
     public GeminiLiveClient(String apiKey, String model, String systemPrompt, String voiceName,
                             boolean toolsEnabled, boolean lowLatencyVad, Listener listener) {
+        this(apiKey, model, systemPrompt, voiceName, toolsEnabled, lowLatencyVad, false, listener);
+    }
+
+    /**
+     * 1.0.9 — playbackVad 가 true 면(동영상 소리 번역) 연속 대사에 맞는 VAD 설정
+     * (400ms·END_SENSITIVITY_LOW + activityHandling=NO_INTERRUPTION)을 setup 에 붙인다.
+     */
+    public GeminiLiveClient(String apiKey, String model, String systemPrompt, String voiceName,
+                            boolean toolsEnabled, boolean lowLatencyVad, boolean playbackVad,
+                            Listener listener) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = (model == null || model.trim().isEmpty()) ? Prefs.DEFAULT_MODEL : model.trim();
         this.systemPrompt = systemPrompt == null ? "" : systemPrompt.trim();
         this.voiceName = voiceName == null ? "" : voiceName.trim();
         this.useTools = toolsEnabled;
         this.lowLatencyVad = lowLatencyVad;
+        this.playbackVad = lowLatencyVad && playbackVad;
+        this.playbackNoInterruption = this.playbackVad;
         this.listener = listener;
         // 0.9.5 — 안경 실시간 화면 AP 모드(안경 핫스팟) 중에도 Gemini Live WebSocket 이 5G/LTE 로
         // 나가도록 셀룰러 소켓 팩토리·DNS 를 붙인다. 셀룰러가 없으면 기본망으로 동작한다.
@@ -594,8 +621,12 @@ public class GeminiLiveClient {
 
             // 1.0.6 — 동시통역(듣기 전용) 세션에만 저지연 말 끝 감지를 붙인다.
             // 다른 모드에서는 필드 자체를 보내지 않아 구글 기본 VAD 동작을 그대로 둔다.
+            // 1.0.9 — 동영상 소리 번역(playbackVad)은 연속 대사용 설정(400ms · END_SENSITIVITY_LOW ·
+            // NO_INTERRUPTION)을 보낸다.
             if (lowLatencyVad) {
-                setup.put("realtimeInputConfig", buildRealtimeInputConfig());
+                setup.put("realtimeInputConfig", playbackVad
+                        ? buildPlaybackRealtimeInputConfig(playbackNoInterruption)
+                        : buildRealtimeInputConfig());
             }
 
             JSONObject resumption = new JSONObject();
@@ -647,6 +678,31 @@ public class GeminiLiveClient {
         return config;
     }
 
+    /**
+     * 1.0.9 — 📺 동영상 소리 번역(연속 대사)용 VAD 설정.
+     * - endOfSpeechSensitivity: END_SENSITIVITY_LOW — 연속 대사 사이 틈에서 말 끝을 너무 자주 자르지 않는다
+     * - silenceDurationMs: 400 — 250ms 는 말이 다음 단어로 넘어갈 때 턴이 너무 자주 끊겨 번역이 멈췄다
+     * - activityHandling: NO_INTERRUPTION — 번역 중 다음 대사가 들어와도 모델 응답을 끊지 않는다(기본은 바로 끊음)
+     */
+    static JSONObject buildPlaybackRealtimeInputConfig(boolean noInterruption) throws Exception {
+        JSONObject detection = new JSONObject();
+        detection.put("startOfSpeechSensitivity", VAD_START_SENSITIVITY);
+        detection.put("endOfSpeechSensitivity", VAD_PLAYBACK_END_SENSITIVITY);
+        detection.put("prefixPaddingMs", VAD_PREFIX_PADDING_MS);
+        detection.put("silenceDurationMs", VAD_PLAYBACK_SILENCE_DURATION_MS);
+        JSONObject config = new JSONObject();
+        config.put("automaticActivityDetection", detection);
+        if (noInterruption) {
+            config.put("activityHandling", ACTIVITY_HANDLING_NO_INTERRUPTION);
+        }
+        return config;
+    }
+
+    /** 1.0.9 — 지금 이 클라이언트가 동영상 소리 번역용 VAD 를 쓰는지(진단·테스트용). */
+    boolean isPlaybackVad() {
+        return playbackVad;
+    }
+
     /** 1.0.6 시험용: 지금 이 클라이언트가 만들 setup(초기화) 메시지 JSON. */
     String buildSetupForTest() {
         return buildSetup();
@@ -665,6 +721,18 @@ public class GeminiLiveClient {
      * @return {@link #SETUP_FALLBACK_DROP_VAD}, {@link #SETUP_FALLBACK_DROP_TOOLS}, {@link #SETUP_FALLBACK_NONE}
      */
     static int setupFallbackAction(boolean lowLatencyVad, boolean useTools) {
+        return setupFallbackAction(lowLatencyVad, false, useTools);
+    }
+
+    /**
+     * 1.0.9 — 동영상 소리 번역 VAD 의 activityHandling 이 거부되면 그것만 먼저 떼고(VAD 유지),
+     * 그래도 안 되면 VAD 를 떼고, 그 다음 도구를 뗀다.
+     */
+    static int setupFallbackAction(boolean lowLatencyVad, boolean playbackNoInterruption,
+                                   boolean useTools) {
+        if (playbackNoInterruption) {
+            return SETUP_FALLBACK_DROP_ACTIVITY_HANDLING;
+        }
         if (lowLatencyVad) {
             return SETUP_FALLBACK_DROP_VAD;
         }
@@ -684,16 +752,20 @@ public class GeminiLiveClient {
         if (stopped) {
             return false;
         }
-        int action = setupFallbackAction(lowLatencyVad, useTools);
+        int action = setupFallbackAction(lowLatencyVad, playbackNoInterruption, useTools);
         if (action == SETUP_FALLBACK_NONE) {
             return false;
         }
-        if (action == SETUP_FALLBACK_DROP_VAD) {
+        if (action == SETUP_FALLBACK_DROP_ACTIVITY_HANDLING) {
+            playbackNoInterruption = false;
+        } else if (action == SETUP_FALLBACK_DROP_VAD) {
             lowLatencyVad = false;
+            playbackVad = false;
         } else {
             useTools = false;
         }
         Log.w(TAG, "setup fallback (" + reason + "): lowLatencyVad=" + lowLatencyVad
+                + ", playbackVad=" + playbackVad + ", noInterruption=" + playbackNoInterruption
                 + ", tools=" + useTools);
         WebSocket ws = socket;
         socket = null;
