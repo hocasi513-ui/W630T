@@ -124,7 +124,6 @@ public class ModeSwitchGuardTest {
         Prefs.setPreset(app, 0);
         Prefs.setWakeWord(app, false);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = false;
         AppExit.finishAll();
         listener = new RecordingListener();
@@ -135,7 +134,6 @@ public class ModeSwitchGuardTest {
     public void tearDown() {
         LiveSessionService.removeListener(listener);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         if (controller != null) {
             try {
                 controller.destroy();

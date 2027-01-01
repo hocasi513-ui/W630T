@@ -285,29 +285,56 @@ public class GeminiLiveClient {
     }
 
     /**
-     * 안경 카메라로 찍은 사진을 Live 세션에 넣는다.
-     * Live API 는 realtimeInput.video(Blob) 로 정지 사진(image/jpeg)을 받는다.
-     * 사진을 넣은 직후 질문 문장을 보내면 모델이 그 사진을 보고 음성으로 답한다.
+     * 안경 카메라로 찍은 정지 사진 한 장과 질문을 Live 세션에 넣는다.
+     *
+     * 1.0.11 — 예전에는 realtimeInput.video(사진) 를 보낸 직후 realtimeInput.text(질문) 를 따로 보냈다.
+     * realtimeInput 은 "지금 흐르는 입력"이라 서버가 다음 입력(말·활동 감지)을 기다리며 첫 질문에
+     * 답하지 않고 사진을 놓치는 일이 있었다(실기기: 한 번 물으면 답이 없고 다시 물어야 답했다).
+     * 지금은 Live API(BidiGenerateContent) 규격대로 clientContent 의 turns 로 {사진 + 질문} 한 차례를
+     * 만들고 turnComplete=true 로 "이 턴은 완료됐다"고 표시해 보내, 서버가 그 턴을 바로 처리해 답하게 한다.
      */
     public boolean sendImage(byte[] jpeg, String question) {
         WebSocket ws = socket;
-        if (!ready || ws == null || !sendRealtimeVideo(jpeg)) {
+        if (!ready || ws == null || jpeg == null || jpeg.length == 0) {
             return false;
         }
         try {
-            JSONObject textInput = new JSONObject();
-            textInput.put("text", (question == null || question.trim().isEmpty()
-                    ? "방금 안경 카메라로 찍은 사진을 보고 짧게 답해 줘."
-                    : "방금 안경 카메라로 찍은 사진입니다. " + question.trim()));
-            JSONObject textRoot = new JSONObject();
-            textRoot.put("realtimeInput", textInput);
-            ws.send(textRoot.toString());
-            Log.i(TAG, "sent image to live session: " + jpeg.length + " bytes");
+            ws.send(buildImageTurn(jpeg, question));
+            lastSendMs = System.currentTimeMillis();
+            Log.i(TAG, "sent image turn to live session: " + jpeg.length + " bytes");
             return true;
         } catch (Exception e) {
             Log.w(TAG, "sendImage failed", e);
             return false;
         }
+    }
+
+    /**
+     * 1.0.11 — 정지 사진 + 질문을 하나의 완료된 사용자 턴(clientContent, turnComplete=true)으로 만든다.
+     *
+     * <pre>{"clientContent":{"turns":[{"role":"user","parts":[
+     *     {"inlineData":{"mimeType":"image/jpeg","data":"..."}}, {"text":"..."}]}],
+     *     "turnComplete":true}}</pre>
+     */
+    static String buildImageTurn(byte[] jpeg, String question) throws Exception {
+        JSONObject inline = new JSONObject();
+        inline.put("mimeType", "image/jpeg");
+        inline.put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+        JSONObject imagePart = new JSONObject();
+        imagePart.put("inlineData", inline);
+        JSONObject textPart = new JSONObject();
+        textPart.put("text", (question == null || question.trim().isEmpty()
+                ? "방금 안경 카메라로 찍은 사진을 보고 짧게 답해 줘."
+                : "방금 안경 카메라로 찍은 사진입니다. " + question.trim()));
+        JSONObject turn = new JSONObject();
+        turn.put("role", "user");
+        turn.put("parts", new JSONArray().put(imagePart).put(textPart));
+        JSONObject content = new JSONObject();
+        content.put("turns", new JSONArray().put(turn));
+        content.put("turnComplete", true);
+        JSONObject root = new JSONObject();
+        root.put("clientContent", content);
+        return root.toString();
     }
 
     /**
@@ -835,9 +862,7 @@ public class GeminiLiveClient {
                 .put("name", "look_and_answer")
                 .put("description", "사용자가 지금 눈앞에 있는 것을 사진으로 찍어 보라고 할 때 "
                         + "(예: \"이거 뭐야\", \"앞에 글자 읽어 줘\", \"찍어서 알려 줘\") "
-                        + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다. "
-                        + "0.9.5 — 안경 실시간 화면(라이브 영상)이 이미 들어오고 있을 때는 이 도구를 부르지 말고 "
-                        + "지금 들어오는 최신 화면을 근거로 바로 답한다.")
+                        + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다.")
                 .put("parameters", lookParams));
 
         JSONArray modes = new JSONArray().put("free").put("interpreter").put("drive");
@@ -904,26 +929,7 @@ public class GeminiLiveClient {
                         + "\"폰 카메라 꺼줘\"라고 하면 on=false 로 끈다. 자주 쓰지 않으니 필요할 때만 쓰게 한다.")
                 .put("parameters", cameraParams));
 
-        // 1.0.0 — 말로 안경 실시간 화면(라이브 영상) 켜기/끄기
-        JSONObject glassesLiveParams = new JSONObject();
-        glassesLiveParams.put("type", "OBJECT");
-        JSONObject glassesLiveProps = new JSONObject();
-        glassesLiveProps.put("on", new JSONObject()
-                .put("type", "BOOLEAN")
-                .put("description", "true 면 메인 화면의 안경 실시간 화면(라이브 영상)과 라이브 대화를 켜고, "
-                        + "false 면 안경 실시간 화면을 끈다(음성 대화는 유지)."));
-        glassesLiveParams.put("properties", glassesLiveProps);
-
-        declarations.put(new JSONObject()
-                .put("name", "toggle_glasses_live")
-                .put("description", "사용자가 안경 실시간 화면(라이브 화면)을 켜거나 끄라고 직접 분명히 명령했을 때만 "
-                        + "메인 화면의 안경 실시간 영상과 라이브 대화를 켜거나 끈다 "
-                        + "(예: \"실시간 화면 켜줘\", \"안경 화면 켜줘\", \"라이브 화면 켜줘\", \"안경 실시간 켜줘\", "
-                        + "\"라이브 화면으로 바꿔줘\" → on=true, \"실시간 화면 꺼줘\", \"안경 화면 꺼줘\", "
-                        + "\"라이브 화면 꺼줘\" → on=false). "
-                        + "\"라이브 모드로\"처럼 일반 자유 대화 모드를 뜻하는 말은 switch_mode(mode=\"free\")를 쓰고 "
-                        + "이 도구를 부르지 않는다. 켜져 있는 동안 1.8초마다 안경 카메라 화면이 대화에 들어온다.")
-                .put("parameters", glassesLiveParams));
+        // 1.0.11 — 안경 실시간 화면(라이브 영상) 기능을 제거해 toggle_glasses_live 도구도 없앴다.
 
         // 0.6.0 — 말로 앱 열기 / 앱 안에서 검색
         JSONObject appParams = new JSONObject();

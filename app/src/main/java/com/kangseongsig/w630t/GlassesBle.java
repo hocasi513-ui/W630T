@@ -1080,7 +1080,6 @@ public class GlassesBle {
         pendingLink = null;
         listeners.clear();
         boolean keepConnection = GlassesCamera.isBusy() || GlassesWifiImporter.isBusy()
-                || GlassesLivePreview.isBusy()
                 || LiveSessionService.isRunning() || AppState.isVisible();
         if (!keepConnection) {
             notifyListener = null;

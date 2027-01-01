@@ -130,7 +130,6 @@ public class VoiceEndCommandTest {
         Prefs.setSeenGuide(app, true);
         AppState.setVisible(false);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = false;
         AppExit.finishAll();
         listener = new RecordingListener();
@@ -149,7 +148,6 @@ public class VoiceEndCommandTest {
         }
         setStatic("running", Boolean.FALSE);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = true;
         AppExit.finishAll();
     }

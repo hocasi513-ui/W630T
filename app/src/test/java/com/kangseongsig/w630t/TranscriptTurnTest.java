@@ -123,7 +123,6 @@ public class TranscriptTurnTest {
         Prefs.setPhoneCamera(app, false);
         Prefs.setRouteGlasses(app, false);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = false;
         AppExit.finishAll();
         listener = new RecordingListener();
@@ -134,7 +133,6 @@ public class TranscriptTurnTest {
     public void tearDown() {
         LiveSessionService.removeListener(listener);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         if (controller != null) {
             try {
                 controller.destroy();

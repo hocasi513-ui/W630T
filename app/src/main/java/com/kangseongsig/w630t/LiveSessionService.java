@@ -128,13 +128,6 @@ public class LiveSessionService extends Service {
         /** 음성 명령으로 폰 카메라 실시간 보기가 켜지거나 꺼졌을 때. */
         void onPhoneCameraChanged(boolean on);
 
-        /**
-         * 1.0.0 — 음성 명령(toggle_glasses_live)으로 메인 화면의 안경 실시간 화면을 켜거나 끄라는 요청.
-         * 메인 화면이 보고 있으면 즉시, 뒤에 있으면 다음 onResume 때 반영된다.
-         */
-        default void onGlassesLiveRequested(boolean on) {
-        }
-
         /** "헤이 제니" 호출 대기 상태가 바뀌었을 때(켜짐/꺼짐과 안내 문구). */
         default void onWakeState(boolean listening, String status) {
         }
@@ -165,8 +158,6 @@ public class LiveSessionService extends Service {
     private static volatile String wakeStatus = "";
     private static volatile String lastStatus = "대기 중";
     private static volatile LiveSessionService instance;
-    /** 1.0.0 — 메인 화면이 뒤에 있을 때 들어온 toggle_glasses_live 요청을 다음 onResume 에서 처리하기 위해 남긴다. */
-    private static volatile Boolean pendingGlassesLiveRequest;
     /** 1.0.7 — 지금 동영상 소리 번역이 도는지(화면이 서비스 없이도 버튼 상태를 맞추게). */
     private static volatile boolean playbackCaptureActive = false;
     private static volatile boolean playbackSilentStuckGlobal = false;
@@ -312,6 +303,21 @@ public class LiveSessionService extends Service {
     static PhotoLiveHandoff.Live testHandoffLive;
     static PhotoLiveHandoff.Fallback testHandoffFallback;
     static long testHandoffTimeoutMs = 0L;
+    /** 1.0.11 시험용: 사진 전송 뒤 응답 대기 워치독 시간(0이면 기본 6초). */
+    static long testHandoffResponseTimeoutMs = 0L;
+
+    /**
+     * 1.0.11 — 대화 중 사진 질문(look_and_answer·"이거 뭐야")을 Live 에 보낸 뒤 첫 응답이 시작되기까지
+     * 기다리는 시간. PhotoLiveHandoff 의 응답 대기 워치독과 같은 6초를 쓴다.
+     */
+    static final long PHOTO_REPLY_TIMEOUT_MS = PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS;
+    /**
+     * 1.0.11 — Live 가 응답(오디오·자막)을 내보낼 때마다 올린다. 대화 중 사진 질문 워치독이
+     * "그 사진에 대한 응답이 시작됐는지"를 이 값으로 안다.
+     */
+    private final AtomicInteger liveReplySeq = new AtomicInteger(0);
+    /** 1.0.11 — 대화 중 사진 질문의 응답 대기 워치독(메인 Handler 예약). */
+    private volatile Runnable photoReplyWatchdog;
 
     /** 1초마다 마이크 입력 상태를 화면에 보여 주고, 양보 잠금도 함께 다시 점검한다. */
     private final Runnable micDiagTick = new Runnable() {
@@ -971,8 +977,6 @@ public class LiveSessionService extends Service {
         main.removeCallbacks(forceEnd);
         // 0.7.2 — 진단·오류 상태 초기화
         sessionReady = false;
-        // 0.9.5 — 새 세션에서는 이전 안경 실시간 화면 프레임을 쓰지 않는다.
-        resetLatestGlassesFrame();
         sessionHeardVoice = false;
         sessionStartedAtMs = SystemClock.elapsedRealtime();
         lastYieldReason = AudioYieldGuard.REASON_UNKNOWN;
@@ -1294,7 +1298,6 @@ public class LiveSessionService extends Service {
         main.removeCallbacks(micDiagTick);
         main.removeCallbacks(playbackWatchdogTick);
         sessionReady = false;
-        resetLatestGlassesFrame();
         sessionHeardVoice = false;
         sessionStartedAtMs = SystemClock.elapsedRealtime();
         // 1.0.9 — 번역 워치독(동영상 소리는 잡히는데 번역이 멈춘 경우) 상태를 초기화한다.
@@ -1779,13 +1782,7 @@ public class LiveSessionService extends Service {
             // 1.0.7 — 동영상 소리 번역 중 모드를 바꾸면 재생 번역을 끝내고 일반 모드로 돌아간다.
             stopSession();
         }
-        // 1.0.1 — 음성 명령으로 자유 대화("자유 모드로"·"자유 대화로"·"일반 모드로" 등)로 전환하면
-        // 켜져 있던 안경 실시간 화면(RTSP·Wi-Fi AP)도 함께 꺼서 순수 음성 자유 대화만 남긴다.
-        // 지금 preset 이 이미 0(자유 대화)이어도 반드시 실행한다(early-return 없음).
-        // 세션 시작(startSession/ACTION_START)은 applyPreset 을 타지 않으므로 영상이 바로 꺼지는 충돌이 없다.
-        if (fromVoice && clamped == 0) {
-            requestGlassesLive(false);
-        }
+        // 1.0.11 — 안경 실시간 화면(라이브 영상) 기능을 제거해 자유 대화 전환 때 따로 끌 영상이 없다.
         Prefs.setPreset(this, clamped);
         dispatchModeChanged(clamped);
 
@@ -1978,130 +1975,13 @@ public class LiveSessionService extends Service {
         }
     }
 
-    // ---- 0.9.3: 📡 안경 실시간 화면 → Gemini Live (🎙️ 라이브 대화) ----
-
-    /**
-     * 1.0.0 — 메인 화면이 뒤에 있을 때 들어온 toggle_glasses_live(on) 요청을 꺼내 간다.
-     * 요청이 없으면 null.
-     */
-    static Boolean consumePendingGlassesLiveRequest() {
-        Boolean value = pendingGlassesLiveRequest;
-        pendingGlassesLiveRequest = null;
-        return value;
-    }
-
-    /** 1.0.0 — 0.9.5 캐시(최신 안경 실시간 프레임)를 지운다. 영상 끄기에서 부른다. */
-    public void clearLatestGlassesFrame() {
-        resetLatestGlassesFrame();
-    }
-
-    /** 0.9.3 시험용 갈아 끼우기(실제 실행에서는 null). */
+    /** 0.9.3 시험용 갈아 끼우기(실제 실행에서는 null). 1.0.11 — 안경 실시간 화면 제거 뒤에도 다른 시험이 쓴다. */
     static GeminiLiveClient testClient;
-
-    // ---- 0.9.5: 안경 실시간 화면 중 look_and_answer(정지 사진 촬영) 막기 ----
-    /** 마지막으로 라이브 세션에 보낸 안경 실시간 화면 프레임(tool call 때 즉시 다시 쓸 수 있게). */
-    private volatile byte[] latestGlassesFrame;
-    /** 마지막 프레임을 보낸 시각(elapsedRealtime, 없으면 -1). */
-    private volatile long latestGlassesFrameAt = -1L;
-    /** 이 나이보다 오래된 프레임은 stale 로 보고 다시 쓰지 않는다. */
-    static final long LIVE_FRAME_FRESH_MS = 5_000L;
-    /** 0.9.5 시험용: 안경 실시간 화면이 켜진 것으로 볼지(null 이면 GlassesLivePreview.isBusy() 를 따른다). */
-    static Boolean testGlassesStreamActive = null;
-    /** 0.9.5 — look_and_answer 가 안경 실시간 화면 중에 불렸을 때 모델에 돌려주는 도구 응답. */
-    static final String LIVE_STREAM_TOOL_RESULT =
-            "live_video_streaming: 지금 안경 실시간 화면이 1.8초마다 계속 들어오고 있습니다. "
-                    + "안경 BLE 사진 촬영은 하지 않았습니다. look_and_answer 를 다시 부르지 말고 "
-                    + "지금 보고 있는 최신 실시간 화면을 근거로 바로 답하세요.";
 
     /** 지금 라이브 세션의 클라이언트(실행 중에는 client, 시험에서는 testClient). */
     private GeminiLiveClient activeClient() {
         GeminiLiveClient injected = testClient;
         return injected != null ? injected : client;
-    }
-
-    /** 0.9.5 — 캐시해 둔 안경 실시간 화면 프레임을 비운다. */
-    private void resetLatestGlassesFrame() {
-        latestGlassesFrame = null;
-        latestGlassesFrameAt = -1L;
-    }
-
-    /** 0.9.5 — 지금 안경 실시간 화면(RTSP)이 켜져 있는지. */
-    static boolean isGlassesStreamActive() {
-        Boolean override = testGlassesStreamActive;
-        return override != null ? override : GlassesLivePreview.isBusy();
-    }
-
-    /**
-     * 0.9.3 — [🎙️ 라이브 대화] 가 지금 영상 프레임을 보낼 수 있는지.
-     * 대화 클라이언트가 살아 있고 Gemini Live 초기화(setupComplete)가 끝났을 때만 참이다.
-     * (client 는 대화 세션이 열려 있는 동안에만 있으므로 세션이 끝나면 false 가 된다)
-     */
-    public boolean isLiveReady() {
-        GeminiLiveClient active = activeClient();
-        return active != null && active.isReady();
-    }
-
-    /**
-     * 0.9.3 — 📡 안경 실시간 화면(GlassesLivePreviewActivity)이 캡처한 한 장을 라이브 세션에 보낸다.
-     * 📷 폰 카메라의 {@link #sendCameraFrame(byte[])} 와 같은 realtimeInput.video 경로를 쓰되,
-     * 폰 카메라 설정(Prefs.phoneCamera)과는 무관하다(이 버튼을 켠 동안에만 화면이 프레임을 보낸다).
-     *
-     * @return 라이브 클라이언트가 준비돼 프레임을 보냈으면 true
-     */
-    public boolean sendGlassesFrame(byte[] jpeg) {
-        if (jpeg == null || jpeg.length == 0) {
-            return false;
-        }
-        GeminiLiveClient active = activeClient();
-        if (active == null || !active.isReady()) {
-            return false;
-        }
-        boolean sent = active.sendVideoFrame(jpeg);
-        if (sent) {
-            // 0.9.5 — tool call(look_and_answer)이 왔을 때 BLE 촬영 대신 이 최신 프레임을 다시 쓸 수 있게 기억한다.
-            latestGlassesFrame = jpeg;
-            latestGlassesFrameAt = SystemClock.elapsedRealtime();
-        }
-        return sent;
-    }
-
-    /**
-     * 0.9.5 — 안경 실시간 화면이 흐르는 동안의 "이거 뭐야": BLE 정지 사진 촬영(GlassesCamera.capture)은
-     * 시도하지 않는다(안경 카메라가 RTSP 영상 중이라 실패해 "안경이 사진을 보내지 않았습니다" 오류가 난다).
-     * 대신 방금 받은 최신 실시간 프레임이 있으면 그 프레임과 질문을 다시 보낸다.
-     */
-    private boolean askFromLiveGlassesStream(String question) {
-        GeminiLiveClient active = activeClient();
-        if (active == null || !active.isReady()) {
-            return false;
-        }
-        byte[] frame = latestGlassesFrame;
-        long at = latestGlassesFrameAt;
-        if (frame == null || frame.length == 0 || at < 0
-                || SystemClock.elapsedRealtime() - at > LIVE_FRAME_FRESH_MS) {
-            return false;
-        }
-        String q = (question == null || question.trim().isEmpty())
-                ? "지금 안경 실시간 화면에 보이는 것을 알려 줘." : question.trim();
-        return active.sendImage(frame, q);
-    }
-
-    /**
-     * 0.9.3 — 안경 실시간 화면을 보며 대화한다는 것을 모델에 알린다(준비된 뒤 한 번).
-     * 통역 모드에서는 말을 더하지 않는다.
-     * 0.9.5 — 실시간 화면이 들어오는 동안에는 look_and_answer(정지 사진 촬영)를 부르지 말라고 함께 알린다.
-     */
-    public void announceGlassesStream() {
-        if (interpreterMode) {
-            return;
-        }
-        GeminiLiveClient active = activeClient();
-        if (active != null && active.isReady()) {
-            active.sendText("시스템 알림: 지금부터 안경 카메라 실시간 화면이 1.8초마다 들어옵니다. "
-                    + "사진에 보이는 것을 근거로 사용자가 말을 걸면 답하세요. "
-                    + "실시간 화면이 들어오는 동안에는 look_and_answer 도구를 부르지 말고, "
-                    + "지금 보고 있는 최신 화면을 근거로 바로 답하세요.");
-        }
     }
 
     /**
@@ -2129,38 +2009,6 @@ public class LiveSessionService extends Service {
             active.sendText("시스템 알림: 폰 카메라 실시간 보기가 켜졌습니다. 지금부터 1.8초마다 폰 후면 카메라 사진이 들어옵니다. "
                     + "사진에 보이는 것을 근거로 답하세요.");
         }
-    }
-
-    /**
-     * 1.0.0 — 음성 명령 "실시간 화면 켜줘/꺼줘"(toggle_glasses_live).
-     * 메인 화면의 인라인 안경 실시간 화면을 즉시 켜거나 끄도록 리스너에 알리고,
-     * 메인 화면이 뒤에 있으면 앞으로 가져오거나(알림) 다음 onResume 에서 처리하도록 남긴다.
-     */
-    public void requestGlassesLive(final boolean on) {
-        dispatchGlassesLiveRequested(on);
-        if (on) {
-            if (!AppState.isVisible() || !AppState.SCREEN_MAIN.equals(AppState.screen())) {
-                pendingGlassesLiveRequest = Boolean.TRUE;
-                launchOrNotify(new Intent(this, MainActivity.class),
-                        getString(R.string.glasses_live_open_app));
-            }
-        } else if (!AppState.isVisible() || !AppState.SCREEN_MAIN.equals(AppState.screen())) {
-            pendingGlassesLiveRequest = Boolean.FALSE;
-        }
-    }
-
-    private void dispatchGlassesLiveRequested(final boolean on) {
-        main.post(new Runnable() {
-            @Override
-            public void run() {
-                for (Listener value : listeners) {
-                    try {
-                        value.onGlassesLiveRequested(on);
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        });
     }
 
     private void dispatchPhoneCameraChanged(final boolean on) {
@@ -3022,18 +2870,7 @@ public class LiveSessionService extends Service {
                         }
                     } else if ("look_and_answer".equals(name)) {
                         String question = args.optString("question", "").trim();
-                        if (isGlassesStreamActive()) {
-                            // 0.9.5 — 안경 실시간 화면(RTSP)이 흐르는 중이다. 안경 카메라는 영상 중이라
-                            // BLE 정지 사진 촬영(GlassesCamera.capture)이 실패한다("안경이 사진을 보내지 않았습니다").
-                            // 촬영을 시도하지 않고, 최신 실시간 프레임이 있으면 다시 보낸 뒤 모델에
-                            // "실시간 화면으로 바로 답하라"는 결과를 돌려준다.
-                            boolean resent = askFromLiveGlassesStream(question);
-                            Log.i(TAG, "look_and_answer while glasses stream active: BLE capture skipped, frame resent="
-                                    + resent);
-                            result = LIVE_STREAM_TOOL_RESULT;
-                        } else {
-                            result = askPhoto(question) ? "ok" : "busy";
-                        }
+                        result = askPhoto(question) ? "ok" : "busy";
                     } else if ("switch_mode".equals(name)) {
                         final int preset = presetForMode(args.optString("mode", ""));
                         if (preset < 0) {
@@ -3082,10 +2919,6 @@ public class LiveSessionService extends Service {
                         if (on && !running) {
                             result = "session_not_running";
                         }
-                    } else if ("toggle_glasses_live".equals(name)) {
-                        // 1.0.0 — "실시간 화면 켜줘/꺼줘" → 메인 화면의 인라인 안경 실시간 화면을 켜거나 끈다.
-                        final boolean on = !args.has("on") || args.optBoolean("on", true);
-                        requestGlassesLive(on);
                     } else if ("launch_app".equals(name)) {
                         String appName = args.optString("app_name", "").trim();
                         if (appName.isEmpty()) {
@@ -3126,11 +2959,6 @@ public class LiveSessionService extends Service {
      * 아니면 REST 로 답을 받아 TTS 로 읽어 준다.
      */
     public boolean askPhoto(String question) {
-        if (isGlassesStreamActive()) {
-            // 0.9.5 — 안경 실시간 화면(RTSP) 중에는 BLE 정지 사진 촬영을 시도하지 않는다.
-            // 최신 실시간 프레임이 준비돼 있으면 그 프레임으로 묻는다.
-            return askFromLiveGlassesStream(question);
-        }
         if (GlassesCamera.isBusy()) {
             status("사진을 찍고 있습니다…", running);
             return false;
@@ -3146,16 +2974,78 @@ public class LiveSessionService extends Service {
     private final PhotoAsk.LiveSink liveSink = new PhotoAsk.LiveSink() {
         @Override
         public boolean isReady() {
-            GeminiLiveClient active = client;
+            GeminiLiveClient active = activeClient();
             return active != null && active.isReady();
         }
 
         @Override
         public boolean sendImage(byte[] jpeg, String question) {
-            GeminiLiveClient active = client;
-            return active != null && active.sendImage(jpeg, question);
+            GeminiLiveClient active = activeClient();
+            if (active == null || !active.sendImage(jpeg, question)) {
+                return false;
+            }
+            // 1.0.11 — 대화 중에 물은 사진에도 응답 대기 워치독을 건다(무응답이면 REST 로 답한다).
+            armPhotoReplyWatchdog(jpeg, question);
+            return true;
         }
     };
+
+    /** 1.0.11 시험용: 대화 중 사진 질문의 Live 전송 경로(실제 실행에서는 PhotoAsk.ask 가 liveSink 를 쓴다). */
+    PhotoAsk.LiveSink liveSinkForTest() {
+        return liveSink;
+    }
+
+    /**
+     * 1.0.11 — 대화 중에 찍은 사진을 Live 세션에 넣은 뒤 응답 대기 워치독을 건다.
+     * 6초 안에 Live 로부터 첫 응답(오디오·자막)이 시작되지 않으면 이미 찍어 둔 사진으로 REST 답변을 받는다.
+     * (Live 가 사진을 놓쳐 사용자가 안경으로 다시 찍어야 했던 무응답을 막는다)
+     */
+    private void armPhotoReplyWatchdog(final byte[] jpeg, final String question) {
+        final int sentSeq = liveReplySeq.get();
+        final Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                if (photoReplyWatchdog != this) {
+                    return;
+                }
+                photoReplyWatchdog = null;
+                if (liveReplySeq.get() != sentSeq) {
+                    return; // 그 사이 응답이 시작됐다.
+                }
+                if (!running) {
+                    return;
+                }
+                Log.i(TAG, "no live reply to photo in " + PHOTO_REPLY_TIMEOUT_MS + "ms → REST fallback");
+                PhotoLiveHandoff.Fallback rest = testHandoffFallback != null
+                        ? testHandoffFallback : handoffFallback;
+                rest.askRest(jpeg, question);
+            }
+        };
+        cancelPhotoReplyWatchdog();
+        photoReplyWatchdog = task;
+        main.postDelayed(task, PHOTO_REPLY_TIMEOUT_MS);
+    }
+
+    private void cancelPhotoReplyWatchdog() {
+        Runnable pending = photoReplyWatchdog;
+        photoReplyWatchdog = null;
+        if (pending != null) {
+            main.removeCallbacks(pending);
+        }
+    }
+
+    /**
+     * 1.0.11 — Live 가 응답(오디오·자막)을 내보냈다.
+     * 1) 사진을 보낸 뒤 첫 응답이면 PhotoLiveHandoff 의 응답 대기 워치독을 끄고 보관한 사진을 버린다.
+     * 2) 대화 중 사진 질문 워치독이 같은 사진을 REST 로 되묻지 않게 표시를 올린다.
+     */
+    private void notePhotoLiveResponse() {
+        liveReplySeq.incrementAndGet();
+        PhotoLiveHandoff pendingPhoto = handoff;
+        if (pendingPhoto != null && pendingPhoto.onLiveResponse() && handoff == pendingPhoto) {
+            handoff = null;
+        }
+    }
 
     private final PhotoAsk.Ui photoUi = new PhotoAsk.Ui() {
         @Override
@@ -3208,7 +3098,9 @@ public class LiveSessionService extends Service {
                 handoffTimer,
                 handoffUi,
                 testHandoffTimeoutMs > 0 ? testHandoffTimeoutMs
-                        : PhotoLiveHandoff.DEFAULT_READY_TIMEOUT_MS);
+                        : PhotoLiveHandoff.DEFAULT_READY_TIMEOUT_MS,
+                testHandoffResponseTimeoutMs > 0 ? testHandoffResponseTimeoutMs
+                        : PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS);
         handoff = created;
         if (!created.start()) {
             if (handoff == created) {
@@ -3274,7 +3166,8 @@ public class LiveSessionService extends Service {
             }
             // 사진을 대화에 넣었다: 이제부터는 이어서 말로 묻는 대화다.
             photoLiveNoticePending = true;
-            handoff = null;
+            // 1.0.11 — handoff 는 여기서 비우지 않는다. 응답 대기 워치독(6초)이 돌고 있고,
+            // 첫 응답이 시작되면 notePhotoLiveResponse(), 무응답이면 REST 폴백이 handoff 를 정리한다.
             return true;
         }
 
@@ -3286,6 +3179,8 @@ public class LiveSessionService extends Service {
 
         @Override
         public void stop() {
+            // 1.0.11 — 라이브 세션을 정리하며 폴백한다: 사진 답 이후의 "이어서 말로" 안내는 취소한다.
+            photoLiveNoticePending = false;
             handoff = null;
             if (running) {
                 stopSession(true);
@@ -3440,8 +3335,9 @@ public class LiveSessionService extends Service {
         }
         photoLiveNoticePending = false;
         sessionReady = false;
-        // 0.9.5 — 세션이 끝나면 캐시한 안경 실시간 화면 프레임도 버린다.
-        resetLatestGlassesFrame();
+        // 1.0.11 — 세션이 끝나면 대화 중 사진 질문의 응답 대기 워치독도 끄고, 늦은 응답을 무시한다.
+        cancelPhotoReplyWatchdog();
+        liveReplySeq.incrementAndGet();
         main.removeCallbacks(micDiagTick);
         AudioYieldGuard guard = yieldGuard;
         if (guard != null) {
@@ -3790,6 +3686,9 @@ public class LiveSessionService extends Service {
                 dispatchPlaybackState(true, playbackSilentStuck, readyText);
             }
             // 0.8.8 — 사진을 기다리던 전환이 있으면 준비된 이 대화에 사진과 질문을 넣는다.
+            // 1.0.11 — 사진을 보낸 뒤에도 잠시(기본 6초) 전환 객체를 남겨 둔다. 그 안에 Live 가
+            // 첫 응답을 시작하지 않으면 보관한 사진으로 REST 폴백해야 하기 때문이다
+            // (응답이 시작되면 notePhotoLiveResponse() 가 전환을 끝내고 handoff 를 비운다).
             final PhotoLiveHandoff pendingPhoto = handoff;
             if (pendingPhoto != null && pendingPhoto.isConnecting()) {
                 main.post(new Runnable() {
@@ -3798,9 +3697,6 @@ public class LiveSessionService extends Service {
                         pendingPhoto.onLiveReady();
                         if (pendingPhoto.state() == PhotoLiveHandoff.State.SENT) {
                             photoLiveNoticePending = true;
-                            if (handoff == pendingPhoto) {
-                                handoff = null;
-                            }
                         }
                     }
                 });
@@ -3822,6 +3718,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onModelAudio(byte[] pcm24k) {
+            notePhotoLiveResponse();
             if (playbackMode) {
                 // 1.0.9 — 번역 반응이 왔다: 워치독 타이머·재연결 횟수를 초기화한다.
                 playbackLastModelAtMs = SystemClock.elapsedRealtime();
@@ -3867,6 +3764,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onOutputTranscript(String text) {
+            notePhotoLiveResponse();
             if (playbackMode) {
                 // 1.0.9 — 번역 자막이 왔으니 워치독 타이머·재연결 횟수를 초기화한다.
                 playbackLastModelAtMs = SystemClock.elapsedRealtime();
@@ -3914,6 +3812,7 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+            notePhotoLiveResponse();
             // 1.0.10 — 메타 문구로 확정되지 않은 채 차례가 끝났으면 보류했던 자막·오디오를 그대로 내보낸다.
             if (metaReplyGuardActive()) {
                 String leftover = metaReplyGuard.finishTurn();
@@ -4005,7 +3904,7 @@ public class LiveSessionService extends Service {
         sessionReady = false;
         // 1.0.7 — 동영상 소리 번역 캡처·MediaProjection 정리.
         stopPlaybackCapture();
-        resetLatestGlassesFrame();
+        cancelPhotoReplyWatchdog();
         wakeYielded = false;
         main.removeCallbacks(micDiagTick);
         main.removeCallbacks(clearBargeInStatus);

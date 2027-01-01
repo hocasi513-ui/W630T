@@ -7,6 +7,8 @@ import android.media.AudioManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.widget.AdapterView;
@@ -42,6 +44,9 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     private TextView langText;
     private TextView sourceText;
     private TextView bigText;
+    /** 1.0.11 — 외국어 번역문 아래 한글 발음 표기("발음: ...") — 화면 글자로만 보여 준다. */
+    private TextView pronunciationText;
+    private PronunciationHints pronunciationHints;
     private Button startButton;
     private Button speakerButton;
     /** 1.0.6 — 🎧 이어폰 동시통역(듣기 전용) 토글 버튼. */
@@ -70,6 +75,8 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         langText = findViewById(R.id.langText);
         sourceText = findViewById(R.id.sourceText);
         bigText = findViewById(R.id.bigText);
+        pronunciationText = findViewById(R.id.pronunciationText);
+        setupPronunciationHints();
         startButton = findViewById(R.id.startButton);
         speakerButton = findViewById(R.id.speakerButton);
         simulButton = findViewById(R.id.simulButton);
@@ -332,6 +339,71 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                 Toast.LENGTH_SHORT).show();
     }
 
+    // ---- 1.0.11: 외국어 번역문 아래 한글 발음 표기 ----
+
+    /**
+     * 발음 표기 상태 기계를 붙인다.
+     * - 조회: {@link PronunciationAsk} — Gemini REST 글 질문(기존 사진 질문과 같은 키·모델 설정)
+     * - 예약: 메인 Handler
+     * - 표시: bigText 바로 아래 pronunciationText ("발음: ...") — 소리로 읽지 않는다.
+     */
+    private void setupPronunciationHints() {
+        final Handler ui = new Handler(Looper.getMainLooper());
+        pronunciationHints = new PronunciationHints(
+                new PronunciationHints.View() {
+                    @Override
+                    public void showLine(final String line) {
+                        if (pronunciationText == null) {
+                            return;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pronunciationText.setText(line);
+                                pronunciationText.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void hideLine() {
+                        if (pronunciationText == null) {
+                            return;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pronunciationText.setText("");
+                                pronunciationText.setVisibility(View.GONE);
+                            }
+                        });
+                    }
+                },
+                new PronunciationHints.Asker() {
+                    @Override
+                    public void ask(String sentence, final Answer answer) {
+                        PronunciationAsk.ask(InterpreterActivity.this, sentence,
+                                new PronunciationAsk.Callback() {
+                                    @Override
+                                    public void onResult(String asked, String pronunciation) {
+                                        answer.onPronunciation(asked, pronunciation);
+                                    }
+                                });
+                    }
+                },
+                new PronunciationHints.Timer() {
+                    @Override
+                    public void schedule(Runnable task, long delayMs) {
+                        ui.postDelayed(task, delayMs);
+                    }
+
+                    @Override
+                    public void cancel(Runnable task) {
+                        ui.removeCallbacks(task);
+                    }
+                });
+    }
+
     /** 화면으로 돌아왔을 때 드롭다운을 저장된 언어와 맞춘다. */
     private void syncInterpLanguageSpinner() {
         if (interpLangSpinner == null || interpLangSpinner.getAdapter() == null) {
@@ -360,6 +432,10 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                 lastTranslated = translated;
                 lastTranslatedKorean = service.lastTranslationIsKorean();
                 showTranslation(translated, lastTranslatedKorean);
+                // 1.0.11 — 돌아왔을 때도 그 외국어 문장의 한글 발음 표기를 붙인다.
+                if (pronunciationHints != null) {
+                    pronunciationHints.onTranslated(translated, lastTranslatedKorean, true);
+                }
             }
         }
     }
@@ -402,6 +478,9 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
     @Override
     protected void onDestroy() {
         AppExit.detach(this);
+        if (pronunciationHints != null) {
+            pronunciationHints.cancelPendingAsk();
+        }
         if (localTts != null) {
             localTts.shutdown();
             localTts = null;
@@ -434,6 +513,9 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
         bigText.setRotation(rotation);
         langText.setRotation(rotation);
         sourceText.setRotation(rotation);
+        if (pronunciationText != null) {
+            pronunciationText.setRotation(rotation);
+        }
     }
 
     private void renderSpeakerButton(boolean forced) {
@@ -605,11 +687,18 @@ public class InterpreterActivity extends AppCompatActivity implements LiveSessio
                     showTranslation(translated, translatedIsKorean);
                     lastTranslated = translated.trim();
                     lastTranslatedKorean = translatedIsKorean;
+                    // 1.0.11 — 외국어 번역문이면 그 아래에 한글 발음 표기를 붙인다(한국어면 숨김).
+                    if (pronunciationHints != null) {
+                        pronunciationHints.onTranslated(translated, translatedIsKorean, turnComplete);
+                    }
                 } else if (heard != null && !heard.isEmpty()) {
                     // 1.0.6 — 동시통역에서는 새 말이 들어오는 동안에도 직전 한국어 번역을
                     // 화면에 그대로 두고 원문만 갱신한다(자막이 "듣는 중"으로 비지 않게).
                     if (!simul || lastTranslated.isEmpty()) {
                         bigText.setText(R.string.interp_listening);
+                        if (pronunciationHints != null) {
+                            pronunciationHints.clear();
+                        }
                     }
                     langText.setText(simul ? getString(R.string.simul_lang_label)
                             : heardIsKoreanLabel(heard));

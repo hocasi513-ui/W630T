@@ -71,6 +71,8 @@ public class PhotoIdleLiveTest {
         LiveSessionService.testHandoffLive = null;
         LiveSessionService.testHandoffFallback = null;
         LiveSessionService.testHandoffTimeoutMs = 0L;
+        LiveSessionService.testHandoffResponseTimeoutMs = 0L;
+        LiveSessionService.testClient = null;
         AppExit.finishAll();
         grantAllAudioPermissions();
     }
@@ -81,6 +83,8 @@ public class PhotoIdleLiveTest {
         LiveSessionService.testHandoffLive = null;
         LiveSessionService.testHandoffFallback = null;
         LiveSessionService.testHandoffTimeoutMs = 0L;
+        LiveSessionService.testHandoffResponseTimeoutMs = 0L;
+        LiveSessionService.testClient = null;
         LiveSessionService.exitKillsProcess = true;
         AppExit.finishAll();
     }
@@ -460,6 +464,169 @@ public class PhotoIdleLiveTest {
             controller.destroy();
         } finally {
             LiveSessionService.removeListener(listener);
+        }
+    }
+
+    // ---- 1.0.11: 대화 중 사진 질문(look_and_answer) 응답 대기 워치독 ----
+
+    /** 대화 중 사진을 Live 로 보내는 클라이언트(준비됨·전송 성공). */
+    private static final class FakeClient extends GeminiLiveClient {
+        volatile boolean ready = true;
+        volatile boolean sendResult = true;
+        int sends = 0;
+        byte[] lastJpeg;
+        String lastQuestion;
+
+        FakeClient() {
+            super("test-key", Prefs.DEFAULT_MODEL, "", "", true, null);
+        }
+
+        @Override
+        public boolean isReady() {
+            return ready;
+        }
+
+        @Override
+        public boolean sendImage(byte[] jpeg, String question) {
+            sends++;
+            lastJpeg = jpeg;
+            lastQuestion = question;
+            return ready && sendResult;
+        }
+    }
+
+    private static void setServiceRunning(boolean value) throws Exception {
+        java.lang.reflect.Field field = LiveSessionService.class.getDeclaredField("running");
+        field.setAccessible(true);
+        field.setBoolean(null, value);
+    }
+
+    @Test
+    public void voicePhotoQuestionFallsBackToRestWhenLiveIsSilent() throws Exception {
+        Prefs.setApiKey(app, "test-key");
+        ServiceController<LiveSessionService> controller =
+                Robolectric.buildService(LiveSessionService.class);
+        LiveSessionService service = controller.create().get();
+        FakeClient fake = new FakeClient();
+        FakeFallback fallback = new FakeFallback();
+        LiveSessionService.testClient = fake;
+        LiveSessionService.testHandoffFallback = fallback;
+        RecordingListener listener = new RecordingListener();
+        LiveSessionService.addListener(listener);
+        try {
+            setServiceRunning(true);
+            assertTrue(service.liveSinkForTest().sendImage(JPEG, QUESTION));
+            assertEquals(1, fake.sends);
+            assertArrayEquals(JPEG, fake.lastJpeg);
+            assertEquals(QUESTION, fake.lastQuestion);
+
+            ShadowLooper.idleMainLooper(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS - 500L,
+                    TimeUnit.MILLISECONDS);
+            assertEquals("아직 6초가 지나지 않아 폴백하지 않는다", 0, fallback.jpegs.size());
+
+            ShadowLooper.idleMainLooper(1_000L, TimeUnit.MILLISECONDS);
+            assertEquals("6초 안에 응답이 없으면 REST 로 폴백한다", 1, fallback.jpegs.size());
+            assertArrayEquals("찍어 둔 사진 그대로 묻는다", JPEG, fallback.jpegs.get(0));
+            assertEquals(QUESTION, fallback.questions.get(0));
+        } finally {
+            LiveSessionService.removeListener(listener);
+            LiveSessionService.testClient = null;
+            setServiceRunning(false);
+            controller.destroy();
+        }
+    }
+
+    @Test
+    public void voicePhotoQuestionDoesNotFallBackWhenLiveAudioResponds() throws Exception {
+        Prefs.setApiKey(app, "test-key");
+        ServiceController<LiveSessionService> controller =
+                Robolectric.buildService(LiveSessionService.class);
+        LiveSessionService service = controller.create().get();
+        FakeClient fake = new FakeClient();
+        FakeFallback fallback = new FakeFallback();
+        LiveSessionService.testClient = fake;
+        LiveSessionService.testHandoffFallback = fallback;
+        try {
+            setServiceRunning(true);
+            assertTrue(service.liveSinkForTest().sendImage(JPEG, QUESTION));
+
+            service.liveListener.onModelAudio(new byte[480]);
+            ShadowLooper.idleMainLooper(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS + 1_000L,
+                    TimeUnit.MILLISECONDS);
+
+            assertEquals("응답이 시작됐으면 REST 로 되묻지 않는다", 0, fallback.jpegs.size());
+        } finally {
+            LiveServerCleanup.reset(controller);
+        }
+        LiveSessionService.testClient = null;
+        LiveSessionService.testHandoffFallback = null;
+    }
+
+    @Test
+    public void voicePhotoQuestionDoesNotFallBackWhenLiveSubtitleResponds() throws Exception {
+        Prefs.setApiKey(app, "test-key");
+        ServiceController<LiveSessionService> controller =
+                Robolectric.buildService(LiveSessionService.class);
+        LiveSessionService service = controller.create().get();
+        FakeClient fake = new FakeClient();
+        FakeFallback fallback = new FakeFallback();
+        LiveSessionService.testClient = fake;
+        LiveSessionService.testHandoffFallback = fallback;
+        try {
+            setServiceRunning(true);
+            assertTrue(service.liveSinkForTest().sendImage(JPEG, QUESTION));
+
+            service.liveListener.onOutputTranscript("사과가 보여요.");
+            ShadowLooper.idleMainLooper(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS + 1_000L,
+                    TimeUnit.MILLISECONDS);
+
+            assertEquals("자막 응답이 시작됐으면 REST 로 되묻지 않는다", 0, fallback.jpegs.size());
+        } finally {
+            LiveServerCleanup.reset(controller);
+        }
+        LiveSessionService.testClient = null;
+        LiveSessionService.testHandoffFallback = null;
+    }
+
+    @Test
+    public void voicePhotoQuestionFallsBackWhenLiveRejectsSendOrIsNotReady() throws Exception {
+        Prefs.setApiKey(app, "test-key");
+        ServiceController<LiveSessionService> controller =
+                Robolectric.buildService(LiveSessionService.class);
+        LiveSessionService service = controller.create().get();
+        FakeClient fake = new FakeClient();
+        FakeFallback fallback = new FakeFallback();
+        LiveSessionService.testClient = fake;
+        LiveSessionService.testHandoffFallback = fallback;
+        try {
+            setServiceRunning(true);
+            fake.ready = false;
+            assertFalse("Live 가 준비 전이면 보내지 않는다", service.liveSinkForTest().isReady());
+            assertFalse(service.liveSinkForTest().sendImage(JPEG, QUESTION));
+            fake.ready = true;
+            fake.sendResult = false;
+            assertFalse("전송 실패면 false", service.liveSinkForTest().sendImage(JPEG, QUESTION));
+            ShadowLooper.idleMainLooper(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS + 1_000L,
+                    TimeUnit.MILLISECONDS);
+            assertEquals("전송하지 못한 경우엔 워치독 폴백이 따로 돌지 않는다", 0, fallback.jpegs.size());
+        } finally {
+            LiveServerCleanup.reset(controller);
+        }
+        LiveSessionService.testClient = null;
+        LiveSessionService.testHandoffFallback = null;
+    }
+
+    /** 시험 끝 정리: 실행 플래그를 내리고 서비스를 내린다. */
+    private static final class LiveServerCleanup {
+        static void reset(ServiceController<LiveSessionService> controller) {
+            try {
+                setServiceRunning(false);
+            } catch (Exception ignored) {
+            }
+            try {
+                controller.destroy();
+            } catch (Exception ignored) {
+            }
         }
     }
 }

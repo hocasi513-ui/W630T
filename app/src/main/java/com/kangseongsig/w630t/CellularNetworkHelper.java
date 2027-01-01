@@ -36,7 +36,8 @@ import okhttp3.OkHttpClient;
  *
  * <p>셀룰러 네트워크가 없으면(비행기 모드·SIM 없음) 소켓 팩토리와 DNS 모두 기본값으로 떨어져
  * 예전과 똑같이 동작한다. 요청은 {@link #acquire(Context)} 로 한 번만 하고, 안경 실시간 화면이
- * 끝나면({@link GlassesLivePreview#stop()} → 정리) {@link #release(Context)} 로 해제한다.
+ * 끝나면 {#link #release(Context)} 로 해제한다. (1.0.11 — 이 도우미를 부르던 안경 실시간 화면은 제거됐지만,
+ * 화면 없는 환경에서도 셀룰러 소켓을 고를 수 있어 클래스는 남긴다)
  */
 public final class CellularNetworkHelper {
 

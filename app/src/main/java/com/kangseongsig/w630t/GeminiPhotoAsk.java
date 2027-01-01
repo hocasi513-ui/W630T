@@ -103,6 +103,34 @@ public final class GeminiPhotoAsk {
     }
 
     /**
+     * 1.0.11 — 사진 없이 글 질문만 보내 답을 콜백으로 받는다(통역 화면의 한글 발음 표기용).
+     * 키·모델 설정은 사진 질문과 같은 것을 쓰고, 실패는 그냥 오류로 알린다(부르는 쪽이 조용히 넘긴다).
+     */
+    public static void askText(final Context context, final String prompt, final Callback callback) {
+        final String apiKey = ApiModePrefs.activeKey(context);
+        if (apiKey.isEmpty()) {
+            callback.onError("Gemini API 키가 없습니다. 설정에서 키를 입력해 주세요.");
+            return;
+        }
+        final String remembered = ApiModePrefs.primaryModel(context, Prefs.photoModel(context));
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                OkHttpClient http = createHttpClient();
+                Outcome outcome = GeminiPhotoAsk.runText(new OkHttpTransport(http), apiKey,
+                        remembered, prompt);
+                if (outcome.answer != null) {
+                    callback.onAnswer(outcome.answer);
+                } else {
+                    callback.onError(outcome.error);
+                }
+            }
+        }, "gemini-text");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
      * 0.9.5 — Gemini REST 요청용 OkHttp 클라이언트. 안경 실시간 화면 AP 모드가 켜져 있으면
      * {@link CellularNetworkHelper} 가 캐시한 5G/LTE 네트워크의 소켓·DNS 로 나가고,
      * 셀룰러가 없으면 예전처럼 기본망으로 동작한다.
@@ -167,6 +195,37 @@ public final class GeminiPhotoAsk {
      */
     static Outcome run(Transport transport, String apiKey, String remembered,
                        byte[] jpeg, String question) {
+        final String ask = question;
+        final byte[] photo = jpeg;
+        return runWith(transport, apiKey, remembered, new BodyFactory() {
+            @Override
+            public JSONObject build(String model) throws Exception {
+                return buildRequestBody(ask, photo, model);
+            }
+        }, "이 사진은 Gemini가 처리하지 않았습니다");
+    }
+
+    /**
+     * 1.0.11 — 사진 없이 짧은 글 질문만 보내 답을 받는다(통역 화면의 한글 발음 표기용).
+     * 모델 고르기·폴백 규칙은 사진 질문({@link #run})과 똑같이 쓴다.
+     */
+    static Outcome runText(Transport transport, String apiKey, String remembered, String prompt) {
+        final String text = prompt;
+        return runWith(transport, apiKey, remembered, new BodyFactory() {
+            @Override
+            public JSONObject build(String model) throws Exception {
+                return buildTextRequestBody(text, model);
+            }
+        }, "이 내용은 Gemini가 처리하지 않았습니다");
+    }
+
+    /** 1.0.11 — 모델마다 요청 본문을 만드는 공장(사진 질문·글 질문 공용). */
+    interface BodyFactory {
+        JSONObject build(String model) throws Exception;
+    }
+
+    private static Outcome runWith(Transport transport, String apiKey, String remembered,
+                                   BodyFactory bodyFactory, String blockedLabel) {
         List<String> listed = listModels(transport, apiKey);
         List<String> models = orderedModels(remembered, listed);
         String lastError = null;
@@ -179,7 +238,7 @@ public final class GeminiPhotoAsk {
             HttpResult result;
             try {
                 result = transport.post(generateUrl(apiKey, model),
-                        buildRequestBody(question, jpeg, model).toString());
+                        bodyFactory.build(model).toString());
             } catch (Exception e) {
                 // 연결 자체가 안 되면 다른 모델도 같으므로 바로 알린다.
                 String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -193,7 +252,7 @@ public final class GeminiPhotoAsk {
                 Log.i(TAG, "model " + model + " rejected thinkingConfig (HTTP 400) — retrying without it");
                 try {
                     result = transport.post(generateUrl(apiKey, model),
-                            buildRequestBody(question, jpeg, null).toString());
+                            bodyFactory.build(null).toString());
                 } catch (Exception e) {
                     String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     Log.w(TAG, "ask retry failed with " + model, e);
@@ -208,7 +267,7 @@ public final class GeminiPhotoAsk {
             if (code == 200) {
                 Completion completion = parseCompletion(result.body);
                 if (!completion.blockReason.isEmpty()) {
-                    return Outcome.failure("이 사진은 Gemini가 처리하지 않았습니다 (" + completion.blockReason + ")");
+                    return Outcome.failure(blockedLabel + " (" + completion.blockReason + ")");
                 }
                 String text = completion.text.trim();
                 if (!text.isEmpty()) {
@@ -407,6 +466,26 @@ public final class GeminiPhotoAsk {
             generationConfig.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
         }
 
+        return new JSONObject()
+                .put("contents", new JSONArray().put(new JSONObject()
+                        .put("role", "user")
+                        .put("parts", parts)))
+                .put("generationConfig", generationConfig);
+    }
+
+    /**
+     * 1.0.11 — 사진 없이 글 질문만 담은 generateContent 요청 본문.
+     * 답이 아주 짧아도 되므로 maxOutputTokens 는 200 으로 둔다(발음 한 줄).
+     */
+    static JSONObject buildTextRequestBody(String prompt, String model) throws Exception {
+        JSONObject text = new JSONObject().put("text", prompt == null ? "" : prompt);
+        JSONArray parts = new JSONArray().put(text);
+        JSONObject generationConfig = new JSONObject()
+                .put("temperature", 0.2)
+                .put("maxOutputTokens", 200);
+        if (disablesThinking(model)) {
+            generationConfig.put("thinkingConfig", new JSONObject().put("thinkingBudget", 0));
+        }
         return new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject()
                         .put("role", "user")

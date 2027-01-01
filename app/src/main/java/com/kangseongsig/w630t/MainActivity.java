@@ -11,10 +11,11 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.SurfaceView;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -43,8 +44,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private static final int REQUEST_CAMERA = 103;
     private static final int REQUEST_WIFI_IMPORT = 104;
     private static final int REQUEST_WIFI_CLEAR = 105;
-    /** 1.0.0 — 메인 화면 인라인 안경 실시간 화면(+자동 라이브 대화) 권한 요청. */
-    private static final int REQUEST_GLASSES_LIVE = 106;
     /** 1.0.7 — 📺 동영상 소리 실시간 번역: 시스템 MediaProjection(화면 공유) 동의 창. */
     private static final int REQUEST_MEDIA_PROJECTION = 107;
 
@@ -56,6 +55,9 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView glassesBatteryText;
     private TextView photoStageText;
     private TextView transcriptText;
+    /** 1.0.11 — 통역 모드에서 외국어 번역문의 한글 발음 표기("발음: ..."). 화면 글자로만 쓴다. */
+    private TextView pronunciationText;
+    private PronunciationHints pronunciationHints;
     /** 0.8.3 — 메인 화면 전체를 감싸는 바깥 스크롤. */
     private NestedScrollView mainScroll;
     private ScrollView transcriptScroll;
@@ -82,26 +84,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private Button wifiImportButton;
     /** 0.8.2 — 안경 내부 메모리 비우기. */
     private Button wifiClearButton;
-    /** 1.0.0 — 2열 액션 카드의 [📡 안경 실시간 화면]. */
-    private Button glassesLiveButton;
     /** 1.0.4 — 무료·유료 API 원클릭 전환 배지([무료 API] ↔ [유료 API]). */
     private Button apiModeButton;
-    /** 1.0.0 — 메인 화면 인라인 안경 실시간 영상 카드(평소 GONE). */
-    private View glassesLiveCard;
-    private SurfaceView glassesLiveSurface;
-    private TextView glassesLiveStatusText;
-    private TextView glassesLiveDetailText;
-    private TextView glassesLivePlaceholderText;
-    private TextView glassesLiveConversationText;
-    private Button glassesLiveAskButton;
-    private Button glassesLiveStopButton;
-    private Button glassesLiveRetryButton;
-    private GlassesLiveController glassesLive;
     private TextView wifiImportStatusText;
     private boolean pendingWifiImport = false;
     private boolean pendingWifiClear = false;
-    /** 1.0.0 — 안경 실시간 화면 권한을 허용하면 이어서 시작한다. */
-    private boolean pendingGlassesLive = false;
     /** 0.8.8 — 권한을 허용한 뒤 대기 중 사진→라이브 대화를 바로 이어서 시작하기 위한 표시. */
     private boolean pendingPhotoLive = false;
 
@@ -129,6 +116,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         glassesBatteryText = findViewById(R.id.glassesBatteryText);
         photoStageText = findViewById(R.id.photoStageText);
         transcriptText = findViewById(R.id.transcriptText);
+        pronunciationText = findViewById(R.id.pronunciationText);
+        setupPronunciationHints();
         mainScroll = findViewById(R.id.mainScroll);
         transcriptScroll = findViewById(R.id.transcriptScroll);
         startButton = findViewById(R.id.startButton);
@@ -146,21 +135,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         exitButton = findViewById(R.id.exitButton);
         wifiImportButton = findViewById(R.id.wifiImportButton);
         wifiClearButton = findViewById(R.id.wifiClearButton);
-        glassesLiveButton = findViewById(R.id.glassesLiveButton);
-        glassesLiveCard = findViewById(R.id.glassesLiveCard);
-        glassesLiveSurface = findViewById(R.id.glassesLiveSurface);
-        glassesLiveStatusText = findViewById(R.id.glassesLiveStatusText);
-        glassesLiveDetailText = findViewById(R.id.glassesLiveDetailText);
-        glassesLivePlaceholderText = findViewById(R.id.glassesLivePlaceholderText);
-        glassesLiveConversationText = findViewById(R.id.glassesLiveConversationText);
-        glassesLiveAskButton = findViewById(R.id.glassesLiveAskButton);
-        glassesLiveStopButton = findViewById(R.id.glassesLiveStopButton);
-        glassesLiveRetryButton = findViewById(R.id.glassesLiveRetryButton);
         apiModeButton = findViewById(R.id.apiModeButton);
-        glassesLive = new GlassesLiveController(this, glassesLiveSurface, glassesLiveHost);
-        if (glassesLiveSurface != null) {
-            glassesLiveSurface.getHolder().addCallback(glassesLive);
-        }
         wifiImportStatusText = findViewById(R.id.wifiImportStatusText);
 
         // 0.8.3 — 메인 화면 스크롤과 안쪽 대화 로그 스크롤이 서로 엇갈리지 않게 한다.
@@ -209,39 +184,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 }
             });
         }
-        if (glassesLiveButton != null) {
-            glassesLiveButton.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onGlassesLiveButtonClicked();
-                }
-            });
-        }
-        if (glassesLiveStopButton != null) {
-            glassesLiveStopButton.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    stopGlassesLivePreview();
-                }
-            });
-        }
-        if (glassesLiveRetryButton != null) {
-            glassesLiveRetryButton.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    startGlassesLivePreview();
-                }
-            });
-        }
-        if (glassesLiveAskButton != null) {
-            glassesLiveAskButton.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    askGlassesLiveFrame();
-                }
-            });
-        }
-
         // 0.7.1 — [⏻ 앱 완전 종료]: 대화·호출어·카메라를 모두 끄고 앱을 닫는다.
         if (exitButton != null) {
             exitButton.setOnClickListener(new View.OnClickListener() {
@@ -445,15 +387,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         updateCameraUi();
         updateWakeUi();
         updateWifiImportUi();
-        // 1.0.0 — 음성 명령(toggle_glasses_live)이 메인 화면이 뒤에 있을 때 와서 남긴 요청을 반영한다.
-        Boolean pendingGlassesLiveRequest = LiveSessionService.consumePendingGlassesLiveRequest();
-        if (pendingGlassesLiveRequest != null) {
-            if (pendingGlassesLiveRequest) {
-                startGlassesLivePreview();
-            } else {
-                stopGlassesLivePreview();
-            }
-        }
         // 앱이 오래전에 꺼져 호출 대기가 멈춰 있으면 스위치 상태에 맞춰 다시 켜 둔다.
         // (다른 앱이 마이크를 쓰는 중이면 서비스가 알아서 기다린다)
         if (Prefs.wakeWord(this) && !LiveSessionService.isRunning()
@@ -482,9 +415,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     @Override
     protected void onDestroy() {
         AppExit.detach(this);
-        // 1.0.0 — 메인 화면의 인라인 안경 실시간 화면을 정리한다(라이브 대화 세션은 서비스가 관리).
-        if (glassesLive != null) {
-            glassesLive.stop();
+        if (pronunciationHints != null) {
+            pronunciationHints.cancelPendingAsk();
         }
         // 가져오기 중에 화면이 닫히면 네트워크 바인딩·전송 모드를 정리하게 멈춘다.
         if (GlassesWifiImporter.isBusy()) {
@@ -950,22 +882,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                         wifiImportStatusText.setText(R.string.wifi_clear_need_permission);
                     }
                     updateWifiImportUi();
-                }
-            }
-            return;
-        }
-        if (requestCode == REQUEST_GLASSES_LIVE) {
-            if (pendingGlassesLive) {
-                pendingGlassesLive = false;
-                if (glassesLivePermissionsGranted()) {
-                    startGlassesLivePreview();
-                } else {
-                    showGlassesLiveCard();
-                    if (glassesLiveStatusText != null) {
-                        glassesLiveStatusText.setTextColor(ContextCompat.getColor(this, R.color.coral));
-                        glassesLiveStatusText.setText(R.string.live_need_permission);
-                    }
-                    Toast.makeText(this, R.string.live_need_permission, Toast.LENGTH_LONG).show();
                 }
             }
             return;
@@ -1454,301 +1370,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
     };
 
-    // ---- 1.0.0: 메인 화면 인라인 📡 안경 실시간 화면 + 라이브 대화 자동 시작 ----
-
-    private boolean glassesLivePermissionsGranted() {
-        return missingPermissions().length == 0 && missingLivePreviewPermissions().length == 0;
-    }
-
-    /** 안경 실시간 화면(RTSP)에 필요한 권한 중 아직 허용되지 않은 것. */
-    private String[] missingLivePreviewPermissions() {
-        List<String> missing = new ArrayList<>();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            addIfMissing(missing, Manifest.permission.BLUETOOTH_CONNECT);
-            addIfMissing(missing, Manifest.permission.BLUETOOTH_SCAN);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            addIfMissing(missing, Manifest.permission.NEARBY_WIFI_DEVICES);
-        } else {
-            addIfMissing(missing, Manifest.permission.ACCESS_FINE_LOCATION);
-        }
-        return missing.toArray(new String[0]);
-    }
-
-    private void addIfMissing(List<String> missing, String permission) {
-        if (ContextCompat.checkSelfPermission(this, permission)
-                != PackageManager.PERMISSION_GRANTED) {
-            missing.add(permission);
-        }
-    }
-
-    private void onGlassesLiveButtonClicked() {
-        if (glassesLive != null && glassesLive.isActive()) {
-            scrollToGlassesLiveCard();
-            return;
-        }
-        startGlassesLivePreview();
-    }
-
-    /**
-     * 1.0.0 — 메인 화면에서 안경 실시간 화면을 켠다.
-     * <ul>
-     *   <li>평소 숨겨진 인라인 카드(glassesLiveCard)를 펼치고 GlassesLivePreview(RTSP)를 시작한다</li>
-     *   <li>라이브 대화 세션이 꺼져 있으면 startLive()도 함께 자동 시작한다</li>
-     *   <li>이미 라이브 대화 중이면 세션을 끊지 않고 그대로 두고, 준비됐으면 안경 실시간 화면 안내만 보낸다</li>
-     * </ul>
-     */
-    void startGlassesLivePreview() {
-        if (glassesLive == null) {
-            return;
-        }
-        if (glassesLive.isActive()) {
-            scrollToGlassesLiveCard();
-            return;
-        }
-        if (GlassesCamera.isBusy() || GlassesWifiImporter.isBusy() || GlassesLivePreview.isBusy()) {
-            showGlassesLiveCard();
-            if (glassesLiveStatusText != null) {
-                glassesLiveStatusText.setTextColor(ContextCompat.getColor(this, R.color.coral));
-                glassesLiveStatusText.setText(R.string.live_busy);
-            }
-            return;
-        }
-        if (ApiModePrefs.activeKey(this).trim().isEmpty()) {
-            // 라이브 대화를 자동으로 함께 시작해야 하므로 API 키가 먼저 있어야 한다.
-            Toast.makeText(this, R.string.main_no_key, Toast.LENGTH_LONG).show();
-            startActivity(new Intent(this, SettingsActivity.class));
-            return;
-        }
-        List<String> missing = new ArrayList<>();
-        for (String p : missingPermissions()) {
-            if (!missing.contains(p)) {
-                missing.add(p);
-            }
-        }
-        for (String p : missingLivePreviewPermissions()) {
-            if (!missing.contains(p)) {
-                missing.add(p);
-            }
-        }
-        if (!missing.isEmpty()) {
-            pendingGlassesLive = true;
-            ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQUEST_GLASSES_LIVE);
-            return;
-        }
-        showGlassesLiveCard();
-        resetGlassesLiveCard();
-        if (!glassesLive.start()) {
-            if (glassesLiveStatusText != null) {
-                glassesLiveStatusText.setTextColor(ContextCompat.getColor(this, R.color.coral));
-                glassesLiveStatusText.setText(R.string.live_busy);
-            }
-            return;
-        }
-        if (!LiveSessionService.isRunning()) {
-            // 1.0.0 — 라이브 화면을 켜면 라이브 대화까지 자동으로 함께 시작한다.
-            startLive(false);
-            setGlassesLiveConversation(getString(R.string.live_talk_connecting));
-        } else {
-            // 이미 라이브 대화 중이면 세션을 끊지 않고 그대로 유지한 채 안경 화면을 얹는다.
-            LiveSessionService service = LiveSessionService.current();
-            if (service != null && service.isLiveReady()) {
-                setGlassesLiveConversation(getString(R.string.live_talk_active));
-                glassesLive.announceReadyIfNeeded();
-            } else {
-                setGlassesLiveConversation(getString(R.string.live_talk_connecting));
-            }
-        }
-        scrollToGlassesLiveCard();
-    }
-
-    /**
-     * 1.0.0 — 안경 실시간 화면만 끈다(안경 RTSP·Wi-Fi AP 정리 + 캐시 프레임 삭제).
-     * 라이브 음성 대화는 사용자가 직접 끄거나 계속 이어 갈 수 있게 그대로 둔다.
-     */
-    void stopGlassesLivePreview() {
-        pendingGlassesLive = false;
-        if (glassesLive != null) {
-            glassesLive.stop();
-        }
-        LiveSessionService service = LiveSessionService.current();
-        if (service != null) {
-            service.clearLatestGlassesFrame();
-        }
-        if (glassesLiveCard != null) {
-            glassesLiveCard.setVisibility(View.GONE);
-        }
-        if (glassesLiveConversationText != null) {
-            glassesLiveConversationText.setVisibility(View.GONE);
-            glassesLiveConversationText.setText("");
-        }
-    }
-
-    private void showGlassesLiveCard() {
-        if (glassesLiveCard != null) {
-            glassesLiveCard.setVisibility(View.VISIBLE);
-        }
-    }
-
-    private void resetGlassesLiveCard() {
-        if (glassesLiveStatusText != null) {
-            glassesLiveStatusText.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
-            glassesLiveStatusText.setText(R.string.live_stage_request);
-        }
-        if (glassesLiveDetailText != null) {
-            glassesLiveDetailText.setText("");
-        }
-        if (glassesLivePlaceholderText != null) {
-            glassesLivePlaceholderText.setVisibility(View.VISIBLE);
-            glassesLivePlaceholderText.setText(R.string.live_placeholder_waiting);
-        }
-        if (glassesLiveAskButton != null) {
-            glassesLiveAskButton.setEnabled(false);
-        }
-        if (glassesLiveRetryButton != null) {
-            glassesLiveRetryButton.setVisibility(View.GONE);
-        }
-        if (glassesLiveConversationText != null) {
-            glassesLiveConversationText.setVisibility(View.GONE);
-            glassesLiveConversationText.setText("");
-        }
-    }
-
-    private void scrollToGlassesLiveCard() {
-        if (mainScroll == null || glassesLiveCard == null) {
-            return;
-        }
-        mainScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                mainScroll.smoothScrollTo(0, Math.max(0, glassesLiveCard.getTop() - 16));
-            }
-        });
-    }
-
-    private void setGlassesLiveConversation(String text) {
-        if (glassesLiveConversationText == null) {
-            return;
-        }
-        glassesLiveConversationText.setVisibility(View.VISIBLE);
-        glassesLiveConversationText.setText(text == null ? "" : text);
-    }
-
-    private static String glassesLiveSizeLabel(String base, int width, int height) {
-        return width > 0 && height > 0 ? base + " (" + width + "×" + height + ")" : base;
-    }
-
-    /** 1.0.0 — 인라인 카드의 [📸 이 장면 물어보기]. */
-    private void askGlassesLiveFrame() {
-        if (glassesLive == null || !glassesLive.isPlaying()) {
-            setGlassesLiveConversation(getString(R.string.live_ask_no_frame));
-            return;
-        }
-        LiveSessionService service = LiveSessionService.current();
-        if (service != null && service.isLiveReady() && GlassesLivePreview.isBusy()) {
-            // 라이브 대화 중이면 최신 실시간 프레임을 라이브 세션으로 바로 다시 보낸다.
-            if (service.askPhoto(PhotoAsk.DEFAULT_QUESTION)) {
-                setGlassesLiveConversation(getString(R.string.live_ask_pending));
-                return;
-            }
-        }
-        glassesLive.askCurrentFrame(new PhotoAsk.Ui() {
-            @Override
-            public void onStage(int step, String text, int percent) {
-            }
-
-            @Override
-            public void onAnswer(String text) {
-                setGlassesLiveConversation(getString(R.string.live_ask_answer, text));
-            }
-
-            @Override
-            public void onError(String message) {
-                setGlassesLiveConversation(getString(R.string.live_ask_error, message));
-            }
-        });
-    }
-
-    private final GlassesLiveController.Host glassesLiveHost = new GlassesLiveController.Host() {
-        @Override
-        public void onGlassesLiveStage(int step, String status, String detail) {
-            if (glassesLiveStatusText != null && status != null) {
-                glassesLiveStatusText.setText(status);
-            }
-            if (glassesLiveDetailText != null && detail != null && !detail.isEmpty()) {
-                glassesLiveDetailText.setText(detail);
-            }
-        }
-
-        @Override
-        public void onGlassesLivePlaying(String url, int width, int height) {
-            if (glassesLivePlaceholderText != null) {
-                glassesLivePlaceholderText.setVisibility(View.GONE);
-            }
-            if (glassesLiveAskButton != null) {
-                glassesLiveAskButton.setEnabled(true);
-            }
-            if (glassesLiveRetryButton != null) {
-                glassesLiveRetryButton.setVisibility(View.GONE);
-            }
-            if (glassesLiveStatusText != null) {
-                glassesLiveStatusText.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
-                glassesLiveStatusText.setText(glassesLiveSizeLabel(
-                        getString(R.string.live_stage_playing), width, height));
-            }
-            if (glassesLiveDetailText != null) {
-                glassesLiveDetailText.setText(url == null ? "" : url);
-            }
-        }
-
-        @Override
-        public void onGlassesLiveVideoSize(int width, int height) {
-            if (glassesLiveStatusText != null && glassesLive != null && glassesLive.isPlaying()) {
-                glassesLiveStatusText.setText(glassesLiveSizeLabel(
-                        getString(R.string.live_stage_playing), width, height));
-            }
-        }
-
-        @Override
-        public void onGlassesLiveError(String message, String detail) {
-            if (glassesLiveAskButton != null) {
-                glassesLiveAskButton.setEnabled(false);
-            }
-            if (glassesLivePlaceholderText != null) {
-                glassesLivePlaceholderText.setVisibility(View.VISIBLE);
-                glassesLivePlaceholderText.setText(R.string.live_placeholder_off);
-            }
-            if (glassesLiveRetryButton != null) {
-                glassesLiveRetryButton.setVisibility(View.VISIBLE);
-            }
-            if (glassesLiveStatusText != null) {
-                glassesLiveStatusText.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.coral));
-                glassesLiveStatusText.setText(message == null ? "" : message);
-            }
-            if (glassesLiveDetailText != null) {
-                glassesLiveDetailText.setText(detail == null ? "" : detail);
-            }
-        }
-
-        @Override
-        public void onGlassesLiveStopped() {
-            stopGlassesLivePreview();
-        }
-
-        @Override
-        public void onGlassesLiveReady(LiveSessionService service) {
-            if (service != null) {
-                service.announceGlassesStream();
-            }
-            setGlassesLiveConversation(getString(R.string.live_talk_active));
-        }
-
-        @Override
-        public void onGlassesLiveConversation(String text) {
-            setGlassesLiveConversation(text);
-        }
-    };
-
     // ---- 0.8.0: 안경 Wi-Fi 사진·영상 가져오기 ----
 
     /** 안경 Wi-Fi 가져오기에만 필요한 권한 중 아직 허용되지 않은 것. */
@@ -2149,22 +1770,11 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                 if (!isRunning) {
                     // 대화가 끝나면 폰 카메라도 자동으로 꺼진다.
                     stopCameraFeed();
+                    if (pronunciationHints != null) {
+                        pronunciationHints.clear();
+                    }
                 } else if (Prefs.phoneCamera(MainActivity.this)) {
                     startCameraFeed();
-                }
-                // 1.0.0 — 인라인 안경 실시간 화면 카드의 라이브 대화 상태를 맞춘다.
-                if (glassesLive != null && glassesLive.isActive()) {
-                    if (isRunning) {
-                        LiveSessionService service = LiveSessionService.current();
-                        if (service != null && service.isLiveReady()) {
-                            setGlassesLiveConversation(getString(R.string.live_talk_active));
-                            glassesLive.announceReadyIfNeeded();
-                        } else {
-                            setGlassesLiveConversation(getString(R.string.live_talk_connecting));
-                        }
-                    } else {
-                        setGlassesLiveConversation(getString(R.string.live_talk_ended));
-                    }
                 }
                 updateCameraUi();
                 updateWakeUi();
@@ -2218,10 +1828,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 appendTranscript("나", text);
-                if (glassesLive != null && glassesLive.isActive()) {
-                    glassesLive.announceReadyIfNeeded();
-                    setGlassesLiveConversation(getString(R.string.live_talk_listening));
-                }
             }
         });
     }
@@ -2232,10 +1838,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 appendTranscript("AI", text);
-                if (glassesLive != null && glassesLive.isActive()) {
-                    glassesLive.announceReadyIfNeeded();
-                    showGlassesLiveSnippet(text);
-                }
             }
         });
     }
@@ -2247,19 +1849,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             @Override
             public void run() {
                 appendTranscriptContinuation(text);
-                if (glassesLive != null && glassesLive.isActive()) {
-                    showGlassesLiveSnippet(text);
-                }
             }
         });
-    }
-
-    /** 1.0.0 — 인라인 카드 대화 줄에 최신 AI 답변 조각을 붙인다. */
-    private void showGlassesLiveSnippet(String text) {
-        String piece = GlassesLiveController.snippet(text,
-                GlassesLiveController.LIVE_SNIPPET_MAX_CHARS);
-        String active = getString(R.string.live_talk_active);
-        setGlassesLiveConversation(piece.isEmpty() ? active : active + " · " + piece);
     }
 
     @Override
@@ -2269,10 +1860,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             public void run() {
                 appendTranscript("오류", message);
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                if (glassesLive != null && glassesLive.isActive()) {
-                    setGlassesLiveConversation(getString(R.string.live_talk_error,
-                            message == null ? "" : message));
-                }
             }
         });
     }
@@ -2298,10 +1885,82 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         });
     }
 
+    /**
+     * 통역 모드의 큰 자막은 InterpreterActivity 가 맡는다.
+     * 1.0.11 — 메인 화면(대화 로그 카드)에 있을 때도 외국어 번역문 아래에 한글 발음 표기를 붙인다.
+     */
     @Override
-    public void onInterpreterUpdate(String heard, String translated, boolean translatedIsKorean,
-                                    boolean turnComplete) {
-        // 통역 모드의 큰 자막은 InterpreterActivity 가 맡는다.
+    public void onInterpreterUpdate(final String heard, final String translated,
+                                    final boolean translatedIsKorean, final boolean turnComplete) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (pronunciationHints != null && translated != null && !translated.isEmpty()) {
+                    pronunciationHints.onTranslated(translated, translatedIsKorean, turnComplete);
+                }
+            }
+        });
+    }
+
+    /**
+     * 1.0.11 — 외국어 번역문의 한글 발음 표기 상태 기계를 붙인다.
+     * 표시는 pronunciationText("발음: ...") 글자로만 하며 소리로 읽지 않는다.
+     */
+    private void setupPronunciationHints() {
+        final Handler ui = new Handler(Looper.getMainLooper());
+        pronunciationHints = new PronunciationHints(
+                new PronunciationHints.View() {
+                    @Override
+                    public void showLine(final String line) {
+                        if (pronunciationText == null) {
+                            return;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pronunciationText.setText(line);
+                                pronunciationText.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void hideLine() {
+                        if (pronunciationText == null) {
+                            return;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pronunciationText.setText("");
+                                pronunciationText.setVisibility(View.GONE);
+                            }
+                        });
+                    }
+                },
+                new PronunciationHints.Asker() {
+                    @Override
+                    public void ask(String sentence, final Answer answer) {
+                        PronunciationAsk.ask(MainActivity.this, sentence,
+                                new PronunciationAsk.Callback() {
+                                    @Override
+                                    public void onResult(String asked, String pronunciation) {
+                                        answer.onPronunciation(asked, pronunciation);
+                                    }
+                                });
+                    }
+                },
+                new PronunciationHints.Timer() {
+                    @Override
+                    public void schedule(Runnable task, long delayMs) {
+                        ui.postDelayed(task, delayMs);
+                    }
+
+                    @Override
+                    public void cancel(Runnable task) {
+                        ui.removeCallbacks(task);
+                    }
+                });
     }
 
     @Override
@@ -2349,24 +2008,6 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     stopCameraFeed();
                 }
                 updateCameraUi();
-            }
-        });
-    }
-
-    /**
-     * 1.0.0 — 음성 명령(toggle_glasses_live): 메인 화면의 안경 실시간 화면을 즉시 켜거나 끈다.
-     * 화면이 뒤에 있어 바로 전달되지 못한 요청은 onResume 에서 consumePendingGlassesLiveRequest 로 반영된다.
-     */
-    @Override
-    public void onGlassesLiveRequested(final boolean on) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (on) {
-                    startGlassesLivePreview();
-                } else {
-                    stopGlassesLivePreview();
-                }
             }
         });
     }

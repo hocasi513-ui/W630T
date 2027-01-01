@@ -132,7 +132,6 @@ public class BargeInTest {
         Prefs.setSeenGuide(app, true);
         AppState.setVisible(false);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = false;
         AppExit.finishAll();
         listener = new RecordingListener();
@@ -166,7 +165,6 @@ public class BargeInTest {
         }
         setStatic("running", Boolean.FALSE);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = true;
         Prefs.setFullDuplex(app, false);
         AppExit.finishAll();

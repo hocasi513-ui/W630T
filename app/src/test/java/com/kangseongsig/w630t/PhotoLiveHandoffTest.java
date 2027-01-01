@@ -25,6 +25,8 @@ import java.util.Map;
  *   <li>Live 시작 실패·연결 끊김·시간 초과·전송 실패 시 세션을 정리하고 REST 로 폴백한다</li>
  *   <li>사진이 없거나 촬영이 실패하면 Live 를 열지 않는다</li>
  *   <li>끝난 뒤의 중복 준비·늦은 끊김·타임아웃은 무시한다</li>
+ *   <li>1.0.11 — 사진을 보낸 뒤 6초 안에 응답이 시작되지 않으면 보관한 사진으로 REST 폴백하고,
+ *       응답이 시작되면 워치독을 꺼 폴백(중복 답변)을 막는다</li>
  * </ul>
  */
 @RunWith(RobolectricTestRunner.class)
@@ -177,6 +179,11 @@ public class PhotoLiveHandoffTest {
         Fixture(String question, long timeoutMs) {
             handoff = new PhotoLiveHandoff(question, capture, live, fallback, timer, ui, timeoutMs);
         }
+
+        Fixture(String question, long timeoutMs, long responseTimeoutMs) {
+            handoff = new PhotoLiveHandoff(question, capture, live, fallback, timer, ui,
+                    timeoutMs, responseTimeoutMs);
+        }
     }
 
     // ---- 1. 정상: 사진 → Live 연결 → 사진 전송 → 대화 유지 ----
@@ -208,25 +215,125 @@ public class PhotoLiveHandoffTest {
         assertEquals("폴백은 부르지 않는다", 0, f.fallback.count());
         assertEquals(PhotoLiveHandoff.STAGE_CONNECTED, f.ui.stages.get(f.ui.stages.size() - 1));
         assertEquals(Integer.valueOf(100), f.ui.percents.get(f.ui.percents.size() - 1));
-        assertEquals("타임아웃 예약을 취소한다", 0, f.timer.pendingCount());
+        assertEquals("1.0.11 — 연결 대기 타임아웃은 취소하고 응답 대기 워치독(1개)을 건다",
+                1, f.timer.pendingCount());
+        assertEquals("응답 대기 시간은 기본 6초",
+                Long.valueOf(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS),
+                f.timer.delays.values().iterator().next());
+        assertTrue("아직 응답을 기다리는 중", f.handoff.isAwaitingResponse());
         assertTrue(f.ui.errors.isEmpty());
     }
 
     @Test
-    public void afterSentFollowUpReadyOrFailureIsIgnored() {
+    public void afterResponseReadyOrFailureIsIgnoredAndNoFallback() {
         Fixture f = new Fixture();
         f.handoff.start();
         f.capture.photo(JPEG);
         assertTrue(f.handoff.onLiveReady());
+        assertTrue("첫 응답(자막·오디오)이 시작되면 응답 대기를 끝낸다", f.handoff.onLiveResponse());
+        assertFalse("보류한 사진을 버려 응답 대기 상태가 아니다", f.handoff.isAwaitingResponse());
+        assertEquals("응답 대기 워치독을 취소한다", 0, f.timer.pendingCount());
 
         assertFalse("이미 보낸 뒤의 중복 준비 이벤트는 무시", f.handoff.onLiveReady());
-        assertFalse("보낸 뒤의 끊김 이벤트는 폴백을 부르지 않는다", f.handoff.onLiveFailed("끊김"));
+        assertFalse("응답이 시작된 뒤의 끊김 이벤트는 폴백을 부르지 않는다",
+                f.handoff.onLiveFailed("끊김"));
         f.timer.fireAll();
 
         assertEquals(1, f.live.sends);
         assertEquals(0, f.fallback.count());
         assertEquals(0, f.live.stops);
         assertEquals(PhotoLiveHandoff.State.SENT, f.handoff.state());
+    }
+
+    // ---- 1.0.11: 사진 전송 뒤 응답 대기 워치독(6초) ----
+
+    @Test
+    public void noResponseWithinSixSecondsFallsBackToRestWithKeptPhoto() {
+        Fixture f = new Fixture();
+        f.handoff.start();
+        f.capture.photo(JPEG);
+        assertTrue(f.handoff.onLiveReady());
+        assertEquals(PhotoLiveHandoff.State.SENT, f.handoff.state());
+        assertTrue("사진은 응답이 올 때까지 버리지 않는다", f.handoff.isAwaitingResponse());
+        assertEquals(1, f.timer.pendingCount());
+        assertEquals(Long.valueOf(PhotoLiveHandoff.DEFAULT_RESPONSE_TIMEOUT_MS),
+                f.timer.delays.values().iterator().next());
+        assertEquals("응답 전에는 폴백하지 않는다", 0, f.fallback.count());
+
+        // 6초가 지나도 응답이 없다.
+        f.timer.fireAll();
+
+        assertEquals(PhotoLiveHandoff.State.FALLBACK, f.handoff.state());
+        assertEquals("찍어 둔 사진 그대로 REST 로 묻는다", 1, f.fallback.count());
+        assertArrayEquals(JPEG, f.fallback.jpegs.get(0));
+        assertEquals(QUESTION, f.fallback.questions.get(0));
+        assertEquals("응답 없는 라이브 세션은 정리한다", 1, f.live.stops);
+        assertEquals("폴백을 알리는 문구", PhotoLiveHandoff.STAGE_FALLBACK_SILENT,
+                f.ui.stages.get(f.ui.stages.size() - 1));
+        assertEquals(Integer.valueOf(92), f.ui.percents.get(f.ui.percents.size() - 1));
+        assertEquals(0, f.timer.pendingCount());
+        assertFalse(f.handoff.isAwaitingResponse());
+    }
+
+    @Test
+    public void responseBeforeDeadlineCancelsFallbackAndPreventsDuplicateAnswer() {
+        Fixture f = new Fixture();
+        f.handoff.start();
+        f.capture.photo(JPEG);
+        assertTrue(f.handoff.onLiveReady());
+
+        assertTrue("자막·오디오가 먼저 오면", f.handoff.onLiveResponse());
+        assertFalse("두 번째 응답 조각은 처리할 것이 없다", f.handoff.onLiveResponse());
+        assertEquals("워치독 예약이 사라진다", 0, f.timer.pendingCount());
+
+        f.timer.fireAll();
+        assertEquals("폴백하지 않는다(중복 답변 없음)", 0, f.fallback.count());
+        assertEquals("라이브 세션을 끊지 않는다", 0, f.live.stops);
+        assertEquals(PhotoLiveHandoff.State.SENT, f.handoff.state());
+    }
+
+    @Test
+    public void lateResponseAfterFallbackDoesNotDuplicateAnswer() {
+        Fixture f = new Fixture();
+        f.handoff.start();
+        f.capture.photo(JPEG);
+        assertTrue(f.handoff.onLiveReady());
+
+        f.timer.fireAll();
+        assertEquals(1, f.fallback.count());
+
+        // 폴백 뒤 뒤늦게 도착한 라이브 응답은 무시한다.
+        assertFalse(f.handoff.onLiveResponse());
+        assertEquals("폴백 답변은 한 번뿐", 1, f.fallback.count());
+        assertEquals(1, f.live.stops);
+        assertEquals(PhotoLiveHandoff.State.FALLBACK, f.handoff.state());
+        assertEquals("폴백 뒤의 끊김 이벤트도 무시", false, f.handoff.onLiveFailed("끊김"));
+        assertEquals(1, f.fallback.count());
+    }
+
+    @Test
+    public void disconnectWhileAwaitingResponseFallsBackToRest() {
+        Fixture f = new Fixture();
+        f.handoff.start();
+        f.capture.photo(JPEG);
+        assertTrue(f.handoff.onLiveReady());
+
+        assertTrue("사진을 보냈는데 응답 전에 끊기면 폴백한다", f.handoff.onLiveFailed("끊김"));
+        assertEquals(PhotoLiveHandoff.State.FALLBACK, f.handoff.state());
+        assertEquals(1, f.fallback.count());
+        assertArrayEquals(JPEG, f.fallback.jpegs.get(0));
+        assertEquals(QUESTION, f.fallback.questions.get(0));
+        assertEquals(1, f.live.stops);
+        assertEquals(0, f.timer.pendingCount());
+    }
+
+    @Test
+    public void customResponseTimeoutIsUsedForWatchdog() {
+        Fixture f = new Fixture(QUESTION, PhotoLiveHandoff.DEFAULT_READY_TIMEOUT_MS, 8_000L);
+        f.handoff.start();
+        f.capture.photo(JPEG);
+        assertTrue(f.handoff.onLiveReady());
+        assertEquals(Long.valueOf(8_000L), f.timer.delays.values().iterator().next());
     }
 
     @Test
@@ -241,7 +348,7 @@ public class PhotoLiveHandoffTest {
         assertEquals(1, f.live.sends);
         assertArrayEquals(JPEG, f.live.lastJpeg);
         assertEquals(0, f.fallback.count());
-        assertEquals(0, f.timer.pendingCount());
+        assertEquals("바로 보낸 뒤에도 응답 대기 워치독 1개만 남는다", 1, f.timer.pendingCount());
     }
 
     @Test
@@ -407,7 +514,7 @@ public class PhotoLiveHandoffTest {
     }
 
     @Test
-    public void cancelAfterSentKeepsSentState() {
+    public void cancelAfterSentKeepsSentStateAndStopsWatchdog() {
         Fixture f = new Fixture();
         f.handoff.start();
         f.capture.photo(JPEG);
@@ -416,6 +523,10 @@ public class PhotoLiveHandoffTest {
         f.handoff.cancel();
         assertEquals(PhotoLiveHandoff.State.SENT, f.handoff.state());
         assertFalse(f.handoff.isWaiting());
+        assertEquals("1.0.11 — 응답 대기 워치독도 취소한다", 0, f.timer.pendingCount());
+        f.timer.fireAll();
+        assertEquals("대화를 끝낸 뒤에는 폴백하지 않는다", 0, f.fallback.count());
+        assertFalse(f.handoff.isAwaitingResponse());
     }
 
     @Test

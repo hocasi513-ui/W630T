@@ -70,7 +70,6 @@ public class MediaSessionKeyTest {
         Prefs.setSeenGuide(app, true);
         AppState.setVisible(false);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = false;
         AppExit.finishAll();
         ShadowApplication shadowApp = Shadows.shadowOf(app);
@@ -101,7 +100,6 @@ public class MediaSessionKeyTest {
         }
         setStatic("running", Boolean.FALSE);
         LiveSessionService.testClient = null;
-        LiveSessionService.testGlassesStreamActive = null;
         LiveSessionService.exitKillsProcess = true;
         Prefs.setFullDuplex(app, false);
         AppExit.finishAll();
