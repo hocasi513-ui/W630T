@@ -140,7 +140,8 @@ public class GlassesBle {
 
     private BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
-    private BluetoothGatt gatt;
+    /** 1.0.12 — 재연결을 작업 스레드에서도 시작하므로 gatt 참조를 volatile 로 둔다(늦은 콜백 판별에 사용). */
+    private volatile BluetoothGatt gatt;
     private volatile BluetoothGattCharacteristic notifyChar;
     private volatile BluetoothGattCharacteristic writeChar;
     private volatile NotifyListener notifyListener;
@@ -436,6 +437,12 @@ public class GlassesBle {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             Log.i(TAG, "gatt state " + newState + " status " + status);
+            // 1.0.12 — closeGatt() 로 닫아 둔 예전 GATT 의 늦은 콜백이 새 연결(재연결)의 상태를
+            // 덮지 않게 한다(재연결 직후 예전 연결의 DISCONNECTED 가 pendingLink 를 실패로 깨우는 것 방지).
+            if (g != gatt) {
+                Log.i(TAG, "ignoring state callback from a closed gatt");
+                return;
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true;
                 try {
@@ -458,6 +465,10 @@ public class GlassesBle {
 
         @Override
         public void onServicesDiscovered(BluetoothGatt g, int status) {
+            if (g != gatt) {
+                Log.i(TAG, "ignoring services callback from a closed gatt");
+                return;
+            }
             BluetoothGattService heyCyan = g.getService(SERVICE_HEYCYAN);
             Log.i(TAG, "services discovered, heycyan service=" + (heyCyan != null));
 
@@ -527,6 +538,9 @@ public class GlassesBle {
 
         @Override
         public void onMtuChanged(BluetoothGatt g, int newMtu, int status) {
+            if (g != gatt) {
+                return;
+            }
             if (status == BluetoothGatt.GATT_SUCCESS && newMtu > 23) {
                 mtu = newMtu;
             }
@@ -557,6 +571,9 @@ public class GlassesBle {
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic characteristic,
                                             byte[] value) {
+            if (g != gatt) {
+                return;
+            }
             dispatchNotify(characteristic, value);
         }
 
@@ -573,7 +590,8 @@ public class GlassesBle {
         @Override
         public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic characteristic,
                                           int status) {
-            if (characteristic == null || !CHAR_HEYCYAN_WRITE.equals(characteristic.getUuid())) {
+            if (g != gatt || characteristic == null
+                    || !CHAR_HEYCYAN_WRITE.equals(characteristic.getUuid())) {
                 return;
             }
             synchronized (writeLock) {

@@ -41,6 +41,8 @@ public final class HeyCyanProtocol {
     public static final int CAM_SUB_PHOTO = 0x01;
     /** 사진 화질 (payload {02,01,06,q,q}). */
     public static final int CAM_SUB_PHOTO_QUALITY = 0x06;
+    /** 1.0.12 — 0x41 카메라 보고의 촬영 실패/바쁨 표시 바이트(020101FFFF). */
+    public static final int CAM_STATUS_FAILED = 0xFF;
 
     /** 프레임 머리 길이. */
     public static final int HEADER_LEN = 6;
@@ -102,6 +104,25 @@ public final class HeyCyanProtocol {
     }
 
     /**
+     * 1.0.12 — 0x41 카메라 상태 보고 payload 가 촬영 실패/바쁨 응답인지.
+     *
+     * 실기기 v1.0.11 연속 촬영에서 두 번째 사진부터 안경이 0x41 보고
+     * {@code 02 01 01 FF FF} 를 보내며 사진을 찍지 않았고, 그 뒤 0x73 type 0x02 사진 준비
+     * 알림도 오지 않아 12초 동안 빈 세션만 21번 받았다. payload 앞 5바이트가
+     * {@code 02 01 01 FF FF} 면 촬영 실패/바쁨으로 본다(정상 보고 {@code 02 01 01 00 00} 등과 구분).
+     */
+    public static boolean isPhotoCaptureFailedReport(byte[] payload) {
+        if (payload == null || payload.length < 5) {
+            return false;
+        }
+        return (payload[0] & 0xFF) == 0x02
+                && (payload[1] & 0xFF) == 0x01
+                && (payload[2] & 0xFF) == CAM_SUB_PHOTO
+                && (payload[3] & 0xFF) == CAM_STATUS_FAILED
+                && (payload[4] & 0xFF) == CAM_STATUS_FAILED;
+    }
+
+    /**
      * 1.0.2 — 배터리 조회 명령. 벤더 SDK LargeDataHandler.syncBattery() 와 같은 프레임이다
      * (opcode 0x42, payload {00, 00}). 응답은 같은 opcode 0x42 로 payload[0]=잔량, payload[1]=충전 여부.
      */
@@ -136,6 +157,11 @@ public final class HeyCyanProtocol {
         /** 카메라 상태 보고(0x41)인지. */
         public boolean isCameraReport() {
             return opcode == CMD_CAMERA;
+        }
+
+        /** 1.0.12 — 0x41 카메라 보고가 촬영 실패/바쁨({@code 02 01 01 FF FF})인지. */
+        public boolean isPhotoCaptureFailed() {
+            return isCameraReport() && isPhotoCaptureFailedReport(payload);
         }
 
         /** 사진 조각(0xFD)인지. */

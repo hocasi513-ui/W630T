@@ -2,6 +2,7 @@ package com.kangseongsig.w630t;
 
 import android.content.Context;
 import android.graphics.BitmapFactory;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.List;
@@ -75,8 +76,32 @@ public class GlassesCamera {
      */
     static final int MAX_EMPTY_SESSIONS = 20;
 
+    /**
+     * 1.0.12 — 연속 촬영 쿨다운: 이전 촬영이 끝난 뒤 최소 이만큼은 지나야 다음 촬영 명령을 보낸다.
+     * 실기기 v1.0.11에서 첫 촬영 직후 이어진 두 번째 촬영이 0x41 020101FFFF 로 실패해, 직후
+     * 재촬영에는 안경 카메라가 다시 준비될 시간을 준다.
+     */
+    static final long CAPTURE_COOLDOWN_MS = 1_100L;
+    /** 1.0.12 — 마지막 촬영이 끝난 시각(없으면 0). SystemClock.elapsedRealtime 기준. */
+    private static volatile long lastCaptureFinishedAtMs = 0L;
+
     /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
     private static final QualityState QUALITY_STATE = new QualityState();
+
+    /**
+     * 1.0.12 — 이전 촬영 종료 시각으로부터 남은 쿨다운(ms). 이전 촬영이 없으면 0.
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static long cooldownRemainingMs(long lastFinishedAtMs, long nowMs) {
+        if (lastFinishedAtMs <= 0L) {
+            return 0L;
+        }
+        long elapsed = nowMs - lastFinishedAtMs;
+        if (elapsed < 0L) {
+            return CAPTURE_COOLDOWN_MS;
+        }
+        return Math.max(0L, CAPTURE_COOLDOWN_MS - elapsed);
+    }
 
     public static boolean isBusy() {
         return BUSY.get();
@@ -141,11 +166,49 @@ public class GlassesCamera {
                 }
             });
             try {
-                link();
-                boolean burstMode = shoot();
-                return download(burstMode);
+                // 1.0.12 — 직전 촬영이 끝난 지 얼마 안 됐으면 안경 카메라가 준비될 시간을 준다.
+                long cooldown = cooldownRemainingMs(lastCaptureFinishedAtMs,
+                        SystemClock.elapsedRealtime());
+                if (cooldown > 0) {
+                    stage.onStage(1, "1/4 안경 카메라 준비 중…", 5);
+                    Thread.sleep(cooldown);
+                }
+                // 1.0.12 — 0x41 020101FFFF 촬영 실패가 확정되면 CaptureRetry 가
+                // 같은 연결 재촬영(1.5초 뒤) → GATT 재연결 뒤 재촬영 순서로 자동 복구한다.
+                return new CaptureRetry().execute(new CaptureRetry.Attempt() {
+                    @Override
+                    public byte[] run(int attemptNo) throws Exception {
+                        // 2차 시도는 같은 연결 그대로, 1차·3차(재연결 뒤)는 연결을 확인한다.
+                        if (attemptNo != 2 || !ble.isHeyCyanReady()) {
+                            link();
+                        }
+                        boolean burstMode = shoot();
+                        return download(burstMode);
+                    }
+                }, new CaptureRetry.Hooks() {
+                    @Override
+                    public void onStage(int step, String text, int percent) {
+                        stage.onStage(step, text, percent);
+                    }
+
+                    @Override
+                    public void sleep(long ms) throws InterruptedException {
+                        Thread.sleep(ms);
+                    }
+
+                    @Override
+                    public void reconnect() {
+                        // 1.0.12 — 기존 GATT 를 disconnect()+close() 로 완전히 닫고 화질 기억도 지운다.
+                        // (closeGatt 안에서 GlassesCamera.resetAppliedQuality() 호출)
+                        frames.clear();
+                        reader.reset();
+                        ble.closeGatt();
+                        resetAppliedQuality();
+                    }
+                });
             } finally {
                 ble.setNotifyListener(null);
+                lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();
             }
         }
 
@@ -190,6 +253,10 @@ public class GlassesCamera {
          * 0x73 type 0x02 가 끝내 오지 않으면 PHOTO_READY_WAIT_MS(4,000ms) 안전 폴백 뒤 일반 모드로 받는다.
          * 카메라 상태 보고(0x41)는 로그만 남기고 기다림을 줄이지 않는다(0.9.18 유지).
          *
+         * 1.0.12 — 0x41 보고가 촬영 실패/바쁨({@code 02 01 01 FF FF})이면 짧은 유예(FAILURE_GRACE_MS)
+         * 동안만 사진 준비 알림·조각을 더 살펴보고, 끝내 오지 않으면 CaptureFailedException 을 던져
+         * 12초 빈 세션 대기 없이 CaptureRetry 의 재촬영 분기로 넘긴다.
+         *
          * @return 버스트(연속 푸시) 모드인지
          */
         private boolean shoot() throws Exception {
@@ -207,19 +274,22 @@ public class GlassesCamera {
             ReadyWait wait = new ReadyWait(System.currentTimeMillis());
             while (true) {
                 long step = wait.pollWaitMs(System.currentTimeMillis());
-                if (step <= 0) {
-                    return false;
-                }
-                HeyCyanProtocol.Frame frame = frames.poll(step, TimeUnit.MILLISECONDS);
+                HeyCyanProtocol.Frame frame = frames.poll(Math.max(0L, step), TimeUnit.MILLISECONDS);
                 int decision = wait.onFrame(frame, System.currentTimeMillis());
+                if (frame != null && frame.isCameraReport()) {
+                    diag.recordCameraReport(frame.payload);
+                    Log.i(TAG, "camera report: " + hex(frame.payload));
+                }
                 if (decision == ReadyWait.REFUSAL) {
                     throw new IllegalStateException(
                             "안경이 촬영 명령을 거절했습니다(기기 인증 필요). "
                                     + "안경 앱(Prism Pro)으로 한 번 연결해 인증한 뒤 다시 시도해 주세요.");
                 }
-                if (frame != null && frame.isCameraReport()) {
-                    diag.recordCameraReport(frame.payload);
-                    Log.i(TAG, "camera report: " + hex(frame.payload));
+                if (decision == ReadyWait.CAPTURE_FAILED) {
+                    // 1.0.12 — 020101FFFF 뒤 유예 시간 안에 0x73 준비·사진 조각이 오지 않았다.
+                    Log.i(TAG, "photo capture failed report 020101FFFF confirmed"
+                            + " (no photo ready within " + ReadyWait.FAILURE_GRACE_MS + "ms)");
+                    throw new CaptureFailedException(diag);
                 }
                 if (decision == ReadyWait.PHOTO_READY) {
                     // 0.9.19 — 안경이 사진을 다 준비했다: 4초를 더 기다리지 않고 바로 받는다.
@@ -260,6 +330,8 @@ public class GlassesCamera {
             long lastPacketAt = started;
             int recoveries = 0;
             int emptySessions = 0;
+            /** 1.0.12 — 전송 도중 받은 020101FFFF 촬영 실패 보고 시각(없으면 -1). */
+            long transferFailureAtMs = -1L;
 
             if (burstMode) {
                 // 0.9.19 — Prism Pro s5.p.M(65535): 전체를 한 번에 밀어 달라고 한 번만 요청한다.
@@ -272,6 +344,11 @@ public class GlassesCamera {
             while (System.currentTimeMillis() - started < TRANSFER_DEADLINE_MS) {
                 HeyCyanProtocol.Frame frame = frames.poll(250, TimeUnit.MILLISECONDS);
                 if (frame == null) {
+                    // 1.0.12 — 사진 준비·조각 없이 020101FFFF 만 받은 채 유예가 지나면 바로 재시도 분기로.
+                    if (TransferFailure.isConfirmed(transferFailureAtMs, System.currentTimeMillis())) {
+                        Log.i(TAG, "transfer: photo capture failed report 020101FFFF confirmed");
+                        throw new CaptureFailedException(diag);
+                    }
                     if (System.currentTimeMillis() - lastPacketAt < TRANSFER_STALL_MS) {
                         continue;
                     }
@@ -340,11 +417,21 @@ public class GlassesCamera {
                 if (frame.isCameraReport()) {
                     diag.recordCameraReport(frame.payload);
                     Log.i(TAG, "camera report during transfer: " + hex(frame.payload));
+                    if (TransferFailure.isFailureSignal(frame, assembler.receivedCount(),
+                            diag.sawPhotoReady) && transferFailureAtMs < 0L) {
+                        transferFailureAtMs = System.currentTimeMillis();
+                    }
+                    if (TransferFailure.isConfirmed(transferFailureAtMs, System.currentTimeMillis())) {
+                        Log.i(TAG, "transfer: photo capture failed report 020101FFFF confirmed");
+                        throw new CaptureFailedException(diag);
+                    }
                     continue;
                 }
                 if (frame.isPhotoReadyReport()) {
                     // 0.9.21 — 전송 중 다시 오는 사진 준비 알림도 진단에 남긴다.
                     diag.recordPhotoReady(frame);
+                    // 1.0.12 — 사진 준비 알림이 오면 촬영 실패 신호는 해제한다.
+                    transferFailureAtMs = -1L;
                     continue;
                 }
                 if (!frame.isPicturePacket()) {
@@ -408,6 +495,8 @@ public class GlassesCamera {
                     continue;
                 }
                 if (assembler.accept(frame)) {
+                    // 1.0.12 — 실제 사진 조각이 오기 시작하면 촬영 실패 신호는 해제한다.
+                    transferFailureAtMs = -1L;
                     lastPacketAt = System.currentTimeMillis();
                     recoveries = 0;
                     highest = Math.max(highest, frame.pictureIndex());
@@ -566,8 +655,14 @@ public class GlassesCamera {
         static final int DONE = 3;
         /** 0.9.19 — 0x73 type 0x02 사진 준비 알림을 받았다(즉시 download 로). */
         static final int PHOTO_READY = 4;
+        /** 1.0.12 — 0x41 020101FFFF 촬영 실패 보고 뒤 유예 시간 동안 사진 준비·조각이 오지 않았다. */
+        static final int CAPTURE_FAILED = 5;
+        /** 1.0.12 — 촬영 실패 보고 뒤 0x73 준비·사진 조각이 뒤따라오는지 살펴보는 짧은 유예. */
+        static final long FAILURE_GRACE_MS = 600L;
 
         private final long deadline;
+        /** 0x41 020101FFFF 를 처음 받은 시각(없으면 -1). */
+        private long failureSeenAtMs = -1L;
 
         ReadyWait(long nowMs) {
             this.deadline = nowMs + PHOTO_READY_WAIT_MS;
@@ -575,6 +670,10 @@ public class GlassesCamera {
 
         /** 아직 기다려도 되는 남은 시간(ms). 0 이하면 그만 기다린다. */
         long remainingMs(long nowMs) {
+            if (failureSeenAtMs >= 0L) {
+                // 1.0.12 — 촬영 실패 보고 뒤에는 4초가 아니라 짧은 유예만 남는다.
+                return failureSeenAtMs + FAILURE_GRACE_MS - nowMs;
+            }
             return deadline - nowMs;
         }
 
@@ -600,6 +699,16 @@ public class GlassesCamera {
                 if (frame.isPicturePacket()) {
                     return PICTURE;
                 }
+                if (frame.isPhotoCaptureFailed()) {
+                    // 1.0.12 — 020101FFFF: 바로 실패로 단정하지 않고 짧은 유예를 둔다.
+                    if (failureSeenAtMs < 0L) {
+                        failureSeenAtMs = nowMs;
+                    }
+                    return WAIT;
+                }
+            }
+            if (failureSeenAtMs >= 0L) {
+                return nowMs - failureSeenAtMs >= FAILURE_GRACE_MS ? CAPTURE_FAILED : WAIT;
             }
             return remainingMs(nowMs) <= 0 ? DONE : WAIT;
         }
@@ -744,6 +853,137 @@ public class GlassesCamera {
     static String emptySessionMessage(Diagnostics diag) {
         String base = "안경이 사진을 보내지 않았습니다. 안경을 착용하고 다시 시도해 주세요.";
         return diag == null ? base : base + " " + diag.summary();
+    }
+
+    /**
+     * 1.0.12 — 사진 조각 받기(download) 도중 0x41 020101FFFF 촬영 실패 보고가 온 경우의 판단.
+     *
+     * shoot() 의 4초 폴백 뒤에야 실패 보고가 온 경우에도 12초 동안 빈 세션 21번을 기다리지 않고
+     * CaptureRetry 의 재시도 분기로 넘기기 위해서다. 이미 사진 준비 알림을 받았거나 조각을 받기
+     * 시작한 뒤라면 실제 사진이 오고 있는 것이므로 실패 신호로 보지 않는다.
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class TransferFailure {
+
+        private TransferFailure() {
+        }
+
+        /** 이 카메라 보고가 전송 단계의 촬영 실패 신호인지(아직 아무것도 못 받았을 때만). */
+        static boolean isFailureSignal(HeyCyanProtocol.Frame frame, int receivedCount,
+                                       boolean sawPhotoReady) {
+            return frame != null && frame.isPhotoCaptureFailed()
+                    && receivedCount == 0 && !sawPhotoReady;
+        }
+
+        /** 실패 보고 시각 뒤 ReadyWait.FAILURE_GRACE_MS 가 지났는지. */
+        static boolean isConfirmed(long failureAtMs, long nowMs) {
+            return failureAtMs > 0L && nowMs - failureAtMs >= ReadyWait.FAILURE_GRACE_MS;
+        }
+    }
+
+    /**
+     * 1.0.12 — 0x41 020101FFFF 촬영 실패가 확정됐을 때 shoot() 가 던지는 예외.
+     * CaptureRetry 가 이 예외만 골라 재촬영·재연결 순서로 복구한다.
+     */
+    static final class CaptureFailedException extends Exception {
+        final Diagnostics diag;
+
+        CaptureFailedException(Diagnostics diag) {
+            super("안경이 사진 촬영을 거절했습니다(020101FFFF).");
+            this.diag = diag;
+        }
+    }
+
+    /**
+     * 1.0.12 — 0x41 020101FFFF 촬영 실패가 재시도 끝에 확정됐을 때의 오류 문구 + 진단 요약.
+     * 시도·재시도 횟수와 기존 진단 요약(73준비·버스트·폴백·41보고·빈세션)을 함께 남긴다.
+     */
+    static String captureFailedMessage(Diagnostics diag, int attempts, int retries) {
+        String base = "안경이 사진을 찍지 못했습니다(총 " + attempts + "회 시도, 재시도 " + retries
+                + "회). 안경을 착용한 뒤 다시 시도해 주세요.";
+        return diag == null ? base : base + " " + diag.summary();
+    }
+
+    /**
+     * 1.0.12 — 연속 촬영에서 020101FFFF 촬영 실패가 확정됐을 때의 자동 복구 순서.
+     *
+     * <ul>
+     *   <li>1차 실패 → 약 1,500ms 대기 뒤 같은 연결에서 2차 촬영(RETRY_SAME_CONNECTION)</li>
+     *   <li>2차 실패 → hooks.reconnect() 로 기존 GATT 를 완전히 끊고 다시 연결한 뒤(QUALITY_STATE
+     *       리셋은 reconnect 가 담당) 약 650ms 안정화 뒤 3차 촬영(RETRY_AFTER_RECONNECT)</li>
+     *   <li>3차 실패 → 시도·재시도 횟수와 진단 요약이 담긴 IllegalStateException(GIVE_UP)</li>
+     * </ul>
+     * CaptureFailedException 이 아닌 예외(연결 실패·전송 실패 등)는 재시도하지 않고 그대로 알린다.
+     * 안드로이드 API 에 기대지 않는 순수 자바라 단위 시험으로 그대로 검증한다.
+     */
+    static final class CaptureRetry {
+
+        static final int MAX_ATTEMPTS = 3;
+        static final int MAX_RETRIES = 2;
+        /** 1차 실패 뒤 같은 연결에서 다시 찍기 전 대기. */
+        static final long FIRST_RETRY_DELAY_MS = 1_500L;
+        /** GATT 재연결(끊기 → 새 연결) 뒤 마지막 촬영 전 안정화 대기. */
+        static final long RECONNECT_SETTLE_MS = 650L;
+
+        static final int RETRY_SAME_CONNECTION = 1;
+        static final int RETRY_AFTER_RECONNECT = 2;
+        static final int GIVE_UP = 3;
+
+        static final String STAGE_RETRY_TEXT = "2/4 안경이 바빴습니다 — 잠시 후 다시 찍는 중…";
+        static final String STAGE_RECONNECT_TEXT = "2/4 안경 연결을 다시 잡는 중…";
+
+        interface Attempt {
+            /** attemptNo 1(처음), 2(같은 연결 재촬영), 3(재연결 뒤 재촬영). */
+            byte[] run(int attemptNo) throws Exception;
+        }
+
+        interface Hooks {
+            void onStage(int step, String text, int percent);
+
+            void sleep(long ms) throws InterruptedException;
+
+            /** 기존 BLE 연결을 완전히 끊고(QUALITY_STATE 리셋 포함) 다음 시도가 새로 연결하게 한다. */
+            void reconnect() throws Exception;
+        }
+
+        private int failedAttempts;
+
+        int failedAttempts() {
+            return failedAttempts;
+        }
+
+        /** 촬영 시도가 020101FFFF 로 실패했을 때 다음 행동을 정한다. */
+        int onCaptureFailed() {
+            failedAttempts++;
+            if (failedAttempts >= MAX_ATTEMPTS) {
+                return GIVE_UP;
+            }
+            return failedAttempts == 1 ? RETRY_SAME_CONNECTION : RETRY_AFTER_RECONNECT;
+        }
+
+        byte[] execute(Attempt attempt, Hooks hooks) throws Exception {
+            int attemptNo = 1;
+            while (true) {
+                try {
+                    return attempt.run(attemptNo);
+                } catch (CaptureFailedException failure) {
+                    int decision = onCaptureFailed();
+                    if (decision == GIVE_UP) {
+                        throw new IllegalStateException(captureFailedMessage(
+                                failure.diag, failedAttempts, failedAttempts - 1));
+                    }
+                    if (decision == RETRY_SAME_CONNECTION) {
+                        hooks.onStage(2, STAGE_RETRY_TEXT, 30);
+                        hooks.sleep(FIRST_RETRY_DELAY_MS);
+                    } else {
+                        hooks.onStage(1, STAGE_RECONNECT_TEXT, 25);
+                        hooks.reconnect();
+                        hooks.sleep(RECONNECT_SETTLE_MS);
+                    }
+                    attemptNo = failedAttempts + 1;
+                }
+            }
+        }
     }
 
     /** 0.9.21 — 조각이 다 오지 않았을 때 보여 줄 오류 문구 + 진단 요약. */
