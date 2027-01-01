@@ -257,6 +257,15 @@ public class LiveSessionService extends Service {
      * 한국어로 동시통역한다. 출력은 언제나 내 귀(routeForCounterpart=false), 이어폰이면 풀듀플렉스 상시 수신.
      */
     private volatile boolean simultaneousMode = false;
+    /**
+     * 1.0.10 — 번역 모드(이어폰 동시통역·동영상 소리 번역)에서 모델이 "아무 말도 하지 않습니다" 같은
+     * 메타/침묵 문구를 말하거나 자막으로 출력하지 않도록 거르는 상태 기계(차례마다 비운다).
+     * 대면 통역·자유 대화·운전 모드에서는 쓰지 않는다.
+     */
+    private final MetaReplyGuard metaReplyGuard = new MetaReplyGuard();
+    /** 1.0.10 — 메타 문구인지 확정될 때까지 잠시 붙잡아 둔 모델 오디오 조각(24kHz PCM16). */
+    private final java.util.ArrayList<byte[]> metaHeldAudio = new java.util.ArrayList<>();
+    private final Object metaHeldAudioLock = new Object();
     private volatile boolean forceSpeaker = false;
     /** 지금 나가는 소리가 상대용(외국어, 폰 스피커)인지. false 면 내 귀(한국어, 안경). */
     private volatile boolean routeForCounterpart = false;
@@ -2248,6 +2257,9 @@ public class LiveSessionService extends Service {
         translatedText.setLength(0);
         lastTranslation = "";
         lastTranslationKorean = false;
+        // 1.0.10 — 새 세션·모드 전환·세션 종료 때 메타 문구 필터 상태도 비운다.
+        dropMetaHeldAudio();
+        metaReplyGuard.reset();
     }
 
     // ---- 0.9.6: 엉뚱한 모드 전환 차단 + 예전 클라이언트 콜백 무시 ----
@@ -3675,6 +3687,87 @@ public class LiveSessionService extends Service {
         });
     }
 
+    // ---- 1.0.10: 번역 모드 메타/침묵 문구 이중 차단 ----
+
+    /** 1.0.10 — 이어폰 동시통역·동영상 소리 번역에서만 메타 문구 필터를 쓴다(대면 통역·자유 대화는 그대로). */
+    private boolean metaReplyGuardActive() {
+        return simultaneousMode || playbackMode;
+    }
+
+    /** 1.0.10 — 모델 오디오 조각을 실제로 재생한다(기존 onModelAudio 본문). */
+    private void playModelAudio(byte[] pcm24k) {
+        AudioEngine active = audio;
+        if (active == null) {
+            return;
+        }
+        if (!modelSpeaking) {
+            // 0.7.5 — 자유 대화·통역·운전 모든 모드에서 모델 목소리가 시작되면 표시한다.
+            // 폰 스피커 경로면 첫 조각을 재생하기 전에 마이크 업링크부터 잠가,
+            // 제니 목소리가 마이크로 되돌아가 사용자 말 끊기(interrupted)를 만들지 않게 한다.
+            modelSpeaking = true;
+            echoTail = false;
+            main.removeCallbacks(releaseUplink);
+            if (interpreterMode) {
+                // 번역은 출력 방향을 먼저 확정한 뒤 재생한다(상대용이면 폰 스피커).
+                applyOutputRoute();
+            } else {
+                refreshUplinkMute();
+            }
+        }
+        active.play(pcm24k);
+    }
+
+    /** 1.0.10 — 모델 출력 자막 한 조각을 화면·노트·통역문에 반영한다(기존 onOutputTranscript 본문). */
+    private void dispatchModelOutput(String text) {
+        // 0.9.10 — 한 차례 안에서 이어지는 자막 조각은 같은 "AI: " 줄에 합친다.
+        boolean newLine = sessionText.appendOutput(text);
+        if (newLine) {
+            dispatchOutputText(text);
+        } else {
+            dispatchOutputTextContinuation(text);
+        }
+        if (photoLiveNoticePending) {
+            // 0.8.8 — 사진 답이 나온 뒤에는 "이어서 말로 물어보세요" 안내로 바꿔 준다.
+            photoLiveNoticePending = false;
+            dispatchPhotoStage(4, PhotoLiveHandoff.STAGE_CHAT, 100);
+        }
+        if (interpreterMode) {
+            handleInterpreterOutput(text);
+        }
+    }
+
+    /** 1.0.10 — 판단이 보류된 동안 모델 오디오 조각을 잠시 쌓아 둔다. */
+    private void holdMetaAudio(byte[] pcm24k) {
+        if (pcm24k == null || pcm24k.length == 0) {
+            return;
+        }
+        synchronized (metaHeldAudioLock) {
+            metaHeldAudio.add(pcm24k);
+        }
+    }
+
+    /** 1.0.10 — 보류했던 오디오를 순서대로 재생한다(정상 번역으로 확정됐거나 차례가 끝났을 때). */
+    private void flushMetaHeldAudio() {
+        java.util.List<byte[]> held;
+        synchronized (metaHeldAudioLock) {
+            if (metaHeldAudio.isEmpty()) {
+                return;
+            }
+            held = new java.util.ArrayList<>(metaHeldAudio);
+            metaHeldAudio.clear();
+        }
+        for (byte[] pcm : held) {
+            playModelAudio(pcm);
+        }
+    }
+
+    /** 1.0.10 — 보류했던 오디오를 버린다(메타 문구로 확정·차례 끊김·세션 초기화). */
+    private void dropMetaHeldAudio() {
+        synchronized (metaHeldAudioLock) {
+            metaHeldAudio.clear();
+        }
+    }
+
     final GeminiLiveClient.Listener liveListener = new GeminiLiveClient.Listener() {
         @Override
         public void onLiveState(String text) {
@@ -3734,25 +3827,24 @@ public class LiveSessionService extends Service {
                 playbackLastModelAtMs = SystemClock.elapsedRealtime();
                 playbackWatchdogReconnects = 0;
             }
-            AudioEngine active = audio;
-            if (active == null) {
-                return;
-            }
-            if (!modelSpeaking) {
-                // 0.7.5 — 자유 대화·통역·운전 모든 모드에서 모델 목소리가 시작되면 표시한다.
-                // 폰 스피커 경로면 첫 조각을 재생하기 전에 마이크 업링크부터 잠가,
-                // 제니 목소리가 마이크로 되돌아가 사용자 말 끊기(interrupted)를 만들지 않게 한다.
-                modelSpeaking = true;
-                echoTail = false;
-                main.removeCallbacks(releaseUplink);
-                if (interpreterMode) {
-                    // 번역은 출력 방향을 먼저 확정한 뒤 재생한다(상대용이면 폰 스피커).
-                    applyOutputRoute();
-                } else {
-                    refreshUplinkMute();
+            // 1.0.10 — 번역 모드에서는 이번 차례가 메타/침묵 문구인지 확정될 때까지 오디오를 잠깐 보류한다.
+            if (metaReplyGuardActive()) {
+                MetaReplyGuard.AudioStep step = metaReplyGuard.onAudio(
+                        pcm24k == null ? 0 : pcm24k.length);
+                if (step.action == MetaReplyGuard.AUDIO_DROP) {
+                    dropMetaHeldAudio();
+                    return;
+                }
+                if (step.action == MetaReplyGuard.AUDIO_HOLD) {
+                    holdMetaAudio(pcm24k);
+                    return;
+                }
+                flushMetaHeldAudio();
+                if (step.textToEmit != null) {
+                    dispatchModelOutput(step.textToEmit);
                 }
             }
-            active.play(pcm24k);
+            playModelAudio(pcm24k);
         }
 
         @Override
@@ -3780,25 +3872,31 @@ public class LiveSessionService extends Service {
                 playbackLastModelAtMs = SystemClock.elapsedRealtime();
                 playbackWatchdogReconnects = 0;
             }
-            // 0.9.10 — 한 차례 안에서 이어지는 자막 조각은 같은 "AI: " 줄에 합친다.
-            boolean newLine = sessionText.appendOutput(text);
-            if (newLine) {
-                dispatchOutputText(text);
-            } else {
-                dispatchOutputTextContinuation(text);
+            // 1.0.10 — 번역 모드에서는 메타/침묵 문구(예: "아무 말도 하지 않습니다.")를 자막·통역문으로 내보내지 않는다.
+            if (metaReplyGuardActive()) {
+                MetaReplyGuard.TextStep step = metaReplyGuard.onTranscript(text);
+                if (step.action == MetaReplyGuard.TEXT_SUPPRESS) {
+                    dropMetaHeldAudio();
+                    Log.i(TAG, "meta silence reply suppressed: " + shortenForLog(text));
+                    return;
+                }
+                if (step.action == MetaReplyGuard.TEXT_HOLD) {
+                    return;
+                }
+                flushMetaHeldAudio();
+                dispatchModelOutput(step.text);
+                return;
             }
-            if (photoLiveNoticePending) {
-                // 0.8.8 — 사진 답이 나온 뒤에는 "이어서 말로 물어보세요" 안내로 바꿔 준다.
-                photoLiveNoticePending = false;
-                dispatchPhotoStage(4, PhotoLiveHandoff.STAGE_CHAT, 100);
-            }
-            if (interpreterMode) {
-                handleInterpreterOutput(text);
-            }
+            dispatchModelOutput(text);
         }
 
         @Override
         public void onInterrupted() {
+            if (metaReplyGuardActive()) {
+                // 1.0.10 — 끊긴 차례의 보류 자막·오디오는 버리고 다음 차례를 새로 시작한다.
+                dropMetaHeldAudio();
+                metaReplyGuard.reset();
+            }
             AudioEngine active = audio;
             if (active != null) {
                 active.interruptPlayback();
@@ -3816,6 +3914,19 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+            // 1.0.10 — 메타 문구로 확정되지 않은 채 차례가 끝났으면 보류했던 자막·오디오를 그대로 내보낸다.
+            if (metaReplyGuardActive()) {
+                String leftover = metaReplyGuard.finishTurn();
+                if (metaReplyGuard.isSuppressed()) {
+                    dropMetaHeldAudio();
+                } else {
+                    flushMetaHeldAudio();
+                    if (leftover != null) {
+                        dispatchModelOutput(leftover);
+                    }
+                }
+                metaReplyGuard.reset();
+            }
             // 0.9.10 — 차례가 끝나면 "AI: " 자막 줄을 닫는다(다음 차례는 새 줄에서 시작).
             sessionText.endOutput();
             if (pendingEnd) {

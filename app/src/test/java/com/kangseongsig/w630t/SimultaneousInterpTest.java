@@ -188,8 +188,10 @@ public class SimultaneousInterpTest {
         assertTrue("인사·설명·부연·추임새·원문 따라 읽기·사족 금지: " + prompt,
                 prompt.contains("인사, 설명, 부연, 추임새") && prompt.contains("원문 따라 읽기")
                         && prompt.contains("사족을 절대 붙이지 않고"));
-        assertTrue("한국어는 조용히 넘김: " + prompt,
-                prompt.contains("이미 한국어가 들리면 아무 말도 하지 않고 조용히 넘긴다"));
+        assertTrue("한국어는 아무것도 출력하지 않음(완전 무음): " + prompt,
+                prompt.contains("이미 한국어인 말") && prompt.contains("완전히 아무것도 출력하지 않는다(무음)"));
+        assertFalse("1.0.10 — 모델이 그대로 읽을 지시 표현이 남으면 안 된다", prompt.contains("아무 말도 하지 않"));
+        assertFalse("1.0.10 — 모델이 그대로 읽을 지시 표현이 남으면 안 된다", prompt.contains("조용히 넘긴다"));
         assertTrue("외국어는 무조건 한국어로: " + prompt, prompt.contains("한국어가 아닌 모든 외국어"));
         assertTrue("외국어를 영어로 번역하지 않는다: " + prompt, prompt.contains("외국어를 영어로 번역하지 않는다"));
         assertFalse("대면 양방향 규칙(한국어→상대 언어)이 섞이면 안 된다",
@@ -202,14 +204,17 @@ public class SimultaneousInterpTest {
         String auto = InterpLanguage.simultaneousRule(InterpLanguage.AUTO);
         assertTrue(auto.contains("한국어가 아닌 모든 외국어"));
         assertTrue(auto.contains("무조건 한국어로만 통역"));
-        assertTrue(auto.contains("한국어가 들리면 아무 말도 하지 않고 조용히 넘긴다"));
+        assertTrue(auto.contains("한국어가 들리면 번역하지 않고 아무것도 출력하지 않는다"));
+        assertFalse("1.0.10 — 메타 문구를 부르는 지시 표현 제거", auto.contains("아무 말도 하지 않"));
+        assertFalse("1.0.10 — 메타 문구를 부르는 지시 표현 제거", auto.contains("조용히 넘긴다"));
         assertFalse("자동 감지에는 특정 상대 언어를 못 박지 않는다", auto.contains("상대방 언어는"));
         assertFalse("듣기 전용이라 한국어를 외국어로 되돌리지 않는다", auto.contains("한국어가 들리면 무조건"));
 
         String ja = InterpLanguage.simultaneousRule("ja");
         assertTrue(ja.contains("상대방 언어는 일본어다"));
         assertTrue(ja.contains("일본어가 들리면 무조건 한국어로만 통역"));
-        assertTrue(ja.contains("일본어가 아닌 말이 들리면 아무 말도 하지 않고 조용히 넘긴다"));
+        assertTrue(ja.contains("일본어가 아닌 말이 들리면 번역하지 않고 아무것도 출력하지 않는다"));
+        assertFalse("1.0.10 — 메타 문구를 부르는 지시 표현 제거", ja.contains("아무 말도 하지 않"));
         assertFalse(ja.contains("한국어가 들리면 무조건 일본어로만"));
 
         Prefs.setInterpLanguage(app, "en");
