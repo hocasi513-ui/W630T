@@ -92,8 +92,6 @@ public class GlassesCamera {
     static final long FRESH_GATT_SETTLE_MS = 650L;
     /** 1.0.13 — 촬영을 마친 연결은 다음 촬영 전에 끊었다 새로 열어야 하는지 기억한다. */
     private static final FreshGattState FRESH_GATT = new FreshGattState();
-    /** 1.0.14 — 물리 버튼 자동 저장 진행 문구(사진 질문의 1/4·3/4 문구와 구분). */
-    static final String SHUTTER_STAGE_RECEIVING = "📷 물리 버튼 사진 받는 중…";
 
     /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
     private static final QualityState QUALITY_STATE = new QualityState();
@@ -179,35 +177,50 @@ public class GlassesCamera {
     }
 
     /**
-     * 1.0.14 — 안경 물리 셔터 버튼으로 안경이 이미 찍은 사진을 0xFD 로 받아 온다.
-     *
-     * <p>안경이 0x73 type 0x02(사진 준비) 알림을 보냈을 때만 부른다. 앱이 시작한 촬영이 아니므로
-     * 촬영 명령(0x41)은 보내지 않고, 사진 준비 알림을 보낸 그 연결에서 바로 사진 조각만 받는다.
-     * 받은 JPEG 는 패딩만 걷어 낸 원본 바이트 그대로 콜백으로 넘긴다(재인코딩·리사이징·재압축 없음).
-     * 이미 다른 촬영·가져오기로 바쁘면 false.
+     * 1.0.15 — "사진 찍어 줘" 처럼 안경으로 원본만 찍어 두는 촬영의 결과를 받는 콜백.
+     * 저화질 BLE 썸네일(0xFD)은 받지 않으므로 JPEG 바이트 대신 촬영 성공 여부만 알린다.
      */
-    public static boolean importShutterPhoto(final Context context, final boolean burstMode,
-                                             final Stage stage, final Callback callback) {
+    public interface ShutterOnlyCallback {
+        /** @param confirmed 0x73 사진 준비 알림까지 받아 촬영이 확인됐으면 true, 4초 안에 알림이 없었으면 false */
+        void onDone(boolean confirmed);
+
+        void onError(String message);
+    }
+
+    /**
+     * 1.0.15 — 안경 메모리에 원본만 찍어 둔다(0x41 셔터 명령만 보내고 0xFD 썸네일은 받지 않는다).
+     *
+     * <p>v1.0.14 실기기에서 BLE 0xFD 로 받는 사진은 512×288(21~28KB) 썸네일뿐이고 Wi-Fi 로 받는
+     * 원본은 600KB+ 다. 그래서 말로 "사진 찍어 줘" 하면 갤러리에 썸네일을 저장하지 않고, v1.0.13 의
+     * 깨끗한 촬영 흐름(쿨다운 · {@link FreshGattState} · {@link CaptureRetry})을 그대로 써서
+     * 0x41 화질·셔터 명령만 보내 안경 메모리에 원본을 찍게 한다. 원본은 나중에 "사진 가져와"로
+     * {@link GlassesWifiImporter} 가 일괄로 받는다.
+     *
+     * <p>이미 다른 촬영·가져오기로 바쁘면 false. 성공하면 콜백으로 알린다.
+     */
+    public static boolean captureToGlassesMemory(final Context context, final int quality,
+                                                 final Stage stage,
+                                                 final ShutterOnlyCallback callback) {
         if (!BUSY.compareAndSet(false, true)) {
-            stage.onStage(0, "이미 사진을 받고 있습니다. 끝날 때까지 기다려 주세요.", 0);
+            stage.onStage(0, "이미 사진을 찍고 있습니다. 끝날 때까지 기다려 주세요.", 0);
             return false;
         }
         Thread worker = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    byte[] jpeg = new Runner(context.getApplicationContext(), -1, stage, true)
-                            .runShutterImport(burstMode);
-                    callback.onPhoto(jpeg);
+                    boolean confirmed = new Runner(context.getApplicationContext(), quality, stage)
+                            .runCaptureOnly();
+                    callback.onDone(confirmed);
                 } catch (Exception e) {
-                    Log.w(TAG, "shutter import failed", e);
+                    Log.w(TAG, "shutter-only capture failed", e);
                     callback.onError(e.getMessage() == null
-                            ? "사진을 가져오지 못했습니다." : e.getMessage());
+                            ? "사진을 찍지 못했습니다." : e.getMessage());
                 } finally {
                     BUSY.set(false);
                 }
             }
-        }, "glasses-shutter-photo");
+        }, "glasses-shutter-snap");
         worker.start();
         return true;
     }
@@ -223,18 +236,10 @@ public class GlassesCamera {
         /** 0.9.21 — 촬영~전송 중 받은 안경 BLE 신호 진단(실패 오류 문구에 요약으로 붙인다). */
         private final Diagnostics diag = new Diagnostics();
 
-        /** 1.0.14 — 물리 버튼으로 이미 찍힌 사진을 받는 모드(0x41 촬영 명령 없이 0xFD 만 받는다). */
-        private final boolean shutterImport;
-
         Runner(Context context, int quality, Stage stage) {
-            this(context, quality, stage, false);
-        }
-
-        Runner(Context context, int quality, Stage stage, boolean shutterImport) {
             this.context = context;
             this.quality = quality;
             this.stage = stage;
-            this.shutterImport = shutterImport;
             this.ble = GlassesBle.get(context);
         }
 
@@ -311,8 +316,7 @@ public class GlassesCamera {
 
         /** 1단계: 안경 연결. */
         private void link() throws Exception {
-            stage.onStage(1, shutterImport
-                    ? "📷 물리 버튼 사진 연결 확인 중…" : "1/4 안경 연결 중…", 5);
+            stage.onStage(1, "1/4 안경 연결 중…", 5);
             final Object lock = new Object();
             final boolean[] result = new boolean[] {false};
             final String[] message = new String[] {""};
@@ -340,8 +344,7 @@ public class GlassesCamera {
             }
             // 알림 사용 설정(CCCD)과 MTU 교환이 끝날 틈을 조금 준다.
             Thread.sleep(400);
-            stage.onStage(1, shutterImport
-                    ? "📷 물리 버튼 사진 안경 연결됨" : "1/4 안경 연결됨", 20);
+            stage.onStage(1, "1/4 안경 연결됨", 20);
         }
 
         /**
@@ -421,7 +424,7 @@ public class GlassesCamera {
          *                  일반 requestWindow(AHEAD = 1) 경로로 폴백한다({@link BurstFallback}).
          */
         private byte[] download(boolean burstMode) throws Exception {
-            stage.onStage(3, shutterImport ? SHUTTER_STAGE_RECEIVING : "3/4 사진 받는 중…", 40);
+            stage.onStage(3, "3/4 사진 받는 중…", 40);
             HeyCyanProtocol.PictureAssembler assembler = new HeyCyanProtocol.PictureAssembler();
             int highest = -1;
             int nextToRequest = 0;
@@ -605,7 +608,7 @@ public class GlassesCamera {
                     int percent = assembler.hasCount()
                             ? 40 + (int) (50.0 * assembler.receivedCount() / assembler.count())
                             : 45;
-                    stage.onStage(3, (shutterImport ? SHUTTER_STAGE_RECEIVING : "3/4 사진 받는 중…")
+                    stage.onStage(3, "3/4 사진 받는 중…"
                             + " (" + assembler.receivedCount()
                             + "/" + assembler.count() + ")", percent);
                     if (assembler.isComplete()) {
@@ -641,9 +644,7 @@ public class GlassesCamera {
                 Log.i(TAG, "incomplete " + assembler.receivedCount() + "/" + assembler.count()
                         + " but the JPEG is already EOI-closed and decodes — using it ("
                         + salvaged.length + "B)");
-                stage.onStage(3, shutterImport
-                        ? "📷 물리 버튼 사진 도착 (" + (salvaged.length / 1024) + "KB)"
-                        : "3/4 사진 도착 (" + (salvaged.length / 1024) + "KB)", 90);
+                stage.onStage(3, "3/4 사진 도착 (" + (salvaged.length / 1024) + "KB)", 90);
                 return salvaged;
             }
             byte[] raw = assembler.assemble();
@@ -666,18 +667,20 @@ public class GlassesCamera {
                         : "받은 사진이 온전하지 않습니다. 다시 시도해 주세요.") + detail);
             }
             decoded.recycle();
-            stage.onStage(3, shutterImport
-                    ? "📷 물리 버튼 사진 도착 (" + (jpeg.length / 1024) + "KB)"
-                    : "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
+            stage.onStage(3, "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
             return jpeg;
         }
 
         /**
-         * 1.0.14 — 물리 버튼으로 안경이 이미 찍은 사진을 받는다: 촬영 명령(0x41) 없이
-         * 0x73 사진 준비 알림을 보낸 그 연결에서 바로 사진 조각(0xFD)만 받는다.
-         * v1.0.13 의 촬영 경로(run: FreshGattState·CaptureRetry)는 건드리지 않고 그대로 둔다.
+         * 1.0.15 — 안경 메모리에 원본만 찍어 두는 촬영(0x41 화질·셔터 명령만 보내고 0xFD 썸네일은
+         * 받지 않는다). v1.0.13 의 촬영 흐름(쿨다운 · {@link FreshGattState} · {@link CaptureRetry})을
+         * 그대로 쓰되, 사진이 준비됐다는 신호(0x73 0x02/0x12 또는 0xFD)를 받으면 download() 로
+         * 들어가지 않고 끝낸다.
+         *
+         * @return 0x73 사진 준비 알림(또는 0xFD)까지 받아 촬영이 확인됐으면 true
          */
-        byte[] runShutterImport(boolean burstMode) throws Exception {
+        boolean runCaptureOnly() throws Exception {
+            final boolean[] confirmed = new boolean[] {false};
             ble.setNotifyListener(new GlassesBle.NotifyListener() {
                 @Override
                 public void onNotify(byte[] value) {
@@ -688,14 +691,116 @@ public class GlassesCamera {
                 }
             });
             try {
-                // 0x73 사진 준비 알림을 보낸 연결을 그대로 쓴다(closeGatt 하지 않음 — 사진이 이 연결에 준비돼 있다).
-                link();
-                return download(burstMode);
+                long cooldown = cooldownRemainingMs(lastCaptureFinishedAtMs,
+                        SystemClock.elapsedRealtime());
+                if (cooldown > 0) {
+                    stage.onStage(1, "1/4 안경 카메라 준비 중…", 5);
+                    Thread.sleep(cooldown);
+                }
+                // 1.0.13 — 직전 촬영에 쓴 연결은 안경 카메라가 바빠 다음 촬영을 거절하거나 셔터를
+                // 다시 누르므로, 다음 촬영은 closeGatt + QUALITY_STATE 리셋 + 650ms 안정화로 새 연결에서
+                // 시작한다(run() 의 촬영 경로와 같은 규칙).
+                if (FRESH_GATT.needsFreshGatt()) {
+                    stage.onStage(1, "1/4 안경 연결을 새로 잡는 중…", 8);
+                    frames.clear();
+                    reader.reset();
+                    ble.closeGatt();
+                    resetAppliedQuality();
+                    Thread.sleep(FRESH_GATT_SETTLE_MS);
+                    FRESH_GATT.markFresh();
+                }
+                new CaptureRetry().execute(new CaptureRetry.Attempt() {
+                    @Override
+                    public byte[] run(int attemptNo) throws Exception {
+                        link();
+                        confirmed[0] = shootOnly();
+                        return new byte[0];
+                    }
+                }, new CaptureRetry.Hooks() {
+                    @Override
+                    public void onStage(int step, String text, int percent) {
+                        stage.onStage(step, text, percent);
+                    }
+
+                    @Override
+                    public void sleep(long ms) throws InterruptedException {
+                        Thread.sleep(ms);
+                    }
+
+                    @Override
+                    public void reconnect() {
+                        frames.clear();
+                        reader.reset();
+                        ble.closeGatt();
+                        resetAppliedQuality();
+                        FRESH_GATT.markFresh();
+                    }
+                });
+                return confirmed[0];
             } finally {
                 ble.setNotifyListener(null);
                 lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();
-                // 이 연결에서 사진을 받았으니 다음 앱 촬영은 v1.0.13 처럼 새 연결에서 시작한다.
+                // 이 연결에서 촬영을 마쳤으니 다음 촬영은 새 연결에서 시작한다.
                 FRESH_GATT.markCaptured();
+            }
+        }
+
+        /**
+         * 1.0.15 — 화질(필요 시) + 0x41 셔터 명령만 보내고 사진 조각(0xFD)은 요청하지 않는다.
+         * 안경이 0x73 사진 준비(0x02/0x12)나 0xFD 를 보내면 원본이 메모리에 저장된 것으로 본다.
+         * 0x41 020101FFFF 촬영 실패 보고가 확정되면 CaptureFailedException 으로 CaptureRetry 에 넘긴다.
+         */
+        private boolean shootOnly() throws Exception {
+            stage.onStage(2, "2/4 안경으로 찰칵 찍는 중…", 30);
+            frames.clear();
+            reader.reset();
+            if (QUALITY_STATE.needsSend(quality)) {
+                ble.write(HeyCyanProtocol.photoQualityFrame(quality));
+                Thread.sleep(QUALITY_SETTLE_MS);
+                QUALITY_STATE.markApplied(quality);
+            }
+            ble.write(HeyCyanProtocol.shutterFrame());
+
+            ReadyWait wait = new ReadyWait(System.currentTimeMillis());
+            while (true) {
+                long step = wait.pollWaitMs(System.currentTimeMillis());
+                HeyCyanProtocol.Frame frame = frames.poll(Math.max(0L, step), TimeUnit.MILLISECONDS);
+                int decision = wait.onFrame(frame, System.currentTimeMillis());
+                if (frame != null && frame.isCameraReport()) {
+                    diag.recordCameraReport(frame.payload);
+                    Log.i(TAG, "camera report: " + hex(frame.payload));
+                }
+                if (decision == ReadyWait.REFUSAL) {
+                    throw new IllegalStateException(
+                            "안경이 촬영 명령을 거절했습니다(기기 인증 필요). "
+                                    + "안경 앱(Prism Pro)으로 한 번 연결해 인증한 뒤 다시 시도해 주세요.");
+                }
+                if (decision == ReadyWait.CAPTURE_FAILED) {
+                    Log.i(TAG, "shutter-only: photo capture failed report 020101FFFF confirmed");
+                    throw new CaptureFailedException(diag);
+                }
+                if (decision == ReadyWait.PHOTO_READY) {
+                    Log.i(TAG, "shutter-only: photo ready report — original stays in glasses memory"
+                            + " (no 0xFD download) payload=" + hex(frame.payload));
+                    return true;
+                }
+                if (frame != null && frame.isShutterButtonPhotoReport()) {
+                    // 1.0.15 — 앱 셔터 뒤에도 0x73 type 0x12(물리 버튼 알림)가 올 수 있다. 원본은 이미
+                    // 안경 메모리에 있으니 받지 않고 바로 성공으로 끝낸다.
+                    Log.i(TAG, "shutter-only: 0x73 type 0x12 notify — original stays in glasses memory"
+                            + " payload=" + hex(frame.payload));
+                    return true;
+                }
+                if (decision == ReadyWait.PICTURE) {
+                    // 요청하지 않았는데 0xFD 조각이 먼저 왔다 — 받지 않고 버린다(원본은 안경 메모리에 있다).
+                    Log.i(TAG, "shutter-only: picture packet arrived — discarded, no download");
+                    return true;
+                }
+                if (decision == ReadyWait.DONE) {
+                    Log.i(TAG, "shutter-only: no photo-ready signal within "
+                            + PHOTO_READY_WAIT_MS + "ms — shutter command was sent");
+                    return false;
+                }
             }
         }
 

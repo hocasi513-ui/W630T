@@ -11,15 +11,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * 1.0.14 — "사진 찍어 줘" 단순 촬영·저장 음성 명령 판정과 결과 문구 검증.
+ * 1.0.15 — "사진 찍어 줘" 단순 촬영 음성 명령 판정과 결과 문구, 안경 메모리 원본 찰칵 정책 검증.
  *
  * <ul>
  *   <li>트리거: "사진 찍어 줘", "사진 찍어줘", "사진 찍어", "사진 한 장 찍어", "한 장 찍어 줘", "찰칵"</li>
  *   <li>오탐 방지: "사진이 뭐야", "이거 뭐야", "찍어서 물어보기", "찍어서 알려줘" 는 거짓
  *       (기존 AI 사진 질문 look_and_answer 흐름 유지)</li>
- *   <li>부정·의문·전달(보내기)·번역 요청은 거짓</li>
- *   <li>결과 문구: "사진 찍어서 저장했어요 (XXXKB, W×H)" · 상태 줄 · 오류 문구</li>
- *   <li>LiveSessionService·GeminiLiveClient 배선(로컬 명령 가드·모델 응답 잠금·take_photo 도구·재압축 없음)</li>
+ *   <li>1.0.15 — 촬영은 GlassesCamera.captureToGlassesMemory 로 0x41 화질·셔터 명령만 보내고
+ *       BLE 0xFD 썸네일을 받거나 갤러리에 저장하지 않는다</li>
+ *   <li>결과 문구: "찰칵! 안경에 원본 찍어 뒀어요. …" · 대기 N장 상태 줄 · 오류 문구</li>
  * </ul>
  */
 public class VoicePhotoSaveTest {
@@ -39,7 +39,7 @@ public class VoicePhotoSaveTest {
     }
 
     // =====================================================================
-    // 1. 단순 촬영·저장 명령 — 참
+    // 1. 단순 촬영 명령 — 참
     // =====================================================================
 
     @Test
@@ -62,7 +62,7 @@ public class VoicePhotoSaveTest {
                 "Take a picture"
         };
         for (String command : commands) {
-            assertTrue("단순 촬영·저장 명령이어야 한다: " + command,
+            assertTrue("단순 촬영 명령이어야 한다: " + command,
                     VoicePhotoSave.isSimplePhotoSaveCommand(command));
         }
     }
@@ -95,7 +95,7 @@ public class VoicePhotoSaveTest {
                 "이게 뭔지 사진 찍어서 알려줘"
         };
         for (String question : questions) {
-            assertFalse("AI 사진 질문은 단순 저장 명령이 아니다: " + question,
+            assertFalse("AI 사진 질문은 단순 촬영 명령이 아니다: " + question,
                     VoicePhotoSave.isSimplePhotoSaveCommand(question));
         }
     }
@@ -116,6 +116,7 @@ public class VoicePhotoSaveTest {
                 "사진 잘 찍어",
                 "사진 몇 장 찍어",
                 "사진 찍기 그만해",
+                "사진 가져와",
                 "what is this",
                 "describe this photo",
                 "take a photo and describe it",
@@ -123,43 +124,42 @@ public class VoicePhotoSaveTest {
                 ""
         };
         for (String other : others) {
-            assertFalse("단순 촬영·저장 명령이 아니어야 한다: " + other,
+            assertFalse("단순 촬영 명령이 아니어야 한다: " + other,
                     VoicePhotoSave.isSimplePhotoSaveCommand(other));
         }
         assertFalse("null 은 명령이 아니다", VoicePhotoSave.isSimplePhotoSaveCommand(null));
     }
 
     // =====================================================================
-    // 3. 결과 문구 · 상태 줄 · 오류 · 확인 프롬프트
+    // 3. 결과 문구 · 상태 줄 · 오류 · 확인 프롬프트 (1.0.15 — 안경 메모리 원본)
     // =====================================================================
 
     @Test
-    public void speechSaysSavedWithKbAndResolution() {
-        assertEquals("사진 찍어서 저장했어요 (432KB, 3240×2448)",
-                VoicePhotoSave.speech(442_368, 3_240, 2_448));
-        assertEquals("해상도를 모르면 KB 만 말한다",
-                "사진 찍어서 저장했어요 (342KB)", VoicePhotoSave.speech(350_208, 0, 0));
+    public void snapSpeechAnnouncesOriginalStoredInGlassesMemory() {
+        assertEquals("찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요.",
+                VoicePhotoSave.snapSpeech());
+        assertTrue("사진 가져와 안내를 포함한다", VoicePhotoSave.snapSpeech().contains("사진 가져와"));
+        assertTrue("원본임을 알린다", VoicePhotoSave.snapSpeech().contains("원본"));
     }
 
     @Test
-    public void statusLineHasSpeechFileNameAndNoRecompress() {
-        String line = VoicePhotoSave.statusLine("AVAI_20270102_164012_123.jpg",
-                442_368, 3_240, 2_448);
-        assertEquals("📷 사진 찍어서 저장했어요 (432KB, 3240×2448) · AVAI_20270102_164012_123.jpg"
-                + " · 재압축 없음", line);
-        assertTrue("파일명을 모르면 생략", !VoicePhotoSave.statusLine("", 102_400, 1280, 960)
-                .contains(" ·  · "));
+    public void snapStatusShowsPendingCountAndImportHint() {
+        assertEquals("📸 안경에 원본 저장됨 (대기 1장 · \"사진 가져와\"로 받기)",
+                VoicePhotoSave.snapStatus(1));
+        assertEquals("📸 안경에 원본 저장됨 (대기 4장 · \"사진 가져와\"로 받기)",
+                VoicePhotoSave.snapStatus(4));
     }
 
     @Test
     public void errorMessageAndConfirmationPromptAreConcrete() {
-        assertEquals("사진을 찍어서 저장하지 못했어요", VoicePhotoSave.errorMessage(null));
-        assertEquals("사진을 찍어서 저장하지 못했어요: 시간 초과",
+        assertEquals("사진을 찍지 못했어요", VoicePhotoSave.errorMessage(null));
+        assertEquals("사진을 찍지 못했어요: 시간 초과",
                 VoicePhotoSave.errorMessage(" 시간 초과 "));
 
-        String prompt = VoicePhotoSave.confirmationPrompt("사진 찍어서 저장했어요 (432KB, 3240×2448)");
-        assertTrue(prompt.contains("사진 찍어서 저장했어요 (432KB, 3240×2448)"));
+        String prompt = VoicePhotoSave.confirmationPrompt(VoicePhotoSave.snapSpeech());
+        assertTrue(prompt.contains(VoicePhotoSave.snapSpeech()));
         assertTrue("사진 내용은 설명하지 말라고 지시한다", prompt.contains("사진 내용은 설명하지 말고"));
+        assertTrue("안경 메모리에 원본으로 저장했다고 알린다", prompt.contains("안경 메모리에 원본으로"));
     }
 
     @Test
@@ -170,19 +170,20 @@ public class VoicePhotoSaveTest {
     }
 
     // =====================================================================
-    // 4. 배선 확인(소스 검사)
+    // 4. 배선 확인(소스 검사) — 1.0.15: 0x41 셔터만, 썸네일 저장 없음
     // =====================================================================
 
     @Test
-    public void liveSessionHandlesLocalPhotoSaveCommandWithSuppressionAndRawSave() throws Exception {
+    public void liveSessionSnapsOriginalToGlassesMemoryWithoutSavingThumbnail() throws Exception {
         String source = readSource("src/main/java/com/kangseongsig/w630t/LiveSessionService.java");
 
-        assertTrue("입력 자막에서 단순 촬영·저장 명령을 로컬로 감지한다",
+        assertTrue("입력 자막에서 단순 촬영 명령을 로컬로 감지한다",
                 source.contains("VoicePhotoSave.isSimplePhotoSaveCommand(text)")
                         && source.contains("VoicePhotoSave.isSimplePhotoSaveCommand(recentTranscriptForGuard())"));
-        assertTrue("동영상 번역·통역에서는 상대 대사를 명령으로 오인하지 않게 거른다",
+        assertTrue("동영상 번역·통역·동시통역에서는 상대 대사를 명령으로 오인하지 않게 거른다",
                 source.contains("if (!playbackMode && !interpreterMode && !simultaneousMode\n"
-                        + "                    && Prefs.voiceCommands(LiveSessionService.this)"));
+                        + "                    && Prefs.voiceCommands(LiveSessionService.this)\n"
+                        + "                    && (VoicePhotoSave.isSimplePhotoSaveCommand(text)"));
         assertTrue("로컬 명령은 startVoicePhotoSave(null) 로 촬영 시작",
                 source.contains("startVoicePhotoSave(null);"));
 
@@ -192,27 +193,31 @@ public class VoicePhotoSaveTest {
         String startBlock = source.substring(startAt, startEnd);
         assertTrue("GlassesCamera.isBusy 가드 공유", startBlock.contains("if (GlassesCamera.isBusy()) {"));
         assertTrue("Wi-Fi 가져오기 가드 공유", startBlock.contains("if (GlassesWifiImporter.isBusy()) {"));
-        assertTrue("v1.0.13 촬영 흐름(GlassesCamera.capture) 재사용",
-                startBlock.contains("GlassesCamera.capture(this, Prefs.photoQuality(this),"));
+        assertTrue("1.0.15 — 0x41 셔터만 보내는 captureToGlassesMemory 사용",
+                startBlock.contains("GlassesCamera.captureToGlassesMemory(this, Prefs.photoQuality(this),"));
+        assertFalse("1.0.14 — 0xFD 썸네일을 받아 저장하는 capture() 경로가 아니다",
+                startBlock.contains("GlassesCamera.capture(this,"));
         assertTrue("모델 응답 잠금 설정", startBlock.contains("voicePhotoSaveSuppress = true;"));
 
-        int finishAt = source.indexOf("private void finishVoicePhotoSave(final byte[] jpeg, final String toolCallId) {");
+        int finishAt = source.indexOf("private void finishVoicePhotoSave(");
         int finishEnd = source.indexOf("private void failVoicePhotoSave(", finishAt);
         assertTrue(finishAt >= 0 && finishEnd > finishAt);
         String finishBlock = source.substring(finishAt, finishEnd);
-        assertTrue("받은 JPEG 바이트를 재압축 없이 GallerySaver.saveImage 로 바로 저장",
-                finishBlock.contains("GallerySaver.saveImage(getApplicationContext(), jpeg,"));
+        assertTrue("1.0.15 — 대기 수 +1", finishBlock.contains("Prefs.addPendingOriginalPhoto(this)"));
+        assertTrue("찰칵 안내 문구", finishBlock.contains("VoicePhotoSave.snapSpeech()"));
+        assertTrue("대기 N장 상태 줄", finishBlock.contains("VoicePhotoSave.snapStatus(pending)"));
+        assertFalse("1.0.15 — 갤러리에 저장하지 않는다", finishBlock.contains("GallerySaver"));
+        assertFalse("1.0.15 — 재압축 없음(압축 자체를 하지 않는다)", finishBlock.contains(".compress("));
+        assertFalse(finishBlock.contains("createScaledBitmap"));
         assertTrue("상태 줄·대화 로그·사진 답변으로 알린다",
                 finishBlock.contains("status(line, running);")
                         && finishBlock.contains("dispatchPhotoAnswer(line);")
                         && finishBlock.contains("sessionText.appendLine(\"AI\", line);"));
-        assertTrue("Live 가 준비돼 있으면 저장 결과만 말하도록 시스템 문장을 보낸다",
+        assertTrue("Live 가 준비돼 있으면 찰칵 안내만 말하도록 시스템 문장을 보낸다",
                 finishBlock.contains("active.sendText(VoicePhotoSave.confirmationPrompt(speech));"));
         assertTrue("Live 가 없으면 TTS 로 읽어 준다", finishBlock.contains("PhotoAsk.speakText(speech);"));
         assertTrue("take_photo 도구 호출에는 실제 결과로 도구 응답",
                 finishBlock.contains("active.sendToolResponse(toolCallId, \"take_photo\","));
-        assertFalse("음성 저장 경로에 재압축이 없다", finishBlock.contains(".compress("));
-        assertFalse(finishBlock.contains("createScaledBitmap"));
 
         assertTrue("명령을 들은 차례의 모델 응답(엉뚱한 해설)은 버린다",
                 source.contains("if (voicePhotoSaveSuppress) {\n                return;\n            }\n            notePhotoLiveResponse();"));
@@ -231,20 +236,24 @@ public class VoicePhotoSaveTest {
     }
 
     @Test
-    public void takePhotoToolIsDeclaredAndRouted() throws Exception {
+    public void takePhotoToolDescriptionReflectsGlassesMemoryBehaviour() throws Exception {
         String client = readSource("src/main/java/com/kangseongsig/w630t/GeminiLiveClient.java");
         assertTrue("take_photo 도구 선언", client.contains(".put(\"name\", \"take_photo\")"));
+        assertTrue("안경 메모리에 원본으로 저장한다고 안내",
+                client.contains("안경 카메라로 사진 1장을 찍어 안경 메모리에 원본으로 저장해 두며, 저화질 BLE 썸네일은 폰 갤러리에 저장하지 않는다."));
         assertTrue("사진 내용을 묻는 말에는 look_and_answer 를 쓰라고 안내",
                 client.contains("look_and_answer 를 쓴다"));
         assertTrue("look_and_answer 도구는 그대로 유지", client.contains(".put(\"name\", \"look_and_answer\")"));
 
         String service = readSource("src/main/java/com/kangseongsig/w630t/LiveSessionService.java");
         assertTrue("take_photo 도구 호출 라우팅", service.contains("} else if (\"take_photo\".equals(name)) {"));
-        assertTrue("도구 응답은 저장이 끝난 뒤 보내도록 미룬다", service.contains("deferredResponse = true;"));
+        assertTrue("도구 응답은 촬영이 끝난 뒤 보내도록 미룬다", service.contains("deferredResponse = true;"));
         assertTrue("미룬 응답은 즉시 보내지 않는다", service.contains("if (!deferredResponse && active != null) {"));
 
         String strings = readSource("src/main/res/values/strings.xml");
-        assertTrue("음성 명령 안내에 take_photo 예시", strings.contains("\"사진 찍어 줘\", \"사진 찍어\", \"사진 한 장 찍어\", \"찰칵\" → take_photo"));
+        assertTrue("음성 명령 안내에 take_photo 예시",
+                strings.contains("\"사진 찍어 줘\", \"사진 찍어\", \"사진 한 장 찍어\", \"찰칵\" → take_photo"));
+        assertTrue("take_photo 안내에 안경 메모리 원본 저장 문구", strings.contains("안경 메모리에 원본만 찍어 두며"));
         assertTrue("시작 상태 문구", strings.contains("name=\"voice_photo_saving\""));
     }
 

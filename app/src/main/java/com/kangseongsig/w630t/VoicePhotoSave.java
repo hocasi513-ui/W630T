@@ -1,14 +1,17 @@
 package com.kangseongsig.w630t;
 
-import java.util.Locale;
-
 /**
- * 1.0.14 — "사진 찍어 줘" 같은 <b>단순 촬영·저장 음성 명령</b> 판정과 결과 문구.
+ * 1.0.14 — "사진 찍어 줘" 같은 <b>단순 촬영 음성 명령</b> 판정과 결과 문구.
  *
- * <p>물리 버튼 자동 저장({@link ShutterAutoSave})과 짝을 이룬다. 사용자가 말로
+ * <p>1.0.15 — 말로 "사진 찍어 줘" 하면 이제 저화질 BLE 썸네일(512×288, 21KB)을 갤러리에 저장하지
+ * 않고, 안경 메모리에 <b>원본만 찍어 둔다</b>({@link GlassesCamera#captureToGlassesMemory}).
+ * 찍은 장수는 "대기 N장"({@link ShutterAutoSave#pendingMessage})으로 세고, 나중에 "사진 가져와"라고
+ * 하면 {@link GlassesWifiImporter} 가 안경 Wi-Fi로 원본(600KB+)을 한꺼번에 가져온다.
+ *
+ * <p>물리 버튼 알림({@link ShutterAutoSave})과 짝을 이룬다. 사용자가 말로
  * "사진 찍어 줘"·"사진 찍어"·"사진 한 장 찍어"·"한 장 찍어 줘"·"찰칵"처럼 <b>사진 내용을 묻지 않고</b>
- * 찍어서 폰에 저장해 달라고 하면, AI에게 묻는 look_and_answer 흐름이 아니라
- * v1.0.13 의 촬영 흐름(GlassesCamera.capture)으로 1장 찍어 재압축 없이 Pictures/AirVoiceAI 에 저장한다.
+ * 찍어 달라고 하면, AI에게 묻는 look_and_answer 흐름이 아니라 v1.0.13 의 촬영 흐름
+ * (0x41 화질·셔터 명령, FreshGattState·CaptureRetry)으로 안경 메모리에 원본을 찍는다.
  *
  * <p>"사진이 뭐야", "이거 뭐야", "찍어서 물어보기", "찍어서 알려줘"처럼 사진 내용을 묻는 말은
  * 거짓으로 돌려 기존 AI 사진 질문 흐름(look_and_answer)이 그대로 맡게 한다.
@@ -29,11 +32,15 @@ public final class VoicePhotoSave {
             "지마", "지말", "안찍", "못찍", "하지마", "필요없", "싫", "안돼", "안되", "그만"
     };
 
+    /** 1.0.15 — 안경 메모리에 원본을 찍어 뒀을 때 소리로 알려 주는 문장. */
+    static final String SNAP_SPEECH =
+            "찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요.";
+
     private VoicePhotoSave() {
     }
 
     /**
-     * 최근 사용자 발화가 "사진만 찍어서 저장해 줘"라는 단순 촬영·저장 명령인지 판정한다.
+     * 최근 사용자 발화가 "사진만 찍어 달라"는 단순 촬영 명령인지 판정한다.
      *
      * <ul>
      *   <li>마지막 문장만 보고, 의문 표시({@code ?})가 있으면 거짓</li>
@@ -119,25 +126,19 @@ public final class VoicePhotoSave {
         return out.toString();
     }
 
-    /** 저장 완료를 소리로 알려 줄 짧은 문장: "사진 찍어서 저장했어요 (432KB, 3240×2448)". */
-    static String speech(int byteLength, int width, int height) {
-        String kb = ShutterAutoSave.kb(byteLength) + "KB";
-        if (width > 0 && height > 0) {
-            return "사진 찍어서 저장했어요 (" + kb + ", " + width + "×" + height + ")";
-        }
-        return "사진 찍어서 저장했어요 (" + kb + ")";
+    /** 1.0.15 — 원본을 찍어 뒀을 때 소리로 알려 줄 짧은 문장. */
+    static String snapSpeech() {
+        return SNAP_SPEECH;
     }
 
-    /** 상태 줄·대화 로그에 남기는 한 줄: 저장 문장 + 파일명 + 재압축 없음. */
-    static String statusLine(String displayName, int byteLength, int width, int height) {
-        String tail = displayName == null || displayName.trim().isEmpty()
-                ? "" : " · " + displayName.trim();
-        return "📷 " + speech(byteLength, width, height) + tail + " · 재압축 없음";
+    /** 1.0.15 — 상태 줄·대화 로그에 남기는 한 줄: 📸 안경에 원본 저장됨 (대기 N장 · "사진 가져와"로 받기) */
+    static String snapStatus(int pendingCount) {
+        return ShutterAutoSave.pendingMessage(pendingCount);
     }
 
-    /** 촬영·저장 실패 문구. */
+    /** 1.0.15 — 촬영 실패 문구. */
     static String errorMessage(String reason) {
-        String base = "사진을 찍어서 저장하지 못했어요";
+        String base = "사진을 찍지 못했어요";
         if (reason == null || reason.trim().isEmpty()) {
             return base;
         }
@@ -145,10 +146,10 @@ public final class VoicePhotoSave {
     }
 
     /**
-     * 저장이 끝난 뒤 모델이 사진 내용을 해설하지 않고 저장 결과만 짧게 말하도록 보내는 시스템 문장.
+     * 1.0.15 — 촬영이 끝난 뒤 모델이 사진 내용을 해설하지 않고 찰칵 안내만 짧게 말하도록 보내는 시스템 문장.
      */
     static String confirmationPrompt(String speech) {
-        return "[시스템] 앱이 방금 안경 카메라로 사진 1장을 찍어 폰 갤러리에 저장했습니다. "
+        return "[시스템] 앱이 방금 안경 카메라로 사진 1장을 찍어 안경 메모리에 원본으로 저장해 뒀습니다. "
                 + "사용자에게 다음 문장만 그대로 짧게 말하세요. 사진 내용은 설명하지 말고 다른 말도 덧붙이지 마세요: "
                 + speech;
     }

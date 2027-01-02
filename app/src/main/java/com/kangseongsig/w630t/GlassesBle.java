@@ -83,11 +83,20 @@ public class GlassesBle {
     }
 
     /**
-     * 1.0.14 — 물리 버튼(셔터)으로 찍은 사진 준비 알림(0x73 type 0x02)을 받는 리스너.
-     * 사진 질문 촬영용 NotifyListener 와 별개로, GlassesBle 이 직접 알림 조각을 해석해 알려 준다.
+     * 1.0.14 — 안경이 보낸 사진 알림(0x73)을 받는 리스너.
+     * 1.0.15 — 0x73 type 0x12(물리 셔터 버튼, 14B)도 함께 받도록 onPhotoNotify 를 더했다.
      */
     public interface PhotoReadyListener {
+        /** 1.0.14 — 0x73 type 0x02 사진 준비 알림(버스트 플래그). */
         void onPhotoReady(boolean burstMode);
+
+        /**
+         * 1.0.15 — 0x73 사진 알림(0x02 사진 준비 · 0x12 물리 셔터 버튼)을 종류·payload 와 함께 받는다.
+         * 기본 구현은 onPhotoReady 로 넘겨 기존 리스너가 그대로 동작한다.
+         */
+        default void onPhotoNotify(int notifyType, boolean burstMode, byte[] payload) {
+            onPhotoReady(burstMode);
+        }
     }
 
     public static final UUID SERVICE_HEYCYAN =
@@ -157,10 +166,16 @@ public class GlassesBle {
     private volatile BluetoothGattCharacteristic notifyChar;
     private volatile BluetoothGattCharacteristic writeChar;
     private volatile NotifyListener notifyListener;
-    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02)을 받는 리스너. */
+    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02 · 1.0.15 부터 0x12 포함)을 받는 리스너. */
     private volatile PhotoReadyListener photoReadyListener;
     /** 1.0.14 — 진단용: 최근 받은 비-배터리 0x73 알림 요약(최신순, 최대 5개). */
     private final ArrayDeque<String> recentNotifyEntries = new ArrayDeque<>();
+    /** 1.0.15 — 진단용: 최근 받은 0x73 type 0x12(14B)의 payload 전체 hex(최신순, 최대 3개). */
+    private final ArrayDeque<String> recentShutterPayloadHex = new ArrayDeque<>();
+    /** 1.0.15 — 진단 줄에서 0x12 payload hex 목록 앞에 붙는 꼬리표. */
+    static final String SHUTTER_HEX_PREFIX = " · 0x12 payload=";
+    /** 1.0.15 — 진단용으로 남기는 0x12 payload 최대 개수. */
+    static final int SHUTTER_HEX_MAX = 3;
     /** 1.0.14 — 진단용: 마지막 0x41 카메라 상태 보고 앞 6바이트(hex). */
     private volatile String lastCameraReportHex = "";
     private volatile boolean connected = false;
@@ -874,10 +889,10 @@ public class GlassesBle {
                 found = true;
             }
             recordNotifyDiagnostics(frame);
-            if (frame.isPhotoReadyReport()) {
+            if (frame.isShutterPhotoNotify()) {
                 PhotoReadyListener listener = photoReadyListener;
                 if (listener != null && notifyListener == null) {
-                    dispatchPhotoReady(listener, frame.isPhotoBurstMode());
+                    dispatchPhotoReady(listener, frame);
                 }
             }
         }
@@ -892,13 +907,18 @@ public class GlassesBle {
         return handleNotifyChunk(value);
     }
 
-    /** 1.0.14 — 사진 준비 알림을 메인 스레드로 전달한다. */
-    private void dispatchPhotoReady(final PhotoReadyListener listener, final boolean burstMode) {
+    /** 1.0.15 — 0x73 사진 알림(0x02 · 0x12)을 메인 스레드로 전달한다. */
+    private void dispatchPhotoReady(final PhotoReadyListener listener,
+                                    final HeyCyanProtocol.Frame frame) {
+        final int notifyType = frame.notifyType();
+        final boolean burstMode = frame.isPhotoBurstMode();
+        final byte[] payload = frame.payload == null ? new byte[0]
+                : Arrays.copyOf(frame.payload, frame.payload.length);
         handler.post(new Runnable() {
             @Override
             public void run() {
                 try {
-                    listener.onPhotoReady(burstMode);
+                    listener.onPhotoNotify(notifyType, burstMode, payload);
                 } catch (Exception e) {
                     Log.w(TAG, "photo ready listener failed", e);
                 }
@@ -927,16 +947,39 @@ public class GlassesBle {
             return; // 배터리(0x73 type 5)는 주기적으로 오므로 진단 목록에서 뺀다.
         }
         int type = frame.payload[0] & 0xFF;
+        String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         String entry = "0x" + String.format(Locale.US, "%02X", type) + "("
-                + frame.payload.length + "B) "
-                + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+                + frame.payload.length + "B) " + time;
         synchronized (recentNotifyEntries) {
             recentNotifyEntries.addFirst(entry);
             while (recentNotifyEntries.size() > 5) {
                 recentNotifyEntries.removeLast();
             }
         }
+        if (type == HeyCyanProtocol.NOTIFY_SHUTTER_BUTTON) {
+            // 1.0.15 — 물리 버튼 알림 0x12 의 payload 전체를 그대로 남겨 다음 실기기 테스트에서
+            // 어떤 바이트가 들어 있는지 확인할 수 있게 한다(최신 3개).
+            String hexEntry = time + "=" + fullHex(frame.payload);
+            synchronized (recentShutterPayloadHex) {
+                recentShutterPayloadHex.addFirst(hexEntry);
+                while (recentShutterPayloadHex.size() > SHUTTER_HEX_MAX) {
+                    recentShutterPayloadHex.removeLast();
+                }
+            }
+        }
         Log.i(TAG, "0x73 notify type=" + entry);
+    }
+
+    /** payload 전체를 공백 없는 대문자 16진수로 바꾼다(진단용, 0x12 는 14바이트라 짧다). */
+    static String fullHex(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return "(없음)";
+        }
+        StringBuilder builder = new StringBuilder(payload.length * 2);
+        for (byte b : payload) {
+            builder.append(String.format(Locale.US, "%02X", b & 0xFF));
+        }
+        return builder.toString();
     }
 
     /** 1.0.14 — 진단용: 최근 받은 비-배터리 0x73 알림(최신순 최대 5개)과 마지막 0x41 카메라 보고. */
@@ -959,6 +1002,20 @@ public class GlassesBle {
         String report = lastCameraReportHex;
         builder.append(" · 최근 0x41=").append(
                 report == null || report.isEmpty() || "없음".equals(report) ? "없음" : report);
+        // 1.0.15 — 0x12(물리 버튼) payload 전체 hex (최신 3개). 0x12 가 없으면 붙이지 않는다.
+        synchronized (recentShutterPayloadHex) {
+            if (!recentShutterPayloadHex.isEmpty()) {
+                builder.append(SHUTTER_HEX_PREFIX);
+                boolean first = true;
+                for (String hexEntry : recentShutterPayloadHex) {
+                    if (!first) {
+                        builder.append(", ");
+                    }
+                    builder.append(hexEntry);
+                    first = false;
+                }
+            }
+        }
         return builder.toString();
     }
 

@@ -37,6 +37,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity implements LiveSessionService.Listener, GlassesBle.Listener {
 
@@ -90,6 +91,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     private TextView wifiImportStatusText;
     private boolean pendingWifiImport = false;
     private boolean pendingWifiClear = false;
+    /** 1.0.15 — 지금 Wi-Fi 작업이 '안경 메모리 비우기'인지(onDone 에서 원본 대기 수를 0으로). */
+    private boolean clearingGlassesStarted = false;
     /** 0.8.8 — 권한을 허용한 뒤 대기 중 사진→라이브 대화를 바로 이어서 시작하기 위한 표시. */
     private boolean pendingPhotoLive = false;
 
@@ -1434,6 +1437,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     }
 
     private void startWifiImport() {
+        clearingGlassesStarted = false;
         if (wifiImportButton != null) {
             wifiImportButton.setEnabled(true);
             wifiImportButton.setText(R.string.main_wifi_import_cancel);
@@ -1507,8 +1511,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         if (wifiImportStatusText != null) {
             wifiImportStatusText.setText(R.string.wifi_clear_stage_connect);
         }
+        clearingGlassesStarted = true;
         boolean started = GlassesWifiImporter.startClear(this, wifiImportListener);
         if (!started) {
+            clearingGlassesStarted = false;
             updateWifiImportUi();
         }
     }
@@ -1563,6 +1569,16 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            // 1.0.15 — 가져오기·비우기가 끝나면 원본 대기 수를 맞춘다.
+                            if (clearingGlassesStarted) {
+                                clearingGlassesStarted = false;
+                                Prefs.setPendingOriginalPhotos(MainActivity.this, 0);
+                            } else if (failed == 0) {
+                                Prefs.setPendingOriginalPhotos(MainActivity.this, 0);
+                            } else if (saved > 0) {
+                                Prefs.setPendingOriginalPhotos(MainActivity.this,
+                                        Math.max(0, Prefs.pendingOriginalPhotos(MainActivity.this) - saved));
+                            }
                             if (wifiImportStatusText != null) {
                                 wifiImportStatusText.setText(message);
                             }
@@ -1583,6 +1599,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            clearingGlassesStarted = false;
                             if (wifiImportStatusText != null) {
                                 wifiImportStatusText.setText(message);
                             }
@@ -1675,98 +1692,61 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
     }
 
-    // ---- 1.0.14 — 물리 버튼 자동 저장(0x73 type 0x02 → 0xFD 수신 → Pictures/AirVoiceAI) ----
+    // ---- 1.0.15 — 물리 버튼 0x73(0x02·0x12) → 안경 메모리 원본 카운트(저화질 BLE 썸네일 저장 안 함) ----
 
-    /** 안경이 물리 버튼으로 찍어 보낸 사진 준비 알림(0x73 type 0x02)을 받는다. */
+    /** 안경이 물리 버튼 등으로 보낸 사진 알림(0x73 type 0x02 또는 0x12)을 받는다. */
     private final GlassesBle.PhotoReadyListener shutterPhotoReadyListener =
             new GlassesBle.PhotoReadyListener() {
                 @Override
                 public void onPhotoReady(final boolean burstMode) {
+                    onPhotoNotify(HeyCyanProtocol.NOTIFY_PHOTO_READY, burstMode, null);
+                }
+
+                @Override
+                public void onPhotoNotify(final int notifyType, final boolean burstMode,
+                                          final byte[] payload) {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            onShutterPhotoReady(burstMode);
+                            onShutterPhotoReady(notifyType, payload);
                         }
                     });
                 }
             };
 
     /**
-     * 물리 버튼으로 찍은 사진을 지금 받아도 되는지 판단하고, 되면 촬영 명령 없이 0xFD 로 받는다.
-     * 토글 OFF·사진 질문 촬영 중·촬영 직후 쿨다운·중복 알림 창에서는 아무것도 하지 않는다.
+     * 안경 메모리에 원본이 찍혔다는 0x73 알림(0x02 또는 0x12)을 지금 셀지 판단하고,
+     * 세면 "대기 N장"을 +1 하고 상태 줄·토스트로 가볍게 알린다.
+     *
+     * <p>1.0.15 — BLE 0xFD 는 512×288(21KB) 썸네일뿐이라 갤러리에 저장하지 않는다. 원본은
+     * 나중에 "사진 가져와"(또는 메인 화면 [📶 안경 사진 가져오기])로 안경 Wi-Fi 가져오기로 받는다.
+     * 토글 OFF·앱 촬영 중·Wi-Fi 가져오기 중·앱 촬영 직후 3초·1.5초 중복 알림 창에서는 세지 않는다.
      */
-    void onShutterPhotoReady(final boolean burstMode) {
+    void onShutterPhotoReady(final int notifyType, final byte[] payload) {
         long now = SystemClock.elapsedRealtime();
         boolean enabled = Prefs.shutterAutoSave(this);
         boolean cameraBusy = GlassesCamera.isBusy();
         boolean wifiBusy = GlassesWifiImporter.isBusy();
         long lastCaptureAt = GlassesCamera.lastCaptureFinishedAt();
-        boolean start = ShutterAutoSave.shouldStart(enabled, cameraBusy, wifiBusy,
+        boolean accepted = ShutterAutoSave.shouldCountNotify(enabled, cameraBusy, wifiBusy,
                 lastCaptureAt, lastShutterAutoSaveAtMs, now);
-        if (!start) {
-            Log.i(TAG, "shutter 0x73 ignored: enabled=" + enabled + " cameraBusy=" + cameraBusy
+        if (!accepted) {
+            Log.i(TAG, "shutter 0x73 ignored: type=0x" + String.format(Locale.US, "%02X", notifyType)
+                    + " enabled=" + enabled + " cameraBusy=" + cameraBusy
                     + " wifiBusy=" + wifiBusy + " lastCaptureAt=" + lastCaptureAt
-                    + " lastAutoSaveAt=" + lastShutterAutoSaveAtMs + " now=" + now);
+                    + " lastNotifyAt=" + lastShutterAutoSaveAtMs + " now=" + now);
             return;
         }
-        boolean started = GlassesCamera.importShutterPhoto(this, burstMode,
-                shutterStage, shutterCallback);
-        if (started) {
-            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
-        }
-        Log.i(TAG, "shutter 0x73 → auto import started=" + started + " burst=" + burstMode);
+        lastShutterAutoSaveAtMs = now;
+        int pending = Prefs.addPendingOriginalPhoto(this);
+        String message = ShutterAutoSave.pendingMessage(pending);
+        Log.i(TAG, "shutter 0x73 type=0x" + String.format(Locale.US, "%02X", notifyType)
+                + " " + (payload == null ? "" : GlassesBle.fullHex(payload))
+                + " → " + message);
+        showShutterResult(message);
     }
 
-    /** 물리 버튼 자동 저장 진행 문구(사진 질문의 1/4·3/4 문구와 별도). */
-    private final GlassesCamera.Stage shutterStage = new GlassesCamera.Stage() {
-        @Override
-        public void onStage(final int step, final String text, final int percent) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    if (photoStageText != null) {
-                        photoStageText.setVisibility(View.VISIBLE);
-                        photoStageText.setText(text);
-                    }
-                }
-            });
-        }
-    };
-
-    /** 물리 버튼으로 받은 JPEG 를 재압축 없이 그대로 갤러리에 저장하고 결과를 보여 준다. */
-    private final GlassesCamera.Callback shutterCallback = new GlassesCamera.Callback() {
-        @Override
-        public void onPhoto(final byte[] jpeg) {
-            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
-            String message;
-            if (jpeg == null || jpeg.length == 0) {
-                message = ShutterAutoSave.errorMessage("사진 내용이 비었습니다");
-            } else {
-                GallerySaver.Result saved = GallerySaver.saveImage(
-                        getApplicationContext(), jpeg, System.currentTimeMillis());
-                if (saved.saved) {
-                    int[] bounds = ShutterAutoSave.jpegBounds(jpeg);
-                    message = ShutterAutoSave.resultMessage(saved.displayName, jpeg.length,
-                            bounds[0], bounds[1]);
-                    Log.i(TAG, message);
-                } else {
-                    message = ShutterAutoSave.errorMessage(saved.error);
-                    Log.w(TAG, message);
-                }
-            }
-            showShutterResult(message);
-        }
-
-        @Override
-        public void onError(final String error) {
-            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
-            String message = ShutterAutoSave.errorMessage(error);
-            Log.w(TAG, message + " · " + (glassesBle == null ? "" : glassesBle.recentNotifySummary()));
-            showShutterResult(message);
-        }
-    };
-
-    /** 자동 저장 결과를 토스트와 상태 줄에 함께 보여 준다(실기기에서 KB·해상도 바로 확인용). */
+    /** 원본 대기 안내를 토스트와 상태 줄에 가볍게 보여 준다. */
     private void showShutterResult(final String message) {
         runOnUiThread(new Runnable() {
             @Override
@@ -1775,7 +1755,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
                     photoStageText.setVisibility(View.VISIBLE);
                     photoStageText.setText(message);
                 }
-                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
             }
         });
     }

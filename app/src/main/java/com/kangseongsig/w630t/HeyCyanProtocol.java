@@ -30,6 +30,11 @@ public final class HeyCyanProtocol {
     public static final int CMD_DEVICE_NOTIFY = 0x73;
     /** 0.9.19 — 0x73 알림 type 0x02: 사진 준비 완료(Prism Pro W1/C0998m 의 b9 == 2). */
     public static final int NOTIFY_PHOTO_READY = 0x02;
+    /**
+     * 1.0.15 — 0x73 알림 type 0x12(14바이트): 안경의 물리 셔터 버튼으로 원본을 찍어 안경 메모리에
+     * 저장했을 때 오는 알림. 실기기 v1.0.14 진단에서 버튼을 누른 시각마다 0x12(14B)가 확인됐다.
+     */
+    public static final int NOTIFY_SHUTTER_BUTTON = 0x12;
     /** 1.0.2 — 0x73 알림 type 0x05: 배터리 잔량(payload[1]) + 충전 여부(payload[2]). */
     public static final int NOTIFY_BATTERY = 0x05;
     /** 1.0.2 — 배터리 조회/응답 opcode 0x42(벤더 SDK ACTION_GLASSES_BATTERY, syncBattery). */
@@ -176,6 +181,32 @@ public final class HeyCyanProtocol {
         public boolean isPhotoReadyReport() {
             return opcode == CMD_DEVICE_NOTIFY && payload != null && payload.length >= 1
                     && (payload[0] & 0xFF) == NOTIFY_PHOTO_READY;
+        }
+
+        /**
+         * 1.0.15 — 0x73 type 0x12(14B) 물리 셔터 버튼 촬영 알림인지. 안경이 물리 버튼으로 원본을
+         * 찍어 메모리에 저장했을 때 온다.
+         */
+        public boolean isShutterButtonPhotoReport() {
+            return opcode == CMD_DEVICE_NOTIFY && payload != null && payload.length >= 1
+                    && (payload[0] & 0xFF) == NOTIFY_SHUTTER_BUTTON;
+        }
+
+        /**
+         * 1.0.15 — 물리 버튼 촬영 알림(0x73 type 0x02 또는 0x12)인지. 0x02(사진 준비)와
+         * 0x12(물리 버튼) 둘 다 '안경 메모리에 원본이 찍혔다'는 신호로 본다.
+         * 사진 질문 촬영의 준비 판정({@link #isPhotoReadyReport()})은 0x02 그대로 둔다.
+         */
+        public boolean isShutterPhotoNotify() {
+            return isPhotoReadyReport() || isShutterButtonPhotoReport();
+        }
+
+        /** 0x73 알림 종류(payload[0]). 0x73 이 아니거나 payload 가 비면 -1. */
+        public int notifyType() {
+            if (opcode != CMD_DEVICE_NOTIFY || payload == null || payload.length < 1) {
+                return -1;
+            }
+            return payload[0] & 0xFF;
         }
 
         /**

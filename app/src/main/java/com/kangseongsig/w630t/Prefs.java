@@ -402,8 +402,8 @@ public final class Prefs {
     }
 
     /**
-     * 1.0.14 — 안경 물리 셔터 버튼으로 찍은 사진을 0x73(사진 준비) 알림을 보고 자동으로 받아
-     * 갤러리(Pictures/AirVoiceAI)에 재압축 없이 저장한다. 기본값 켜짐.
+     * 1.0.14 — 안경 물리 셔터 버튼(0x73) 알림을 보고 안경 메모리의 원본 사진을 세어 준다.
+     * 1.0.15 — 저화질 BLE 썸네일은 갤러리에 저장하지 않고 "대기 N장" 카운트만 올린다. 기본값 켜짐.
      */
     public static boolean shutterAutoSave(Context context) {
         return get(context).getBoolean("shutter_auto_save", true);
@@ -411,6 +411,26 @@ public final class Prefs {
 
     public static void setShutterAutoSave(Context context, boolean value) {
         get(context).edit().putBoolean("shutter_auto_save", value).apply();
+    }
+
+    /**
+     * 1.0.15 — 안경 메모리에 원본이 찍혔지만 아직 폰으로 가져오지 않은 사진 수("대기 N장").
+     * 물리 버튼 0x73(0x02·0x12) 알림이나 음성 "사진 찍어 줘" 촬영이 성공할 때마다 +1,
+     * 안경 Wi-Fi 가져오기·비우기가 성공하면 0으로 돌아간다.
+     */
+    public static int pendingOriginalPhotos(Context context) {
+        return Math.max(0, get(context).getInt("pending_original_photos", 0));
+    }
+
+    public static void setPendingOriginalPhotos(Context context, int count) {
+        get(context).edit().putInt("pending_original_photos", Math.max(0, count)).apply();
+    }
+
+    /** 원본 대기 수를 +1 하고 새 값을 돌려준다. */
+    public static int addPendingOriginalPhoto(Context context) {
+        int next = pendingOriginalPhotos(context) + 1;
+        setPendingOriginalPhotos(context, next);
+        return next;
     }
 
     /**

@@ -1156,18 +1156,50 @@ public class LiveSessionService extends Service {
         return !playbackMode && prefVoiceCommands;
     }
 
+    /** 1.0.15 — 한국어 고정 음성 규칙이 이미 프롬프트에 들어 있는지 가리는 표시. */
+    static final String VOICE_LOCK_MARKER = "한국어 발음으로 최우선 해석";
+
+    /**
+     * 1.0.15 — 자유(preset 0)·운전(preset 2) 모드에만 붙이는 한국어 고정 음성 규칙.
+     * 통역(1)·동시통역·동영상 소리 번역(playbackMode)에는 절대 넣지 않는다.
+     */
+    static String koreanVoiceLockPrompt(Context context, boolean playbackMode, int preset) {
+        if (playbackMode) {
+            return "";
+        }
+        if (preset != 0 && preset != 2) {
+            return "";
+        }
+        return context.getString(R.string.prompt_korean_voice_lock);
+    }
+
+    /** 자유·운전 모드 프롬프트 끝에 한국어 고정 음성 규칙을 붙인다(이미 있으면 그대로). */
+    static String withKoreanVoiceLock(Context context, boolean playbackMode, int preset,
+                                      String base) {
+        String rule = koreanVoiceLockPrompt(context, playbackMode, preset);
+        if (rule == null || rule.isEmpty() || base == null) {
+            return base;
+        }
+        if (base.contains(VOICE_LOCK_MARKER)) {
+            return base;
+        }
+        return base + "\n\n" + rule;
+    }
+
     /** 1.0.7 — 세션 시스템 프롬프트. 재생 모드면 동영상 소리 전용 + 동시통역 규칙을 재사용한다. */
     static String sessionPrompt(Context context, boolean playbackMode, int preset) {
         if (playbackMode) {
             return playbackPrompt(context);
         }
+        String base;
         if (preset == 1) {
-            return Prefs.interpSimultaneous(context) ? simultaneousPrompt(context) : interpreterPrompt(context);
+            base = Prefs.interpSimultaneous(context) ? simultaneousPrompt(context) : interpreterPrompt(context);
+        } else if (preset == 2) {
+            base = context.getString(R.string.preset_prompt_drive);
+        } else {
+            base = Prefs.systemPrompt(context);
         }
-        if (preset == 2) {
-            return context.getString(R.string.preset_prompt_drive);
-        }
-        return Prefs.systemPrompt(context);
+        return withKoreanVoiceLock(context, false, preset, base);
     }
 
     /**
@@ -1695,18 +1727,6 @@ public class LiveSessionService extends Service {
         });
     }
 
-    private String promptForPreset(int preset) {
-        switch (preset) {
-            case 1:
-                // 1.0.6 — 동시통역(듣기 전용)이면 전용 프롬프트, 아니면 기존 대면 양방향 프롬프트.
-                return simultaneousMode ? simultaneousPrompt(this) : interpreterPrompt(this);
-            case 2:
-                return getString(R.string.preset_prompt_drive);
-            default:
-                return getString(R.string.preset_prompt_free);
-        }
-    }
-
     /**
      * 0.7.6 — 통역 시스템 프롬프트. 기본 통역 규칙 뒤에 지금 고른 상대방 언어 규칙
      * ({@link InterpLanguage#promptRule})을 붙인다. 기기 없이 시험할 수 있게 분리했다.
@@ -1738,7 +1758,8 @@ public class LiveSessionService extends Service {
             // 1.0.7 — 📺 동영상 소리 번역: 동영상 소리 전용 + 동시통역 규칙.
             base = sessionPrompt(this, true, preset);
         } else {
-            base = (preset == 0) ? Prefs.systemPrompt(this) : promptForPreset(preset);
+            // 1.0.15 — 자유·운전 모드에는 한국어 고정 음성 규칙(prompt_korean_voice_lock)이 붙는다.
+            base = sessionPrompt(this, false, preset);
         }
         if (toolsForSession(playbackMode, Prefs.voiceCommands(this))) {
             base = base + "\n\n" + getString(R.string.prompt_voice_commands);
@@ -2891,9 +2912,17 @@ public class LiveSessionService extends Service {
                         String question = args.optString("question", "").trim();
                         result = askPhoto(question) ? "ok" : "busy";
                     } else if ("take_photo".equals(name)) {
-                        // 1.0.14 — 사진만 찍어서 저장: 저장이 끝난 뒤 실제 용량·해상도로 도구 응답을 보낸다.
+                        // 1.0.15 — 사진만 찍어 안경 메모리에 원본으로 둔다(저화질 BLE 썸네일 저장 안 함).
+                        // 촬영이 끝난 뒤 실제 결과(대기 N장)로 도구 응답을 보낸다.
                         if (startVoicePhotoSave(id)) {
                             deferredResponse = true;
+                        } else {
+                            result = "busy";
+                        }
+                    } else if ("import_glasses_photos".equals(name)) {
+                        // 1.0.15 — 안경 Wi-Fi로 원본 일괄 가져오기(끝나면 앱이 결과를 음성으로 알림).
+                        if (startVoicePhotoImport()) {
+                            result = "started: 안경 Wi-Fi로 사진 원본을 가져오는 중입니다. 결과는 끝나면 앱이 알려 줍니다. 사용자에게는 짧게 '가져오는 중이에요'라고만 말하세요.";
                         } else {
                             result = "busy";
                         }
@@ -3095,16 +3124,20 @@ public class LiveSessionService extends Service {
         }
     };
 
-    // ---- 1.0.14: "사진 찍어 줘" — 말로 찍어서 Pictures/AirVoiceAI 에 원본 그대로 저장 ----
+    // ---- 1.0.15: "사진 찍어 줘" — 안경 메모리에 원본만 찰칵(저화질 BLE 썸네일 저장 안 함) ----
 
     /**
-     * 1.0.14 — "사진 찍어 줘"·"사진 찍어"·"사진 한 장 찍어"·"찰칵" 같은 단순 촬영·저장 명령을 받았을 때:
-     * v1.0.13 의 안정적인 촬영 흐름(GlassesCamera.capture: 쿨다운·FreshGattState·CaptureRetry)을 그대로 써서
-     * 안경으로 1장 찍어 받은 JPEG 를 재압축 없이 Pictures/AirVoiceAI 에 저장하고,
-     * 저장 결과만 "사진 찍어서 저장했어요 (XXXKB, W×H)" 로 짧게 알린다.
+     * 1.0.15 — "사진 찍어 줘"·"사진 찍어"·"사진 한 장 찍어"·"찰칵" 같은 단순 촬영 명령을 받았을 때:
+     * v1.0.13 의 안정적인 촬영 흐름(GlassesCamera.captureToGlassesMemory: 쿨다운·FreshGattState·CaptureRetry)으로
+     * 0x41 화질·셔터 명령만 보내 안경 메모리에 원본을 찍게 한다. BLE 0xFD 썸네일(512×288, 21KB)은
+     * 받지도 저장하지도 않는다.
      *
-     * <p>이 명령을 들은 차례의 모델 응답(엉뚱한 해설·헛도구 호출)은 저장이 끝날 때까지 버리고,
-     * 촬영 중에는 GlassesCamera.BUSY·쿨다운이 물리 버튼 0x73 자동 저장도 막는다(같은 가드).
+     * <p>성공하면 원본 대기 수(Prefs.pendingOriginalPhotos)를 +1 하고
+     * "찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요." 를
+     * 상태 줄·대화 로그·음성(Live sendText, 미준비 시 TTS)으로 짧게 알린다.
+     *
+     * <p>이 명령을 들은 차례의 모델 응답(엉뚱한 해설·헛도구 호출)은 촬영이 끝날 때까지 버리고,
+     * 촬영 중에는 GlassesCamera.BUSY·쿨다운이 물리 버튼 0x73 카운트도 막는다(같은 가드).
      *
      * @param toolCallId take_photo 도구 호출로 시작된 것이면 그 호출 id(아니면 null)
      * @return 촬영을 시작했으면 true
@@ -3118,7 +3151,7 @@ public class LiveSessionService extends Service {
             notifyError(getString(R.string.wifi_import_busy_photo));
             return false;
         }
-        // 명령을 들은 차례의 모델 응답은 저장이 끝날 때까지 버린다(엉뚱한 해설·헛도구 호출 방지).
+        // 명령을 들은 차례의 모델 응답은 촬영이 끝날 때까지 버린다(엉뚱한 해설·헛도구 호출 방지).
         voicePhotoSaveSuppress = true;
         main.removeCallbacks(clearVoicePhotoSaveSuppress);
         main.postDelayed(clearVoicePhotoSaveSuppress, VOICE_PHOTO_SAVE_SUPPRESS_MAX_MS);
@@ -3128,7 +3161,7 @@ public class LiveSessionService extends Service {
         updateNotificationText(startText);
         dispatchPhotoStage(1, startText, 10);
 
-        boolean started = GlassesCamera.capture(this, Prefs.photoQuality(this),
+        boolean started = GlassesCamera.captureToGlassesMemory(this, Prefs.photoQuality(this),
                 new GlassesCamera.Stage() {
                     @Override
                     public void onStage(int step, String text, int percent) {
@@ -3137,10 +3170,10 @@ public class LiveSessionService extends Service {
                         dispatchPhotoStage(step, text, percent);
                     }
                 },
-                new GlassesCamera.Callback() {
+                new GlassesCamera.ShutterOnlyCallback() {
                     @Override
-                    public void onPhoto(final byte[] jpeg) {
-                        finishVoicePhotoSave(jpeg, toolCallId);
+                    public void onDone(final boolean confirmed) {
+                        finishVoicePhotoSave(confirmed, toolCallId);
                     }
 
                     @Override
@@ -3161,25 +3194,14 @@ public class LiveSessionService extends Service {
     }
 
     /**
-     * 1.0.14 — "사진 찍어 줘" 촬영이 끝났다: 받은 JPEG 를 재인코딩·리사이징 없이 그대로 저장하고
-     * 상태 줄·대화 로그·음성으로 저장 결과만 짧게 알린다.
+     * 1.0.15 — "사진 찍어 줘" 촬영이 끝났다: 안경 메모리에 원본이 찍혔으니 대기 수를 +1 하고
+     * 찰칵 안내만 짧게 알린다(갤러리 저장 없음).
      */
-    private void finishVoicePhotoSave(final byte[] jpeg, final String toolCallId) {
-        if (jpeg == null || jpeg.length == 0) {
-            failVoicePhotoSave("사진 내용이 비었습니다", toolCallId);
-            return;
-        }
-        GallerySaver.Result saved = GallerySaver.saveImage(getApplicationContext(), jpeg,
-                System.currentTimeMillis());
-        if (!saved.saved) {
-            failVoicePhotoSave(saved.error, toolCallId);
-            return;
-        }
-        int[] bounds = ShutterAutoSave.jpegBounds(jpeg);
-        final String speech = VoicePhotoSave.speech(jpeg.length, bounds[0], bounds[1]);
-        final String line = VoicePhotoSave.statusLine(saved.displayName, jpeg.length,
-                bounds[0], bounds[1]);
-        Log.i(TAG, "voice photo saved: " + line);
+    private void finishVoicePhotoSave(final boolean confirmed, final String toolCallId) {
+        final int pending = Prefs.addPendingOriginalPhoto(this);
+        final String speech = VoicePhotoSave.snapSpeech();
+        final String line = VoicePhotoSave.snapStatus(pending);
+        Log.i(TAG, "voice photo snap: confirmed=" + confirmed + " · " + line);
         main.post(new Runnable() {
             @Override
             public void run() {
@@ -3192,8 +3214,9 @@ public class LiveSessionService extends Service {
                 GeminiLiveClient active = activeClient();
                 if (toolCallId != null && active != null) {
                     active.sendToolResponse(toolCallId, "take_photo",
-                            "saved: " + speech + " · " + line
-                                    + ". 사용자에게 방금 저장한 결과만 짧게 말하고 사진 내용은 설명하지 마세요.");
+                            "snapped: " + speech + " · " + line
+                                    + ". 안경 메모리에 원본을 찍어 뒀고 폰 갤러리에는 아직 저장하지 않았습니다. "
+                                    + "사용자에게 이 문장만 짧게 말하세요.");
                     return;
                 }
                 if (active != null && active.isReady()) {
@@ -3205,7 +3228,7 @@ public class LiveSessionService extends Service {
         });
     }
 
-    /** 1.0.14 — "사진 찍어 줘" 촬영·저장 실패: 잠금을 풀고 오류를 알린다. */
+    /** 1.0.15 — "사진 찍어 줘" 촬영 실패: 잠금을 풀고 오류를 알린다. */
     private void failVoicePhotoSave(final String reason, final String toolCallId) {
         final String message = VoicePhotoSave.errorMessage(reason);
         Log.w(TAG, "voice photo save failed: " + message);
@@ -3220,6 +3243,130 @@ public class LiveSessionService extends Service {
                 }
             }
         });
+    }
+
+    // ---- 1.0.15: "사진 가져와" — 안경 Wi-Fi로 원본 일괄 가져오기(GlassesWifiImporter 재사용) ----
+
+    /**
+     * 1.0.15 — 대화 중 "사진 가져와"·"원본 가져와"·"안경 사진 가져와" 같은 명령을 받았을 때
+     * 메인 화면 [📶 안경 사진 가져오기] 버튼과 같은 GlassesWifiImporter 경로로 안경 Wi-Fi 핫스팟에
+     * 붙어 원본(600KB+)을 Pictures/AirVoiceAI 에 일괄 저장한다. 설정 "가져온 뒤 안경 메모리 비우기"가
+     * 켜져 있으면 GlassesWifiImporter 가 모두 저장된 뒤 안경 메모리를 비운다.
+     *
+     * <p>끝나면 성공/실패 장수와 메모리 비우기 여부를 상태 줄·대화 로그·음성(Live sendText, 미준비 시
+     * TTS)으로 짧게 알리고, 성공 시 원본 대기 수를 0 으로 돌린다.
+     *
+     * @return 가져오기를 시작했으면 true(이미 하고 있거나 사진 촬영 중이면 false)
+     */
+    boolean startVoicePhotoImport() {
+        if (GlassesCamera.isBusy()) {
+            notifyError(getString(R.string.wifi_import_busy_photo));
+            return false;
+        }
+        if (GlassesWifiImporter.isBusy()) {
+            Log.i(TAG, "voice photo import ignored: importer busy");
+            return false;
+        }
+        String name = Prefs.glassesName(this);
+        String address = Prefs.glassesAddress(this);
+        if ((address == null || address.isEmpty()) && (name == null || name.isEmpty())) {
+            notifyError(getString(R.string.wifi_import_no_glasses));
+            return false;
+        }
+        final String startText = VoicePhotoImport.START_STATUS;
+        status(startText, running);
+        if (running) {
+            updateNotificationText(startText);
+        }
+        dispatchPhotoStage(1, startText, 10);
+        boolean started = GlassesWifiImporter.start(this, new GlassesWifiImporter.Listener() {
+            @Override
+            public void onStage(final String text, final int percent) {
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        status(text, running);
+                        if (running) {
+                            updateNotificationText(text);
+                        }
+                        dispatchPhotoStage(2, text, percent);
+                    }
+                });
+            }
+
+            @Override
+            public void onDone(int saved, int failed, int skipped, String message) {
+                finishVoicePhotoImport(saved, failed, skipped, message);
+            }
+
+            @Override
+            public void onError(String message) {
+                failVoicePhotoImport(message);
+            }
+        });
+        if (!started) {
+            Log.i(TAG, "voice photo import not started");
+        }
+        return started;
+    }
+
+    /** 1.0.15 — 음성 원본 가져오기 완료: 대기 수를 맞추고 결과를 짧게 알린다. */
+    private void finishVoicePhotoImport(final int saved, final int failed, final int skipped,
+                                        final String message) {
+        // 성공(실패 0)이면 대기 수를 0으로, 일부 실패면 저장한 장수만큼 줄인다.
+        if (failed == 0) {
+            Prefs.setPendingOriginalPhotos(this, 0);
+        } else if (saved > 0) {
+            Prefs.setPendingOriginalPhotos(this,
+                    Math.max(0, Prefs.pendingOriginalPhotos(this) - saved));
+        }
+        final String speech = VoicePhotoImport.doneSpeech(saved, failed, skipped, message);
+        final String line = VoicePhotoImport.statusLine(message);
+        Log.i(TAG, "voice photo import done: saved=" + saved + " failed=" + failed
+                + " skipped=" + skipped + " · " + line);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                status(line, running);
+                if (running) {
+                    updateNotificationText(line);
+                }
+                sessionText.appendLine("AI", line);
+                dispatchPhotoAnswer(line);
+                dispatchPhotoStage(4, line, 100);
+                announceVoiceImport(speech);
+            }
+        });
+    }
+
+    /** 1.0.15 — 음성 원본 가져오기 실패: 상태 줄·대화 로그·음성으로 알린다. */
+    private void failVoicePhotoImport(final String message) {
+        final String speech = VoicePhotoImport.errorSpeech(message);
+        final String line = VoicePhotoImport.statusLine(speech);
+        Log.w(TAG, "voice photo import failed: " + line);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                notifyError(speech);
+                status(line, running);
+                if (running) {
+                    updateNotificationText(line);
+                }
+                sessionText.appendLine("AI", line);
+                dispatchPhotoStage(4, line, 100);
+                announceVoiceImport(speech);
+            }
+        });
+    }
+
+    /** 1.0.15 — 가져오기 결과를 Live 가 준비돼 있으면 짧게 말하게 하고, 아니면 TTS 로 읽는다. */
+    private void announceVoiceImport(String speech) {
+        GeminiLiveClient active = activeClient();
+        if (active != null && active.isReady()) {
+            active.sendText(VoicePhotoImport.confirmationPrompt(speech));
+        } else {
+            PhotoAsk.speakText(speech);
+        }
     }
 
     // ---- 0.8.8: 대기 중 [📸 찍어서 물어보기] → Gemini Live 대화 이어 가기 ----
@@ -3919,6 +4066,14 @@ public class LiveSessionService extends Service {
                     && (VoicePhotoSave.isSimplePhotoSaveCommand(text)
                     || VoicePhotoSave.isSimplePhotoSaveCommand(recentTranscriptForGuard()))) {
                 startVoicePhotoSave(null);
+            }
+            // 1.0.15 — "사진 가져와" 같은 원본 일괄 가져오기 명령이면 안경 Wi-Fi 가져오기를 시작한다.
+            // 묻기·찍기·지우기("사진 보여줘"·"사진 찍어"·"사진 지워")는 VoicePhotoImport 가 거른다.
+            if (!playbackMode && !interpreterMode && !simultaneousMode
+                    && Prefs.voiceCommands(LiveSessionService.this)
+                    && (VoicePhotoImport.isPhotoImportCommand(text)
+                    || VoicePhotoImport.isPhotoImportCommand(recentTranscriptForGuard()))) {
+                startVoicePhotoImport();
             }
             // 0.9.10 — 사용자 발화가 시작되면 열려 있던 AI 줄은 닫는다(다음 AI 출력은 새 "AI: " 줄).
             sessionText.appendLine("나", text);
