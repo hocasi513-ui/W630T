@@ -281,6 +281,21 @@ public class LiveSessionService extends Service {
     /** 모드를 바꿔 새 세션을 열었을 때, 연결되면 한 번 보낼 안내 문장. */
     private volatile String pendingModeNotice = null;
 
+    // ---- 1.0.14: "사진 찍어 줘" — 말로 찍어서 폰에 원본 그대로 저장 ----
+    /**
+     * 1.0.14 — "사진 찍어 줘" 로컬 명령을 처리하는 동안 그 차례의 모델 응답(엉뚱한 해설·헛도구 호출)을
+     * 버린다. 저장이 끝나면 풀고 저장 결과만 짧게 말하게 한다.
+     */
+    private volatile boolean voicePhotoSaveSuppress = false;
+    /** 1.0.14 — 저장이 끝나지 않아도 이 시간이 지나면 모델 응답 잠금을 풀어 둔다(ms). */
+    static final long VOICE_PHOTO_SAVE_SUPPRESS_MAX_MS = 45_000L;
+    private final Runnable clearVoicePhotoSaveSuppress = new Runnable() {
+        @Override
+        public void run() {
+            voicePhotoSaveSuppress = false;
+        }
+    };
+
     // ---- 0.7.2: 대화 중 마이크 진단 ----
     /** Gemini 세션이 "대화 중"(setupComplete) 상태인지. */
     private volatile boolean sessionReady = false;
@@ -2108,6 +2123,9 @@ public class LiveSessionService extends Service {
         // 1.0.10 — 새 세션·모드 전환·세션 종료 때 메타 문구 필터 상태도 비운다.
         dropMetaHeldAudio();
         metaReplyGuard.reset();
+        // 1.0.14 — 새 세션·종료 때 "사진 찍어 줘" 응답 잠금도 비운다.
+        voicePhotoSaveSuppress = false;
+        main.removeCallbacks(clearVoicePhotoSaveSuppress);
     }
 
     // ---- 0.9.6: 엉뚱한 모드 전환 차단 + 예전 클라이언트 콜백 무시 ----
@@ -2852,6 +2870,7 @@ public class LiveSessionService extends Service {
             public void run() {
                 String result = "ok";
                 Runnable afterResponse = null;
+                boolean deferredResponse = false;
                 try {
                     JSONObject args = new JSONObject(argsJson == null ? "{}" : argsJson);
                     if ("open_navigation".equals(name)) {
@@ -2871,6 +2890,13 @@ public class LiveSessionService extends Service {
                     } else if ("look_and_answer".equals(name)) {
                         String question = args.optString("question", "").trim();
                         result = askPhoto(question) ? "ok" : "busy";
+                    } else if ("take_photo".equals(name)) {
+                        // 1.0.14 — 사진만 찍어서 저장: 저장이 끝난 뒤 실제 용량·해상도로 도구 응답을 보낸다.
+                        if (startVoicePhotoSave(id)) {
+                            deferredResponse = true;
+                        } else {
+                            result = "busy";
+                        }
                     } else if ("switch_mode".equals(name)) {
                         final int preset = presetForMode(args.optString("mode", ""));
                         if (preset < 0) {
@@ -2942,7 +2968,7 @@ public class LiveSessionService extends Service {
                     result = "error";
                 }
                 GeminiLiveClient active = activeClient();
-                if (active != null) {
+                if (!deferredResponse && active != null) {
                     active.sendToolResponse(id, name, result);
                 }
                 if (afterResponse != null) {
@@ -3068,6 +3094,133 @@ public class LiveSessionService extends Service {
             notifyError(message);
         }
     };
+
+    // ---- 1.0.14: "사진 찍어 줘" — 말로 찍어서 Pictures/AirVoiceAI 에 원본 그대로 저장 ----
+
+    /**
+     * 1.0.14 — "사진 찍어 줘"·"사진 찍어"·"사진 한 장 찍어"·"찰칵" 같은 단순 촬영·저장 명령을 받았을 때:
+     * v1.0.13 의 안정적인 촬영 흐름(GlassesCamera.capture: 쿨다운·FreshGattState·CaptureRetry)을 그대로 써서
+     * 안경으로 1장 찍어 받은 JPEG 를 재압축 없이 Pictures/AirVoiceAI 에 저장하고,
+     * 저장 결과만 "사진 찍어서 저장했어요 (XXXKB, W×H)" 로 짧게 알린다.
+     *
+     * <p>이 명령을 들은 차례의 모델 응답(엉뚱한 해설·헛도구 호출)은 저장이 끝날 때까지 버리고,
+     * 촬영 중에는 GlassesCamera.BUSY·쿨다운이 물리 버튼 0x73 자동 저장도 막는다(같은 가드).
+     *
+     * @param toolCallId take_photo 도구 호출로 시작된 것이면 그 호출 id(아니면 null)
+     * @return 촬영을 시작했으면 true
+     */
+    boolean startVoicePhotoSave(final String toolCallId) {
+        if (GlassesCamera.isBusy()) {
+            Log.i(TAG, "voice photo save ignored: camera busy");
+            return false;
+        }
+        if (GlassesWifiImporter.isBusy()) {
+            notifyError(getString(R.string.wifi_import_busy_photo));
+            return false;
+        }
+        // 명령을 들은 차례의 모델 응답은 저장이 끝날 때까지 버린다(엉뚱한 해설·헛도구 호출 방지).
+        voicePhotoSaveSuppress = true;
+        main.removeCallbacks(clearVoicePhotoSaveSuppress);
+        main.postDelayed(clearVoicePhotoSaveSuppress, VOICE_PHOTO_SAVE_SUPPRESS_MAX_MS);
+
+        String startText = getString(R.string.voice_photo_saving);
+        status(startText, running);
+        updateNotificationText(startText);
+        dispatchPhotoStage(1, startText, 10);
+
+        boolean started = GlassesCamera.capture(this, Prefs.photoQuality(this),
+                new GlassesCamera.Stage() {
+                    @Override
+                    public void onStage(int step, String text, int percent) {
+                        status(text, running);
+                        updateNotificationText(text);
+                        dispatchPhotoStage(step, text, percent);
+                    }
+                },
+                new GlassesCamera.Callback() {
+                    @Override
+                    public void onPhoto(final byte[] jpeg) {
+                        finishVoicePhotoSave(jpeg, toolCallId);
+                    }
+
+                    @Override
+                    public void onError(final String message) {
+                        failVoicePhotoSave(message, toolCallId);
+                    }
+                });
+        if (!started) {
+            clearVoicePhotoSaveSuppression();
+        }
+        return started;
+    }
+
+    /** 1.0.14 — 모델 응답 잠금을 풀고 안전 타임아웃을 거둔다. */
+    private void clearVoicePhotoSaveSuppression() {
+        voicePhotoSaveSuppress = false;
+        main.removeCallbacks(clearVoicePhotoSaveSuppress);
+    }
+
+    /**
+     * 1.0.14 — "사진 찍어 줘" 촬영이 끝났다: 받은 JPEG 를 재인코딩·리사이징 없이 그대로 저장하고
+     * 상태 줄·대화 로그·음성으로 저장 결과만 짧게 알린다.
+     */
+    private void finishVoicePhotoSave(final byte[] jpeg, final String toolCallId) {
+        if (jpeg == null || jpeg.length == 0) {
+            failVoicePhotoSave("사진 내용이 비었습니다", toolCallId);
+            return;
+        }
+        GallerySaver.Result saved = GallerySaver.saveImage(getApplicationContext(), jpeg,
+                System.currentTimeMillis());
+        if (!saved.saved) {
+            failVoicePhotoSave(saved.error, toolCallId);
+            return;
+        }
+        int[] bounds = ShutterAutoSave.jpegBounds(jpeg);
+        final String speech = VoicePhotoSave.speech(jpeg.length, bounds[0], bounds[1]);
+        final String line = VoicePhotoSave.statusLine(saved.displayName, jpeg.length,
+                bounds[0], bounds[1]);
+        Log.i(TAG, "voice photo saved: " + line);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                clearVoicePhotoSaveSuppression();
+                status(line, running);
+                updateNotificationText(line);
+                sessionText.appendLine("AI", line);
+                dispatchPhotoAnswer(line);
+                dispatchPhotoStage(4, line, 100);
+                GeminiLiveClient active = activeClient();
+                if (toolCallId != null && active != null) {
+                    active.sendToolResponse(toolCallId, "take_photo",
+                            "saved: " + speech + " · " + line
+                                    + ". 사용자에게 방금 저장한 결과만 짧게 말하고 사진 내용은 설명하지 마세요.");
+                    return;
+                }
+                if (active != null && active.isReady()) {
+                    active.sendText(VoicePhotoSave.confirmationPrompt(speech));
+                } else {
+                    PhotoAsk.speakText(speech);
+                }
+            }
+        });
+    }
+
+    /** 1.0.14 — "사진 찍어 줘" 촬영·저장 실패: 잠금을 풀고 오류를 알린다. */
+    private void failVoicePhotoSave(final String reason, final String toolCallId) {
+        final String message = VoicePhotoSave.errorMessage(reason);
+        Log.w(TAG, "voice photo save failed: " + message);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                clearVoicePhotoSaveSuppression();
+                notifyError(message);
+                GeminiLiveClient active = activeClient();
+                if (toolCallId != null && active != null) {
+                    active.sendToolResponse(toolCallId, "take_photo", "failed: " + message);
+                }
+            }
+        });
+    }
 
     // ---- 0.8.8: 대기 중 [📸 찍어서 물어보기] → Gemini Live 대화 이어 가기 ----
 
@@ -3718,6 +3871,10 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onModelAudio(byte[] pcm24k) {
+            // 1.0.14 — "사진 찍어 줘" 명령을 처리하는 동안의 모델 응답(엉뚱한 해설)은 버린다.
+            if (voicePhotoSaveSuppress) {
+                return;
+            }
             notePhotoLiveResponse();
             if (playbackMode) {
                 // 1.0.9 — 번역 반응이 왔다: 워치독 타이머·재연결 횟수를 초기화한다.
@@ -3754,6 +3911,15 @@ public class LiveSessionService extends Service {
             if (!playbackMode && isClearVoiceEndCommand(recentTranscriptForGuard())) {
                 finishByVoice();
             }
+            // 1.0.14 — "사진 찍어 줘" 같은 단순 촬영·저장 명령이면 AI 해설 없이 안경으로 1장 찍어 저장한다.
+            // 동영상 소리 번역·통역에서는 상대 대사를 명령으로 오인하지 않게 거르고,
+            // 사진 내용을 묻는 말("사진이 뭐야", "찍어서 알려줘")은 기존 AI 사진 질문 흐름을 유지한다.
+            if (!playbackMode && !interpreterMode && !simultaneousMode
+                    && Prefs.voiceCommands(LiveSessionService.this)
+                    && (VoicePhotoSave.isSimplePhotoSaveCommand(text)
+                    || VoicePhotoSave.isSimplePhotoSaveCommand(recentTranscriptForGuard()))) {
+                startVoicePhotoSave(null);
+            }
             // 0.9.10 — 사용자 발화가 시작되면 열려 있던 AI 줄은 닫는다(다음 AI 출력은 새 "AI: " 줄).
             sessionText.appendLine("나", text);
             dispatchInputText(text);
@@ -3764,6 +3930,10 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onOutputTranscript(String text) {
+            // 1.0.14 — "사진 찍어 줘" 명령을 처리하는 동안의 모델 응답(엉뚱한 해설)은 버린다.
+            if (voicePhotoSaveSuppress) {
+                return;
+            }
             notePhotoLiveResponse();
             if (playbackMode) {
                 // 1.0.9 — 번역 자막이 왔으니 워치독 타이머·재연결 횟수를 초기화한다.
@@ -3812,6 +3982,10 @@ public class LiveSessionService extends Service {
 
         @Override
         public void onTurnComplete() {
+            // 1.0.14 — "사진 찍어 줘" 명령을 처리하는 동안의 모델 차례는 통째로 버린다(상태 정리는 유지).
+            if (voicePhotoSaveSuppress) {
+                return;
+            }
             notePhotoLiveResponse();
             // 1.0.10 — 메타 문구로 확정되지 않은 채 차례가 끝났으면 보류했던 자막·오디오를 그대로 내보낸다.
             if (metaReplyGuardActive()) {

@@ -402,6 +402,18 @@ public final class Prefs {
     }
 
     /**
+     * 1.0.14 — 안경 물리 셔터 버튼으로 찍은 사진을 0x73(사진 준비) 알림을 보고 자동으로 받아
+     * 갤러리(Pictures/AirVoiceAI)에 재압축 없이 저장한다. 기본값 켜짐.
+     */
+    public static boolean shutterAutoSave(Context context) {
+        return get(context).getBoolean("shutter_auto_save", true);
+    }
+
+    public static void setShutterAutoSave(Context context, boolean value) {
+        get(context).edit().putBoolean("shutter_auto_save", value).apply();
+    }
+
+    /**
      * 0.8.0 — 안경 Wi-Fi 로 이미 가져와 갤러리에 저장한 파일 이름들.
      * 다음에 가져올 때 이 이름은 건너뛴다. 돌려주는 집합은 복사본이라 마음대로 고쳐도 저장되지 않는다.
      */

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -99,6 +100,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
     /** 0.9.14 — 마지막으로 MediaSession 에 넣은 재생 상태(라우터가 우리 세션을 고르게 하는 값). */
     private PlaybackState mediaPlaybackState;
     private GlassesBle glassesBle;
+    /** 1.0.14 — 마지막 물리 버튼 자동 저장을 시작·종료한 시각(elapsedRealtime). 중복 0x73 무시 창 기준. */
+    private volatile long lastShutterAutoSaveAtMs = 0L;
     /** 폰 카메라 실시간 보기(켜져 있을 때만 객체가 있다). */
     private PhoneCamera phoneCamera;
     /** 카메라 권한을 물어보는 중에 사용자가 켜기를 눌렀는지. */
@@ -337,6 +340,8 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         glassesBle = GlassesBle.get(this);
         // 1.0.2 — 안경 배터리 알림·상태를 메인 화면에서 바로 받는다.
         glassesBle.addListener(this);
+        // 1.0.14 — 물리 버튼 촬영(0x73 type 0x02)을 감지해 자동 저장한다.
+        glassesBle.setPhotoReadyListener(shutterPhotoReadyListener);
         PhotoAsk.warmUp(this);
         setupMediaSession();
         refreshGlassesLine();
@@ -429,6 +434,7 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
         mediaCallback = null;
         if (glassesBle != null) {
+            glassesBle.setPhotoReadyListener(null);
             glassesBle.removeListener(this);
             glassesBle.destroy();
         }
@@ -1667,6 +1673,111 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         } else {
             updateGlassesBattery(percent, glassesBle.lastBatteryCharging());
         }
+    }
+
+    // ---- 1.0.14 — 물리 버튼 자동 저장(0x73 type 0x02 → 0xFD 수신 → Pictures/AirVoiceAI) ----
+
+    /** 안경이 물리 버튼으로 찍어 보낸 사진 준비 알림(0x73 type 0x02)을 받는다. */
+    private final GlassesBle.PhotoReadyListener shutterPhotoReadyListener =
+            new GlassesBle.PhotoReadyListener() {
+                @Override
+                public void onPhotoReady(final boolean burstMode) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            onShutterPhotoReady(burstMode);
+                        }
+                    });
+                }
+            };
+
+    /**
+     * 물리 버튼으로 찍은 사진을 지금 받아도 되는지 판단하고, 되면 촬영 명령 없이 0xFD 로 받는다.
+     * 토글 OFF·사진 질문 촬영 중·촬영 직후 쿨다운·중복 알림 창에서는 아무것도 하지 않는다.
+     */
+    void onShutterPhotoReady(final boolean burstMode) {
+        long now = SystemClock.elapsedRealtime();
+        boolean enabled = Prefs.shutterAutoSave(this);
+        boolean cameraBusy = GlassesCamera.isBusy();
+        boolean wifiBusy = GlassesWifiImporter.isBusy();
+        long lastCaptureAt = GlassesCamera.lastCaptureFinishedAt();
+        boolean start = ShutterAutoSave.shouldStart(enabled, cameraBusy, wifiBusy,
+                lastCaptureAt, lastShutterAutoSaveAtMs, now);
+        if (!start) {
+            Log.i(TAG, "shutter 0x73 ignored: enabled=" + enabled + " cameraBusy=" + cameraBusy
+                    + " wifiBusy=" + wifiBusy + " lastCaptureAt=" + lastCaptureAt
+                    + " lastAutoSaveAt=" + lastShutterAutoSaveAtMs + " now=" + now);
+            return;
+        }
+        boolean started = GlassesCamera.importShutterPhoto(this, burstMode,
+                shutterStage, shutterCallback);
+        if (started) {
+            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
+        }
+        Log.i(TAG, "shutter 0x73 → auto import started=" + started + " burst=" + burstMode);
+    }
+
+    /** 물리 버튼 자동 저장 진행 문구(사진 질문의 1/4·3/4 문구와 별도). */
+    private final GlassesCamera.Stage shutterStage = new GlassesCamera.Stage() {
+        @Override
+        public void onStage(final int step, final String text, final int percent) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (photoStageText != null) {
+                        photoStageText.setVisibility(View.VISIBLE);
+                        photoStageText.setText(text);
+                    }
+                }
+            });
+        }
+    };
+
+    /** 물리 버튼으로 받은 JPEG 를 재압축 없이 그대로 갤러리에 저장하고 결과를 보여 준다. */
+    private final GlassesCamera.Callback shutterCallback = new GlassesCamera.Callback() {
+        @Override
+        public void onPhoto(final byte[] jpeg) {
+            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
+            String message;
+            if (jpeg == null || jpeg.length == 0) {
+                message = ShutterAutoSave.errorMessage("사진 내용이 비었습니다");
+            } else {
+                GallerySaver.Result saved = GallerySaver.saveImage(
+                        getApplicationContext(), jpeg, System.currentTimeMillis());
+                if (saved.saved) {
+                    int[] bounds = ShutterAutoSave.jpegBounds(jpeg);
+                    message = ShutterAutoSave.resultMessage(saved.displayName, jpeg.length,
+                            bounds[0], bounds[1]);
+                    Log.i(TAG, message);
+                } else {
+                    message = ShutterAutoSave.errorMessage(saved.error);
+                    Log.w(TAG, message);
+                }
+            }
+            showShutterResult(message);
+        }
+
+        @Override
+        public void onError(final String error) {
+            lastShutterAutoSaveAtMs = SystemClock.elapsedRealtime();
+            String message = ShutterAutoSave.errorMessage(error);
+            Log.w(TAG, message + " · " + (glassesBle == null ? "" : glassesBle.recentNotifySummary()));
+            showShutterResult(message);
+        }
+    };
+
+    /** 자동 저장 결과를 토스트와 상태 줄에 함께 보여 준다(실기기에서 KB·해상도 바로 확인용). */
+    private void showShutterResult(final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (photoStageText != null) {
+                    photoStageText.setVisibility(View.VISIBLE);
+                    photoStageText.setText(message);
+                }
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void refreshGlassesLine() {

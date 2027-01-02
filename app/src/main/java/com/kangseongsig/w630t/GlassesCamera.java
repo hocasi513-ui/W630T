@@ -92,6 +92,8 @@ public class GlassesCamera {
     static final long FRESH_GATT_SETTLE_MS = 650L;
     /** 1.0.13 — 촬영을 마친 연결은 다음 촬영 전에 끊었다 새로 열어야 하는지 기억한다. */
     private static final FreshGattState FRESH_GATT = new FreshGattState();
+    /** 1.0.14 — 물리 버튼 자동 저장 진행 문구(사진 질문의 1/4·3/4 문구와 구분). */
+    static final String SHUTTER_STAGE_RECEIVING = "📷 물리 버튼 사진 받는 중…";
 
     /** 0.9.19 — 마지막으로 안경에 적용한 사진 화질 기억(매 촬영 화질 명령 생략용). */
     private static final QualityState QUALITY_STATE = new QualityState();
@@ -113,6 +115,11 @@ public class GlassesCamera {
 
     public static boolean isBusy() {
         return BUSY.get();
+    }
+
+    /** 1.0.14 — 마지막 촬영(또는 물리 버튼 사진 수신)이 끝난 시각(elapsedRealtime, 없으면 0). */
+    static long lastCaptureFinishedAt() {
+        return lastCaptureFinishedAtMs;
     }
 
     /** 0.9.19 — 안경 BLE 연결이 끊기거나 새로 붙을 때 마지막 적용 화질 기억을 지운다. */
@@ -171,6 +178,40 @@ public class GlassesCamera {
         return true;
     }
 
+    /**
+     * 1.0.14 — 안경 물리 셔터 버튼으로 안경이 이미 찍은 사진을 0xFD 로 받아 온다.
+     *
+     * <p>안경이 0x73 type 0x02(사진 준비) 알림을 보냈을 때만 부른다. 앱이 시작한 촬영이 아니므로
+     * 촬영 명령(0x41)은 보내지 않고, 사진 준비 알림을 보낸 그 연결에서 바로 사진 조각만 받는다.
+     * 받은 JPEG 는 패딩만 걷어 낸 원본 바이트 그대로 콜백으로 넘긴다(재인코딩·리사이징·재압축 없음).
+     * 이미 다른 촬영·가져오기로 바쁘면 false.
+     */
+    public static boolean importShutterPhoto(final Context context, final boolean burstMode,
+                                             final Stage stage, final Callback callback) {
+        if (!BUSY.compareAndSet(false, true)) {
+            stage.onStage(0, "이미 사진을 받고 있습니다. 끝날 때까지 기다려 주세요.", 0);
+            return false;
+        }
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    byte[] jpeg = new Runner(context.getApplicationContext(), -1, stage, true)
+                            .runShutterImport(burstMode);
+                    callback.onPhoto(jpeg);
+                } catch (Exception e) {
+                    Log.w(TAG, "shutter import failed", e);
+                    callback.onError(e.getMessage() == null
+                            ? "사진을 가져오지 못했습니다." : e.getMessage());
+                } finally {
+                    BUSY.set(false);
+                }
+            }
+        }, "glasses-shutter-photo");
+        worker.start();
+        return true;
+    }
+
     private static final class Runner {
 
         private final Context context;
@@ -182,10 +223,18 @@ public class GlassesCamera {
         /** 0.9.21 — 촬영~전송 중 받은 안경 BLE 신호 진단(실패 오류 문구에 요약으로 붙인다). */
         private final Diagnostics diag = new Diagnostics();
 
+        /** 1.0.14 — 물리 버튼으로 이미 찍힌 사진을 받는 모드(0x41 촬영 명령 없이 0xFD 만 받는다). */
+        private final boolean shutterImport;
+
         Runner(Context context, int quality, Stage stage) {
+            this(context, quality, stage, false);
+        }
+
+        Runner(Context context, int quality, Stage stage, boolean shutterImport) {
             this.context = context;
             this.quality = quality;
             this.stage = stage;
+            this.shutterImport = shutterImport;
             this.ble = GlassesBle.get(context);
         }
 
@@ -262,7 +311,8 @@ public class GlassesCamera {
 
         /** 1단계: 안경 연결. */
         private void link() throws Exception {
-            stage.onStage(1, "1/4 안경 연결 중…", 5);
+            stage.onStage(1, shutterImport
+                    ? "📷 물리 버튼 사진 연결 확인 중…" : "1/4 안경 연결 중…", 5);
             final Object lock = new Object();
             final boolean[] result = new boolean[] {false};
             final String[] message = new String[] {""};
@@ -290,7 +340,8 @@ public class GlassesCamera {
             }
             // 알림 사용 설정(CCCD)과 MTU 교환이 끝날 틈을 조금 준다.
             Thread.sleep(400);
-            stage.onStage(1, "1/4 안경 연결됨", 20);
+            stage.onStage(1, shutterImport
+                    ? "📷 물리 버튼 사진 안경 연결됨" : "1/4 안경 연결됨", 20);
         }
 
         /**
@@ -370,7 +421,7 @@ public class GlassesCamera {
          *                  일반 requestWindow(AHEAD = 1) 경로로 폴백한다({@link BurstFallback}).
          */
         private byte[] download(boolean burstMode) throws Exception {
-            stage.onStage(3, "3/4 사진 받는 중…", 40);
+            stage.onStage(3, shutterImport ? SHUTTER_STAGE_RECEIVING : "3/4 사진 받는 중…", 40);
             HeyCyanProtocol.PictureAssembler assembler = new HeyCyanProtocol.PictureAssembler();
             int highest = -1;
             int nextToRequest = 0;
@@ -554,7 +605,8 @@ public class GlassesCamera {
                     int percent = assembler.hasCount()
                             ? 40 + (int) (50.0 * assembler.receivedCount() / assembler.count())
                             : 45;
-                    stage.onStage(3, "3/4 사진 받는 중… (" + assembler.receivedCount()
+                    stage.onStage(3, (shutterImport ? SHUTTER_STAGE_RECEIVING : "3/4 사진 받는 중…")
+                            + " (" + assembler.receivedCount()
                             + "/" + assembler.count() + ")", percent);
                     if (assembler.isComplete()) {
                         break;
@@ -589,7 +641,9 @@ public class GlassesCamera {
                 Log.i(TAG, "incomplete " + assembler.receivedCount() + "/" + assembler.count()
                         + " but the JPEG is already EOI-closed and decodes — using it ("
                         + salvaged.length + "B)");
-                stage.onStage(3, "3/4 사진 도착 (" + (salvaged.length / 1024) + "KB)", 90);
+                stage.onStage(3, shutterImport
+                        ? "📷 물리 버튼 사진 도착 (" + (salvaged.length / 1024) + "KB)"
+                        : "3/4 사진 도착 (" + (salvaged.length / 1024) + "KB)", 90);
                 return salvaged;
             }
             byte[] raw = assembler.assemble();
@@ -612,8 +666,37 @@ public class GlassesCamera {
                         : "받은 사진이 온전하지 않습니다. 다시 시도해 주세요.") + detail);
             }
             decoded.recycle();
-            stage.onStage(3, "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
+            stage.onStage(3, shutterImport
+                    ? "📷 물리 버튼 사진 도착 (" + (jpeg.length / 1024) + "KB)"
+                    : "3/4 사진 도착 (" + (jpeg.length / 1024) + "KB)", 90);
             return jpeg;
+        }
+
+        /**
+         * 1.0.14 — 물리 버튼으로 안경이 이미 찍은 사진을 받는다: 촬영 명령(0x41) 없이
+         * 0x73 사진 준비 알림을 보낸 그 연결에서 바로 사진 조각(0xFD)만 받는다.
+         * v1.0.13 의 촬영 경로(run: FreshGattState·CaptureRetry)는 건드리지 않고 그대로 둔다.
+         */
+        byte[] runShutterImport(boolean burstMode) throws Exception {
+            ble.setNotifyListener(new GlassesBle.NotifyListener() {
+                @Override
+                public void onNotify(byte[] value) {
+                    List<HeyCyanProtocol.Frame> parsed = reader.feed(value);
+                    for (HeyCyanProtocol.Frame frame : parsed) {
+                        frames.offer(frame);
+                    }
+                }
+            });
+            try {
+                // 0x73 사진 준비 알림을 보낸 연결을 그대로 쓴다(closeGatt 하지 않음 — 사진이 이 연결에 준비돼 있다).
+                link();
+                return download(burstMode);
+            } finally {
+                ble.setNotifyListener(null);
+                lastCaptureFinishedAtMs = SystemClock.elapsedRealtime();
+                // 이 연결에서 사진을 받았으니 다음 앱 촬영은 v1.0.13 처럼 새 연결에서 시작한다.
+                FRESH_GATT.markCaptured();
+            }
         }
 
         /** 아직 요청하지 않은 조각을 창(AHEAD)만큼 미리 달라고 한다. */

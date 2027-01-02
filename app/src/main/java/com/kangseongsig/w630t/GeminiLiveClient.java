@@ -865,6 +865,15 @@ public class GeminiLiveClient {
                         + "안경 카메라로 사진을 찍어 그 사진을 보고 답한다. 사진은 2~10초쯤 걸린다.")
                 .put("parameters", lookParams));
 
+        // 1.0.14 — "사진 찍어 줘" 처럼 사진 내용은 묻지 않고 찍어서 저장만 원할 때
+        declarations.put(new JSONObject()
+                .put("name", "take_photo")
+                .put("description", "사용자가 사진 내용은 묻지 않고 사진만 찍어서 폰에 저장해 달라고 할 때만 쓴다 "
+                        + "(예: \"사진 찍어 줘\", \"사진 찍어\", \"사진 한 장 찍어\", \"찰칵\"). "
+                        + "안경 카메라로 사진 1장을 찍어 폰 갤러리(Pictures/AirVoiceAI)에 원본 그대로 저장한다. "
+                        + "\"이거 뭐야\", \"사진이 뭐야\", \"찍어서 알려줘\", \"글자 읽어 줘\" 처럼 사진 내용을 묻는 말에는 부르지 말고 look_and_answer 를 쓴다. "
+                        + "저장 결과가 돌아오면 사진 내용은 설명하지 말고 저장 결과만 짧게 한 문장으로 말한다."));
+
         JSONArray modes = new JSONArray().put("free").put("interpreter").put("drive");
         JSONObject modeParams = new JSONObject();
         modeParams.put("type", "OBJECT");

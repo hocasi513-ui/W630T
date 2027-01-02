@@ -26,7 +26,11 @@ import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -76,6 +80,14 @@ public class GlassesBle {
     /** 안경이 보낸 알림 원본 바이트. */
     public interface NotifyListener {
         void onNotify(byte[] value);
+    }
+
+    /**
+     * 1.0.14 — 물리 버튼(셔터)으로 찍은 사진 준비 알림(0x73 type 0x02)을 받는 리스너.
+     * 사진 질문 촬영용 NotifyListener 와 별개로, GlassesBle 이 직접 알림 조각을 해석해 알려 준다.
+     */
+    public interface PhotoReadyListener {
+        void onPhotoReady(boolean burstMode);
     }
 
     public static final UUID SERVICE_HEYCYAN =
@@ -145,6 +157,12 @@ public class GlassesBle {
     private volatile BluetoothGattCharacteristic notifyChar;
     private volatile BluetoothGattCharacteristic writeChar;
     private volatile NotifyListener notifyListener;
+    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02)을 받는 리스너. */
+    private volatile PhotoReadyListener photoReadyListener;
+    /** 1.0.14 — 진단용: 최근 받은 비-배터리 0x73 알림 요약(최신순, 최대 5개). */
+    private final ArrayDeque<String> recentNotifyEntries = new ArrayDeque<>();
+    /** 1.0.14 — 진단용: 마지막 0x41 카메라 상태 보고 앞 6바이트(hex). */
+    private volatile String lastCameraReportHex = "";
     private volatile boolean connected = false;
     private volatile boolean heyCyanReady = false;
     private volatile int mtu = 23;
@@ -234,6 +252,11 @@ public class GlassesBle {
 
     public void setNotifyListener(NotifyListener listener) {
         notifyListener = listener;
+    }
+
+    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02)을 받을 리스너를 등록한다(null 이면 해제). */
+    public void setPhotoReadyListener(PhotoReadyListener listener) {
+        photoReadyListener = listener;
     }
 
     public void startScan(Listener listener) {
@@ -618,7 +641,8 @@ public class GlassesBle {
             return;
         }
         // 1.0.2 — 0x73 type 5 배터리 알림이면 잔량·충전 여부를 먼저 반영한다.
-        handleBatteryNotifyChunk(value);
+        // 1.0.14 — 같은 조각에서 물리 버튼 사진 준비(0x73 type 2)·진단 기록도 처리한다.
+        handleNotifyChunk(value);
         NotifyListener listener = notifyListener;
         if (listener != null) {
             try {
@@ -832,10 +856,13 @@ public class GlassesBle {
     }
 
     /**
-     * 0x73 알림 조각에서 배터리 프레임을 해석한다(조각이 나뉘어 와도 FrameReader 로 이어 붙인다).
-     * 시험에서도 같은 경로를 부른다.
+     * 1.0.14 — 알림 조각을 해석한다: 배터리(0x73 type 5) 잔량·충전, 최근 비-배터리 0x73 진단 기록,
+     * 사진 준비 알림(0x73 type 0x02 → PhotoReadyListener). 배터리 잔량을 찾았으면 true.
+     *
+     * <p>사진 질문 촬영(NotifyListener)이 이 알림을 직접 소비하는 중이면 사진 준비 알림을
+     * 물리 버튼으로 알리지 않는다(앱이 시작한 촬영과 겹치지 않게 하는 첫 번째 방어).
      */
-    boolean handleBatteryNotifyChunk(byte[] value) {
+    boolean handleNotifyChunk(byte[] value) {
         if (value == null || value.length == 0) {
             return false;
         }
@@ -846,8 +873,93 @@ public class GlassesBle {
                 updateBattery(percent, frame.batteryCharging(), true);
                 found = true;
             }
+            recordNotifyDiagnostics(frame);
+            if (frame.isPhotoReadyReport()) {
+                PhotoReadyListener listener = photoReadyListener;
+                if (listener != null && notifyListener == null) {
+                    dispatchPhotoReady(listener, frame.isPhotoBurstMode());
+                }
+            }
         }
         return found;
+    }
+
+    /**
+     * 0x73 알림 조각에서 배터리 프레임을 해석한다(조각이 나뉘어 와도 FrameReader 로 이어 붙인다).
+     * 시험에서도 같은 경로를 부른다.
+     */
+    boolean handleBatteryNotifyChunk(byte[] value) {
+        return handleNotifyChunk(value);
+    }
+
+    /** 1.0.14 — 사진 준비 알림을 메인 스레드로 전달한다. */
+    private void dispatchPhotoReady(final PhotoReadyListener listener, final boolean burstMode) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    listener.onPhotoReady(burstMode);
+                } catch (Exception e) {
+                    Log.w(TAG, "photo ready listener failed", e);
+                }
+            }
+        });
+    }
+
+    /**
+     * 1.0.14 — 진단용 기록: 비-배터리 0x73 알림은 종류·길이·시각을 최근 5개까지 남기고,
+     * 0x41 카메라 상태 보고는 마지막 값의 앞 6바이트를 남긴다. 물리 버튼 촬영 때 안경이
+     * 어떤 신호를 보내는지(0x73 이 아예 없는지 등) 설정 화면에서 확인할 수 있게 한다.
+     */
+    private void recordNotifyDiagnostics(HeyCyanProtocol.Frame frame) {
+        if (frame == null) {
+            return;
+        }
+        if (frame.isCameraReport() && frame.payload != null) {
+            lastCameraReportHex = GlassesCamera.Diagnostics.hexHead(frame.payload, 6);
+            return;
+        }
+        if (frame.opcode != HeyCyanProtocol.CMD_DEVICE_NOTIFY || frame.payload == null
+                || frame.payload.length == 0) {
+            return;
+        }
+        if (frame.isBatteryNotify()) {
+            return; // 배터리(0x73 type 5)는 주기적으로 오므로 진단 목록에서 뺀다.
+        }
+        int type = frame.payload[0] & 0xFF;
+        String entry = "0x" + String.format(Locale.US, "%02X", type) + "("
+                + frame.payload.length + "B) "
+                + new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        synchronized (recentNotifyEntries) {
+            recentNotifyEntries.addFirst(entry);
+            while (recentNotifyEntries.size() > 5) {
+                recentNotifyEntries.removeLast();
+            }
+        }
+        Log.i(TAG, "0x73 notify type=" + entry);
+    }
+
+    /** 1.0.14 — 진단용: 최근 받은 비-배터리 0x73 알림(최신순 최대 5개)과 마지막 0x41 카메라 보고. */
+    public String recentNotifySummary() {
+        StringBuilder builder = new StringBuilder("0x73 비배터리=");
+        synchronized (recentNotifyEntries) {
+            if (recentNotifyEntries.isEmpty()) {
+                builder.append("없음");
+            } else {
+                boolean first = true;
+                for (String entry : recentNotifyEntries) {
+                    if (!first) {
+                        builder.append(", ");
+                    }
+                    builder.append(entry);
+                    first = false;
+                }
+            }
+        }
+        String report = lastCameraReportHex;
+        builder.append(" · 최근 0x41=").append(
+                report == null || report.isEmpty() || "없음".equals(report) ? "없음" : report);
+        return builder.toString();
     }
 
     /** 표준 Battery Service(0x180F/0x2A19)의 잔량. 충전 여부는 알려 주지 않아 기존 값을 유지한다. */

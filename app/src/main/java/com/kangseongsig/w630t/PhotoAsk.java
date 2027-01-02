@@ -159,6 +159,11 @@ public final class PhotoAsk {
         tts.speak(text);
     }
 
+    /** 1.0.14 — "사진 찍어서 저장했어요" 같은 짧은 확인 문구를 소리로 읽어 준다(Live 가 없을 때). */
+    public static synchronized void speakText(String text) {
+        speak(text);
+    }
+
     /** 앱이 처음 뜰 때 TTS 를 미리 준비해 두면 답이 늦게 읽히지 않는다. */
     public static synchronized void warmUp(Context context) {
         if (tts == null) {

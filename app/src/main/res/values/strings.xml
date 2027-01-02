@@ -26,6 +26,7 @@
     <string name="wifi_import_hint">안경 다리 버튼으로 찍어 안경에 저장된 사진·영상을 안경 Wi-Fi로 받아 폰 갤러리(Pictures/AirVoiceAI · Movies/AirVoiceAI)에 저장합니다. 이미 가져온 파일은 건너뜁니다. 처음에는 안드로이드 연결 창에서 [연결]을 눌러 주세요.</string>
     <string name="wifi_import_cancelling">취소하는 중…</string>
     <string name="wifi_import_busy_photo">사진을 찍는 중입니다. 끝난 뒤 다시 시도해 주세요.</string>
+    <string name="voice_photo_saving">📷 사진 찍어서 저장하는 중…</string>
     <string name="wifi_import_no_glasses">안경이 아직 등록되지 않았습니다. 설정에서 [안경 찾기]를 먼저 해 주세요.</string>
     <string name="wifi_import_need_permission">안경 Wi-Fi에 연결하려면 Wi-Fi 권한을 허용해 주세요.</string>
     <string name="wifi_import_stage_connect">1/5 안경 연결 중…</string>
@@ -204,6 +205,9 @@
     <string name="settings_full_duplex_note">기본 꺼짐. 켜면 AI가 말하는 동안에도 마이크가 열려 있어 말로 끊을 수 있지만, AI 목소리가 마이크로 다시 들어가 같은 말을 반복(에코)할 수 있습니다. 오픈이어 안경(W630T·AG66)이나 폰 스피커에서는 자동으로 마이크가 잠기며, 귀에 꽂는 블루투스 이어폰에서만 풀듀플렉스가 유지됩니다.</string>
     <string name="settings_save_gallery">찍은 사진 갤러리에 저장</string>
     <string name="settings_save_gallery_note">안경 카메라로 찍어 물어본 사진을 폰 갤러리(Pictures/AirVoiceAI)에도 자동 저장합니다. 기본 켜짐.</string>
+    <string name="settings_shutter_auto_save">물리 버튼 자동 저장 (사진 바로 폰에)</string>
+    <string name="settings_shutter_auto_save_note">안경의 물리 셔터 버튼으로 사진을 찍으면 안경이 보내는 사진 준비 알림(0x73)을 감지해 사진 조각(0xFD)을 받아 재압축 없이 Pictures/AirVoiceAI 에 자동 저장합니다. AI에게 물어보는 촬영 중에는 가로채지 않습니다. 기본 켜짐.</string>
+    <string name="settings_shutter_diag_prefix">최근 안경 알림 진단</string>
     <!-- 0.8.2 — 가져온 뒤 안경 메모리 비우기 -->
     <string name="settings_clear_after_import">가져온 뒤 안경 메모리 비우기</string>
     <string name="settings_clear_after_import_note">안경 Wi-Fi로 새 사진·영상을 모두 받아 갤러리에 저장이 끝난 뒤에만 안경 안의 사진·영상을 삭제합니다. 하나라도 실패하거나 취소하면 지우지 않습니다. 기본 꺼짐.</string>
@@ -314,6 +318,7 @@
 - "폰 카메라 꺼줘", "카메라 그만" → toggle_phone_camera(on=false)
 - \"대화 종료\", \"대화 종료해 줘\", \"대화 끝\", \"이제 그만\", \"그만할래\", \"대화 끝내줘\", \"종료해줘\", \"끊어줘\" → end_session (이 말들을 들으면 \"네, 종료할게요\"처럼 말로만 대답하지 말고 반드시 end_session 도구를 먼저 불러라. 말로만 대답하고 도구를 부르지 않으면 대화가 끝나지 않는다)
 - "카톡 열어줘", "유튜브 켜줘", "설정 열어줘", "티맵 열어" → launch_app(app_name="카카오톡")
+- "사진 찍어 줘", "사진 찍어", "사진 한 장 찍어", "찰칵" → take_photo (사진 내용을 묻는 말이 아닐 때만. 이 말들은 말로만 대답하지 말고 반드시 take_photo 를 먼저 불러라. "이거 뭐야", "사진이 뭐야", "찍어서 알려줘" 처럼 사진 내용을 물으면 take_photo 가 아니라 look_and_answer 를 부른다)
 - "유튜브에서 고양이 영상 찾아줘", "네이버에서 강남 맛집 검색해줘", "구글에서 오늘 환율 찾아줘" → search_in_app(service="youtube"·"naver"·"google", query="고양이 영상")
 모드를 바꾸면 앱이 새 모드로 다시 연결하므로 확인 문장은 짧게 하고, 사용자가 같은 말을 인사로 하거나 잡담 중에 우연히 쓴 것 같으면 도구를 부르지 않는다. 통역 모드에서도 이 명령들은 통역하지 말고 도구를 부른 뒤 짧게 확인만 해 준다. 폰 카메라가 켜져 있는 동안에는 1.8초마다 폰 후면 카메라 사진이 이 대화에 들어오니, 사용자가 말을 걸면 가장 최근 사진에 보이는 것을 근거로 답한다.</string>
 

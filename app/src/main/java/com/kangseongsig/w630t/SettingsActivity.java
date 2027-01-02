@@ -44,6 +44,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     private SwitchCompat readNotificationsSwitch;
     private SwitchCompat voiceCommandsSwitch;
     private SwitchCompat saveGallerySwitch;
+    /** 1.0.14 — 물리 버튼 자동 저장(기본 켜짐) 스위치·진단 글. */
+    private SwitchCompat shutterAutoSaveSwitch;
+    private TextView shutterAutoSaveNote;
     /** 0.8.2 — 가져온 뒤 안경 메모리 비우기(기본 꺼짐). */
     private SwitchCompat clearAfterImportSwitch;
     /** 0.9.11 — AI 말 중에도 마이크 열기(풀듀플렉스, 기본 꺼짐 = 에코 차단). */
@@ -75,6 +78,8 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         readNotificationsSwitch = findViewById(R.id.readNotificationsSwitch);
         voiceCommandsSwitch = findViewById(R.id.voiceCommandsSwitch);
         saveGallerySwitch = findViewById(R.id.saveGallerySwitch);
+        shutterAutoSaveSwitch = findViewById(R.id.shutterAutoSaveSwitch);
+        shutterAutoSaveNote = findViewById(R.id.shutterAutoSaveNote);
         clearAfterImportSwitch = findViewById(R.id.clearAfterImportSwitch);
         fullDuplexSwitch = findViewById(R.id.fullDuplexSwitch);
         glassesInfo = findViewById(R.id.glassesInfo);
@@ -107,6 +112,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         if (saveGallerySwitch != null) {
             saveGallerySwitch.setChecked(Prefs.saveGallery(this));
         }
+        if (shutterAutoSaveSwitch != null) {
+            shutterAutoSaveSwitch.setChecked(Prefs.shutterAutoSave(this));
+        }
         if (clearAfterImportSwitch != null) {
             clearAfterImportSwitch.setChecked(Prefs.clearAfterImport(this));
         }
@@ -116,6 +124,7 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         selectModel(Prefs.model(this));
         selectWakeWord(Prefs.wakeWordId(this), Prefs.wakeWordCustom(this));
         updateGlassesInfo();
+        updateShutterAutoSaveNote();
 
         findViewById(R.id.openNotificationSettingsButton).setOnClickListener(new View.OnClickListener() {
             @Override
@@ -355,6 +364,9 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         if (saveGallerySwitch != null) {
             Prefs.setSaveGallery(this, saveGallerySwitch.isChecked());
         }
+        if (shutterAutoSaveSwitch != null) {
+            Prefs.setShutterAutoSave(this, shutterAutoSaveSwitch.isChecked());
+        }
         if (clearAfterImportSwitch != null) {
             Prefs.setClearAfterImport(this, clearAfterImportSwitch.isChecked());
         }
@@ -421,6 +433,19 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
         });
     }
 
+    /**
+     * 1.0.14 — 물리 버튼 자동 저장 안내 아래에 최근 받은 비-배터리 0x73 알림과 0x41 카메라 보고를
+     * 보여 준다. 물리 버튼을 눌렀는데 아무 일도 없을 때 안경이 무슨 신호를 보내는지 확인하는 용도다.
+     */
+    private void updateShutterAutoSaveNote() {
+        if (shutterAutoSaveNote == null) {
+            return;
+        }
+        String diag = glassesBle == null ? "없음" : glassesBle.recentNotifySummary();
+        shutterAutoSaveNote.setText(getString(R.string.settings_shutter_auto_save_note)
+                + "\n" + getString(R.string.settings_shutter_diag_prefix) + ": " + diag);
+    }
+
     // ---- GlassesBle.Listener ----
 
     @Override
@@ -433,12 +458,24 @@ public class SettingsActivity extends AppCompatActivity implements GlassesBle.Li
     @Override
     public void onStatus(String summary) {
         setInfo(summary);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateShutterAutoSaveNote();
+            }
+        });
     }
 
     @Override
     public void onNote(String text) {
         setInfo(text);
         updateGlassesInfoLater();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateShutterAutoSaveNote();
+            }
+        });
     }
 
     @Override
