@@ -3133,8 +3133,8 @@ public class LiveSessionService extends Service {
      * 받지도 저장하지도 않는다.
      *
      * <p>성공하면 원본 대기 수(Prefs.pendingOriginalPhotos)를 +1 하고
-     * "찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요." 를
-     * 상태 줄·대화 로그·음성(Live sendText, 미준비 시 TTS)으로 짧게 알린다.
+     * 소리로는 "찰칵" 한 마디만, 상태 줄·대화 로그에는 "📸 안경에 원본 저장됨 (대기 N장 · \"사진 가져와\"로 받기)" 를
+     * 짧게 알린다(1.0.16 — 말이 너무 길다는 요청으로 음성은 "찰칵"만).
      *
      * <p>이 명령을 들은 차례의 모델 응답(엉뚱한 해설·헛도구 호출)은 촬영이 끝날 때까지 버리고,
      * 촬영 중에는 GlassesCamera.BUSY·쿨다운이 물리 버튼 0x73 카운트도 막는다(같은 가드).
@@ -3214,9 +3214,9 @@ public class LiveSessionService extends Service {
                 GeminiLiveClient active = activeClient();
                 if (toolCallId != null && active != null) {
                     active.sendToolResponse(toolCallId, "take_photo",
-                            "snapped: " + speech + " · " + line
+                            "snapped: " + speech
                                     + ". 안경 메모리에 원본을 찍어 뒀고 폰 갤러리에는 아직 저장하지 않았습니다. "
-                                    + "사용자에게 이 문장만 짧게 말하세요.");
+                                    + "사용자에게는 정확히 \"" + speech + "\" 한 마디만 말하고 다른 말은 덧붙이지 마세요.");
                     return;
                 }
                 if (active != null && active.isReady()) {

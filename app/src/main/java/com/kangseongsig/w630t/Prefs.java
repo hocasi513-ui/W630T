@@ -415,7 +415,7 @@ public final class Prefs {
 
     /**
      * 1.0.15 — 안경 메모리에 원본이 찍혔지만 아직 폰으로 가져오지 않은 사진 수("대기 N장").
-     * 물리 버튼 0x73(0x02·0x12) 알림이나 음성 "사진 찍어 줘" 촬영이 성공할 때마다 +1,
+     * 0x73 0x02(사진 준비) 알림이나 음성 "사진 찍어 줘" 촬영이 성공할 때마다 +1(1.0.16 — 0x12 제외),
      * 안경 Wi-Fi 가져오기·비우기가 성공하면 0으로 돌아간다.
      */
     public static int pendingOriginalPhotos(Context context) {

@@ -32,9 +32,8 @@ public final class VoicePhotoSave {
             "지마", "지말", "안찍", "못찍", "하지마", "필요없", "싫", "안돼", "안되", "그만"
     };
 
-    /** 1.0.15 — 안경 메모리에 원본을 찍어 뒀을 때 소리로 알려 주는 문장. */
-    static final String SNAP_SPEECH =
-            "찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요.";
+    /** 1.0.16 — 안경 메모리에 원본을 찍어 뒀을 때 소리로 알려 주는 말은 "찰칵" 한 마디뿐이다. */
+    static final String SNAP_SPEECH = "찰칵";
 
     private VoicePhotoSave() {
     }
@@ -126,7 +125,7 @@ public final class VoicePhotoSave {
         return out.toString();
     }
 
-    /** 1.0.15 — 원본을 찍어 뒀을 때 소리로 알려 줄 짧은 문장. */
+    /** 1.0.16 — 원본을 찍어 뒀을 때 소리로 알려 줄 말: "찰칵" 한 마디. */
     static String snapSpeech() {
         return SNAP_SPEECH;
     }
@@ -146,11 +145,12 @@ public final class VoicePhotoSave {
     }
 
     /**
-     * 1.0.15 — 촬영이 끝난 뒤 모델이 사진 내용을 해설하지 않고 찰칵 안내만 짧게 말하도록 보내는 시스템 문장.
+     * 1.0.16 — 촬영이 끝난 뒤 모델이 사진 내용을 해설하거나 다른 안내를 덧붙이지 않고
+     * 정확히 "찰칵" 한 마디만 말하도록 보내는 시스템 문장.
      */
     static String confirmationPrompt(String speech) {
         return "[시스템] 앱이 방금 안경 카메라로 사진 1장을 찍어 안경 메모리에 원본으로 저장해 뒀습니다. "
-                + "사용자에게 다음 문장만 그대로 짧게 말하세요. 사진 내용은 설명하지 말고 다른 말도 덧붙이지 마세요: "
-                + speech;
+                + "사용자에게는 정확히 \"" + speech + "\" 한 단어만 말하세요. "
+                + "사진 내용은 설명하지 말고 다른 말도 덧붙이지 마세요. 예외 없이 \"" + speech + "\"만 말합니다.";
     }
 }

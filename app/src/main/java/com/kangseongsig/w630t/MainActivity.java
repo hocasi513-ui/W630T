@@ -1692,9 +1692,10 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
         }
     }
 
-    // ---- 1.0.15 — 물리 버튼 0x73(0x02·0x12) → 안경 메모리 원본 카운트(저화질 BLE 썸네일 저장 안 함) ----
+    // ---- 1.0.15 — 안경 0x73 type 0x02(사진 준비) → 안경 메모리 원본 카운트(저화질 BLE 썸네일 저장 안 함) ----
+    // 1.0.16 — 0x73 type 0x12 는 주기적인 비-사진 상태 알림으로 확정돼 카운트하지 않는다(진단 기록만).
 
-    /** 안경이 물리 버튼 등으로 보낸 사진 알림(0x73 type 0x02 또는 0x12)을 받는다. */
+    /** 안경이 보낸 사진 준비 알림(0x73 type 0x02만)을 받는다. 0x12 는 여기로 오지 않는다. */
     private final GlassesBle.PhotoReadyListener shutterPhotoReadyListener =
             new GlassesBle.PhotoReadyListener() {
                 @Override
@@ -1715,14 +1716,20 @@ public class MainActivity extends AppCompatActivity implements LiveSessionServic
             };
 
     /**
-     * 안경 메모리에 원본이 찍혔다는 0x73 알림(0x02 또는 0x12)을 지금 셀지 판단하고,
+     * 안경 메모리에 원본이 찍혔다는 0x73 0x02(사진 준비) 알림을 지금 셀지 판단하고,
      * 세면 "대기 N장"을 +1 하고 상태 줄·토스트로 가볍게 알린다.
+     * 1.0.16 — 0x12(비-사진 상태 알림)는 어느 경로로 오더라도 세지 않는다(진단 기록 전용).
      *
      * <p>1.0.15 — BLE 0xFD 는 512×288(21KB) 썸네일뿐이라 갤러리에 저장하지 않는다. 원본은
      * 나중에 "사진 가져와"(또는 메인 화면 [📶 안경 사진 가져오기])로 안경 Wi-Fi 가져오기로 받는다.
      * 토글 OFF·앱 촬영 중·Wi-Fi 가져오기 중·앱 촬영 직후 3초·1.5초 중복 알림 창에서는 세지 않는다.
      */
     void onShutterPhotoReady(final int notifyType, final byte[] payload) {
+        if (!ShutterAutoSave.isCountableNotifyType(notifyType)) {
+            Log.i(TAG, "shutter 0x73 rejected: type=0x" + String.format(Locale.US, "%02X", notifyType)
+                    + " is not 0x02 (photo ready) · diagnostic only");
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         boolean enabled = Prefs.shutterAutoSave(this);
         boolean cameraBusy = GlassesCamera.isBusy();

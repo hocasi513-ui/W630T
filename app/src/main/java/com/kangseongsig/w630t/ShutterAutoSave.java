@@ -11,9 +11,14 @@ package com.kangseongsig.w630t;
  *       셔터 명령으로 찍을 때의 {@code 0x73 type 0x02} 사진 준비 알림과 다르다).</li>
  * </ul>
  *
- * <p>그래서 v1.0.15 부터는 물리 버튼·음성 촬영 모두 <b>안경 메모리에 원본만 찍어 두고</b>
- * (저화질 BLE 썸네일은 갤러리에 저장하지 않음), 그 알림을 받을 때마다 "대기 N장" 카운트만 +1 한다.
- * 사용자가 "사진 가져와"라고 말하면 기존 안경 Wi-Fi 가져오기({@link GlassesWifiImporter})로
+ * <p>1.0.16 — v1.0.15 실기기 캡처에서 {@code 0x12} 는 사진을 찍지 않아도 10초 안팎 간격으로
+ * 계속 오는 <b>비-사진 상태 알림</b>(앞 13바이트 동일, 마지막 바이트만 {@code 03↔01})으로 확정됐다.
+ * 그래서 {@code 0x12} 는 촬영 카운트 트리거에서 제외한다({@link #isShutterPhotoReady} 는 0x02 만 참).
+ * {@code 0x12} 는 GlassesBle 의 recentNotifySummary() 진단 기록에만 남고 토스트·카운트를 올리지 않는다.
+ *
+ * <p>v1.0.15 부터는 물리 버튼·음성 촬영 모두 <b>안경 메모리에 원본만 찍어 두고</b>
+ * (저화질 BLE 썸네일은 갤러리에 저장하지 않음), 0x02 사진 준비 알림을 받을 때마다 "대기 N장"
+ * 카운트만 +1 한다. 사용자가 "사진 가져와"라고 말하면 기존 안경 Wi-Fi 가져오기({@link GlassesWifiImporter})로
  * 원본을 한꺼번에 받는다.
  *
  * <p>안드로이드 API 에 기대지 않는 판단은 정적 메서드로 두어 단위 시험으로 그대로 검증한다.
@@ -37,15 +42,24 @@ public final class ShutterAutoSave {
     }
 
     /**
-     * 이 프레임이 안경 메모리에 원본을 찍었다는 알림인지 — 0x73 type 0x02(사진 준비) 또는
-     * 0x73 type 0x12(물리 셔터 버튼, 14B).
+     * 1.0.16 — 0x73 알림 종류가 원본 사진 카운트로 셀 수 있는 종류인지: 0x02(사진 준비)만 참이다.
+     * 0x12 는 비-사진 상태 알림이라 거절한다(진단 기록 전용).
+     */
+    static boolean isCountableNotifyType(int notifyType) {
+        return notifyType == HeyCyanProtocol.NOTIFY_PHOTO_READY;
+    }
+
+    /**
+     * 이 프레임이 안경 메모리에 원본을 찍었다는 알림인지 — 0x73 type 0x02(사진 준비)만 참이다.
+     * 0x73 type 0x12(14B)는 비-사진 상태 알림으로 확정돼 거절한다(1.0.16).
      */
     static boolean isShutterPhotoReady(HeyCyanProtocol.Frame frame) {
         return frame != null && frame.isShutterPhotoNotify();
     }
 
     /**
-     * 지금 받은 0x73(0x02/0x12) 알림을 "대기 원본 사진" 한 장으로 세어도 되는지.
+     * 지금 받은 0x73 0x02(사진 준비) 알림을 "대기 원본 사진" 한 장으로 세어도 되는지.
+     * 0x12 는 {@link #isShutterPhotoReady} 에서 이미 거절되며 여기서도 세지 않는다.
      *
      * @param enabled                "물리 버튼 자동 저장" 설정(기본 켜짐). 꺼져 있으면 세지 않는다.
      * @param cameraBusy             GlassesCamera 가 바쁜지(앱이 시작한 촬영 중)

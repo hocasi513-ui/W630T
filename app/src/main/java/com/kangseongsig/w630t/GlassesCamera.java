@@ -674,8 +674,9 @@ public class GlassesCamera {
         /**
          * 1.0.15 — 안경 메모리에 원본만 찍어 두는 촬영(0x41 화질·셔터 명령만 보내고 0xFD 썸네일은
          * 받지 않는다). v1.0.13 의 촬영 흐름(쿨다운 · {@link FreshGattState} · {@link CaptureRetry})을
-         * 그대로 쓰되, 사진이 준비됐다는 신호(0x73 0x02/0x12 또는 0xFD)를 받으면 download() 로
-         * 들어가지 않고 끝낸다.
+         * 그대로 쓰되, 사진이 준비됐다는 신호(0x73 0x02 또는 0xFD)를 받으면 download() 로
+         * 들어가지 않고 끝낸다. 1.0.16 — 0x73 0x12 는 비-사진 상태 알림으로 확정돼 성공 신호로
+         * 보지 않는다(로그만 남기고 계속 기다린다).
          *
          * @return 0x73 사진 준비 알림(또는 0xFD)까지 받아 촬영이 확인됐으면 true
          */
@@ -746,8 +747,8 @@ public class GlassesCamera {
         }
 
         /**
-         * 1.0.15 — 화질(필요 시) + 0x41 셔터 명령만 보내고 사진 조각(0xFD)은 요청하지 않는다.
-         * 안경이 0x73 사진 준비(0x02/0x12)나 0xFD 를 보내면 원본이 메모리에 저장된 것으로 본다.
+         * 1.0.16 — 안경이 0x73 사진 준비(0x02)나 0xFD 를 보내면 원본이 메모리에 저장된 것으로 본다.
+         * 0x73 0x12 는 사진을 찍지 않아도 주기적으로 오는 비-사진 상태 알림이라 성공 신호로 보지 않는다.
          * 0x41 020101FFFF 촬영 실패 보고가 확정되면 CaptureFailedException 으로 CaptureRetry 에 넘긴다.
          */
         private boolean shootOnly() throws Exception {
@@ -784,12 +785,11 @@ public class GlassesCamera {
                             + " (no 0xFD download) payload=" + hex(frame.payload));
                     return true;
                 }
-                if (frame != null && frame.isShutterButtonPhotoReport()) {
-                    // 1.0.15 — 앱 셔터 뒤에도 0x73 type 0x12(물리 버튼 알림)가 올 수 있다. 원본은 이미
-                    // 안경 메모리에 있으니 받지 않고 바로 성공으로 끝낸다.
-                    Log.i(TAG, "shutter-only: 0x73 type 0x12 notify — original stays in glasses memory"
+                if (frame != null && frame.isStatus12Report()) {
+                    // 1.0.16 — 0x73 type 0x12 는 사진을 찍지 않아도 주기적으로 오는 비-사진 상태 알림이다
+                    // (v1.0.15 실기기 캡처로 확정). 촬영 성공 신호로 보지 않고 로그만 남긴 뒤 계속 기다린다.
+                    Log.i(TAG, "shutter-only: ignoring 0x73 type 0x12 status notify (not photo-ready)"
                             + " payload=" + hex(frame.payload));
-                    return true;
                 }
                 if (decision == ReadyWait.PICTURE) {
                     // 요청하지 않았는데 0xFD 조각이 먼저 왔다 — 받지 않고 버린다(원본은 안경 메모리에 있다).

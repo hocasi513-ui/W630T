@@ -19,7 +19,7 @@ import java.nio.file.Files;
  *       (기존 AI 사진 질문 look_and_answer 흐름 유지)</li>
  *   <li>1.0.15 — 촬영은 GlassesCamera.captureToGlassesMemory 로 0x41 화질·셔터 명령만 보내고
  *       BLE 0xFD 썸네일을 받거나 갤러리에 저장하지 않는다</li>
- *   <li>결과 문구: "찰칵! 안경에 원본 찍어 뒀어요. …" · 대기 N장 상태 줄 · 오류 문구</li>
+ *   <li>1.0.16 — 결과 문구: 음성은 "찰칵" 한 마디만(confirmationPrompt·TTS·도구 응답 모두) · 대기 N장 상태 줄 · 오류 문구</li>
  * </ul>
  */
 public class VoicePhotoSaveTest {
@@ -135,11 +135,12 @@ public class VoicePhotoSaveTest {
     // =====================================================================
 
     @Test
-    public void snapSpeechAnnouncesOriginalStoredInGlassesMemory() {
-        assertEquals("찰칵! 안경에 원본 찍어 뒀어요. 다 찍고 '사진 가져와'라고 하시면 한꺼번에 받을게요.",
-                VoicePhotoSave.snapSpeech());
-        assertTrue("사진 가져와 안내를 포함한다", VoicePhotoSave.snapSpeech().contains("사진 가져와"));
-        assertTrue("원본임을 알린다", VoicePhotoSave.snapSpeech().contains("원본"));
+    public void snapSpeechIsJustChalkak() {
+        assertEquals("1.0.16 — 음성은 \"찰칵\" 한 마디만", "찰칵", VoicePhotoSave.snapSpeech());
+        assertEquals("상수도 \"찰칵\"", "찰칵", VoicePhotoSave.SNAP_SPEECH);
+        assertFalse("사진 가져와 안내가 붙지 않는다", VoicePhotoSave.snapSpeech().contains("사진 가져와"));
+        assertFalse("원본 설명이 붙지 않는다", VoicePhotoSave.snapSpeech().contains("원본"));
+        assertFalse("느낌표·다른 문장이 붙지 않는다", VoicePhotoSave.snapSpeech().contains("안경에"));
     }
 
     @Test
@@ -157,9 +158,29 @@ public class VoicePhotoSaveTest {
                 VoicePhotoSave.errorMessage(" 시간 초과 "));
 
         String prompt = VoicePhotoSave.confirmationPrompt(VoicePhotoSave.snapSpeech());
-        assertTrue(prompt.contains(VoicePhotoSave.snapSpeech()));
+        assertTrue("\"찰칵\" 한 마디를 포함한다", prompt.contains("\"찰칵\""));
+        assertTrue("정확히 한 단어만 말하라고 지시한다", prompt.contains("한 단어만 말하세요"));
         assertTrue("사진 내용은 설명하지 말라고 지시한다", prompt.contains("사진 내용은 설명하지 말고"));
+        assertTrue("다른 말도 덧붙이지 말라고 지시한다", prompt.contains("다른 말도 덧붙이지 마세요"));
         assertTrue("안경 메모리에 원본으로 저장했다고 알린다", prompt.contains("안경 메모리에 원본으로"));
+    }
+
+    @Test
+    public void liveSessionVoiceAndToolResponseSayOnlyChalkak() throws Exception {
+        String source = readSource("src/main/java/com/kangseongsig/w630t/LiveSessionService.java");
+        int finishAt = source.indexOf("private void finishVoicePhotoSave(");
+        int finishEnd = source.indexOf("private void failVoicePhotoSave(", finishAt);
+        assertTrue("finishVoicePhotoSave", finishAt >= 0 && finishEnd > finishAt);
+        String finishBlock = source.substring(finishAt, finishEnd);
+        assertTrue("음성용 말은 VoicePhotoSave.snapSpeech() = \"찰칵\"",
+                finishBlock.contains("final String speech = VoicePhotoSave.snapSpeech();"));
+        assertFalse("상태 줄을 기존처럼 음성으로 읽히지 않는다(tool 응답에 line 을 붙이지 않음)",
+                finishBlock.contains("\"snapped: \" + speech + \" · \" + line"));
+        assertTrue("도구 응답도 정확히 speech(\"찰칵\") 한 마디만 말하게 한다",
+                finishBlock.contains("사용자에게는 정확히 \\\"\" + speech + \"\\\" 한 마디만 말하고 다른 말은 덧붙이지 마세요."));
+        assertTrue("Live sendText 도 confirmationPrompt 사용",
+                finishBlock.contains("active.sendText(VoicePhotoSave.confirmationPrompt(speech));"));
+        assertTrue("TTS 폴백도 같은 speech", finishBlock.contains("PhotoAsk.speakText(speech);"));
     }
 
     @Test

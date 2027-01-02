@@ -29,14 +29,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 1.0.15 — 물리 버튼 0x73 type 0x12(14B)·0x02 감지 → 안경 메모리 원본 "대기 N장" 카운트 검증.
+ * 1.0.16 — 0x73 type 0x12 비-사진 상태 알림 제외 · 0x73 type 0x02(사진 준비)만 "대기 N장" 카운트 검증.
  *
  * <ul>
- *   <li>0x73 type 0x12(물리 버튼, 14B) · 0x02(사진 준비) 감지, 배터리(0x05)·0x08·0x41·0xFD 와 구분</li>
+ *   <li>0x73 type 0x02(사진 준비)만 촬영 트리거. 0x12(14B, 비-사진 상태 알림)·배터리(0x05)·0x08·0x41·0xFD 와 구분</li>
+ *   <li>0x12 는 진단 기록(recentNotifySummary)에만 남고 onPhotoNotify·토스트·카운트로는 절대 가지 않는다</li>
  *   <li>가드 판정: 토글 OFF · 앱 촬영 중(BUSY) · Wi-Fi 가져오기 중 · 앱 촬영 직후 3초 · 중복 알림 1.5초</li>
- *   <li>1.5초 중복 창: 3초 간격(17:25:06 · 17:25:09)의 두 촬영은 모두 세어진다</li>
+ *   <li>1.5초 중복 창: 3초 간격의 두 촬영(0x02)은 모두 세어진다</li>
  *   <li>0x12 payload 전체 hex 진단(최신 3개)</li>
- *   <li>MainActivity: 0x73 수신 시 pendingOriginalPhotos +1, 저화질 BLE 썸네일(0xFD) 자동 저장 없음</li>
+ *   <li>MainActivity: 0x73 0x02 수신 시 pendingOriginalPhotos +1, 0x12 는 무시, 저화질 BLE 썸네일(0xFD) 자동 저장 없음</li>
  *   <li>설정 문구·진단 표시, GlassesCamera shutter-only 촬영 경로와 v1.0.13 촬영 경로 보존(소스 검사)</li>
  * </ul>
  */
@@ -106,13 +107,27 @@ public class ShutterAutoSaveTest {
         return new HeyCyanProtocol.Frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, payload);
     }
 
-    /** 실기기 진단에서 확인된 0x73 type 0x12 (14바이트) 물리 버튼 촬영 알림. */
+    /** 0x73 type 0x12 (14바이트) 비-사진 상태 알림 — 사진 촬영 트리거가 아니다(1.0.16 확정). */
     private static HeyCyanProtocol.Frame shutterButton(int seed) {
         byte[] payload = new byte[14];
         payload[0] = 0x12;
         for (int i = 1; i < payload.length; i++) {
             payload[i] = (byte) ((seed + i) & 0xFF);
         }
+        return new HeyCyanProtocol.Frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, payload);
+    }
+
+    /**
+     * 사용자 캡처(18:19:36=…0D03, 18:19:29=…0D01, 18:19:18=…0D03)와 같은 실제 0x12 payload.
+     * 앞 13바이트가 같고 마지막 바이트만 03↔01 로 바뀐다.
+     */
+    private static HeyCyanProtocol.Frame status12FromCapture(int lastByte) {
+        String head = "120100101002000F0F0300100D";
+        byte[] payload = new byte[14];
+        for (int i = 0; i < 13; i++) {
+            payload[i] = (byte) Integer.parseInt(head.substring(i * 2, i * 2 + 2), 16);
+        }
+        payload[13] = (byte) lastByte;
         return new HeyCyanProtocol.Frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, payload);
     }
 
@@ -136,18 +151,22 @@ public class ShutterAutoSaveTest {
     }
 
     // =====================================================================
-    // 1. 0x73 type 0x12 · 0x02 감지
+    // 1. 0x73 type 0x12(제외) · 0x02(허용) 감지
     // =====================================================================
 
     @Test
-    public void shutterButtonType0x12IsDetectedAsShutterTrigger() {
-        HeyCyanProtocol.Frame twelve = shutterButton(0);
+    public void statusType0x12IsNotAShutterTrigger() {
+        HeyCyanProtocol.Frame twelve = status12FromCapture(0x03);
         assertEquals("14바이트 payload", 14, twelve.payload.length);
-        assertTrue("0x73 type 0x12 물리 버튼 알림", twelve.isShutterButtonPhotoReport());
-        assertTrue("물리 버튼 알림도 촬영 트리거", ShutterAutoSave.isShutterPhotoReady(twelve));
-        assertTrue(twelve.isShutterPhotoNotify());
-        assertFalse("사진 질문 촬영 준비(0x02) 판정은 그대로 둔다", twelve.isPhotoReadyReport());
+        assertTrue("0x73 type 0x12 상태 알림 판별(진단 전용)", twelve.isStatus12Report());
+        assertFalse("1.0.16 — 0x12 는 촬영 트리거가 아니다", twelve.isShutterPhotoNotify());
+        assertFalse("1.0.16 — ShutterAutoSave 도 0x12 를 거절한다", ShutterAutoSave.isShutterPhotoReady(twelve));
+        assertFalse("0x12 는 셀 수 있는 알림 종류가 아니다", ShutterAutoSave.isCountableNotifyType(0x12));
+        assertFalse("사진 질문 촬영 준비(0x02) 판정도 아니다", twelve.isPhotoReadyReport());
         assertEquals(0x12, twelve.notifyType());
+        // 사용자 캡처의 마지막 바이트 03↔01 변형 모두 거절한다.
+        assertFalse("…0D01 도 촬영이 아니다", ShutterAutoSave.isShutterPhotoReady(status12FromCapture(0x01)));
+        assertTrue("…0D01 도 상태 알림 판별", status12FromCapture(0x01).isStatus12Report());
     }
 
     @Test
@@ -155,16 +174,19 @@ public class ShutterAutoSaveTest {
         HeyCyanProtocol.Frame ready = photoReady(false);
         assertTrue(ShutterAutoSave.isShutterPhotoReady(ready));
         assertTrue(ready.isShutterPhotoNotify());
-        assertFalse("0x02 는 물리 버튼(0x12) 알림은 아니다", ready.isShutterButtonPhotoReport());
+        assertFalse("0x02 는 0x12 상태 알림이 아니다", ready.isStatus12Report());
+        assertTrue("0x02 만 셀 수 있는 알림 종류", ShutterAutoSave.isCountableNotifyType(0x02));
         assertTrue(ShutterAutoSave.isShutterPhotoReady(photoReady(true)));
         assertTrue("payload 1바이트여도 0x73 type 0x02 면 사진 준비",
                 ShutterAutoSave.isShutterPhotoReady(frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, 0x02)));
-        assertTrue("payload 1바이트여도 0x73 type 0x12 면 물리 버튼",
+        assertFalse("payload 1바이트여도 0x73 type 0x12 는 거절",
                 ShutterAutoSave.isShutterPhotoReady(frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, 0x12)));
     }
 
     @Test
     public void batteryAndOtherFramesAreNotShutterTrigger() {
+        assertFalse("1.0.16 — 0x73 type 0x12 비-사진 상태 알림은 촬영이 아니다",
+                ShutterAutoSave.isShutterPhotoReady(shutterButton(7)));
         assertFalse("배터리 0x73 type 0x05 는 물리 버튼 촬영이 아니다",
                 ShutterAutoSave.isShutterPhotoReady(frame(HeyCyanProtocol.CMD_DEVICE_NOTIFY, 0x05, 85, 0)));
         assertFalse("Wi-Fi IP 0x73 type 0x08 도 아니다",
@@ -254,10 +276,10 @@ public class ShutterAutoSaveTest {
 
     @Test
     public void twoShotsThreeSecondsApartAreBothCounted() {
-        // 실기기 기록: 17:25:06 · 17:25:09 (3초 간격) 두 번의 물리 버튼 촬영.
+        // 3초 간격의 두 번의 0x02 사진 준비 알림은 모두 센다.
         long first = 100_000L;
-        assertTrue("첫 번째 0x12", ShutterAutoSave.shouldCountNotify(true, false, false, 0L, 0L, first));
-        assertTrue("3초 뒤 두 번째 0x12 도 센다(중복 창 1.5초)",
+        assertTrue("첫 번째 0x02", ShutterAutoSave.shouldCountNotify(true, false, false, 0L, 0L, first));
+        assertTrue("3초 뒤 두 번째 0x02 도 센다(중복 창 1.5초)",
                 ShutterAutoSave.shouldCountNotify(true, false, false, 0L, first, first + 3_000L));
         assertFalse("같은 촬영의 늦은 중복(0.5초)은 막는다",
                 ShutterAutoSave.shouldCountNotify(true, false, false, 0L, first, first + 500L));
@@ -378,24 +400,32 @@ public class ShutterAutoSaveTest {
     }
 
     @Test
-    public void glassesBleDispatchesType0x12AndType0x02WithPayload() {
+    public void glassesBleDispatchesOnlyType0x02AndNeverType0x12() {
         GlassesBle ble = GlassesBle.get(app);
         RecordingPhotoReady listener = new RecordingPhotoReady();
         ble.setPhotoReadyListener(listener);
 
-        HeyCyanProtocol.Frame twelve = shutterButton(0x20);
+        HeyCyanProtocol.Frame twelve = status12FromCapture(0x03);
         ble.handleBatteryNotifyChunk(notifyBytes(twelve));
         idleMain();
+        assertTrue("1.0.16 — 0x12 는 onPhotoReady/onPhotoNotify 로 전달되지 않는다",
+                listener.types.isEmpty());
+
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x01)));
+        idleMain();
+        assertTrue("마지막 바이트만 바뀐 0x12 도 전달하지 않는다", listener.types.isEmpty());
+
         ble.handleBatteryNotifyChunk(notifyBytes(photoReady(true)));
         idleMain();
 
-        assertEquals("0x12 · 0x02 둘 다 전달", 2, listener.types.size());
-        assertEquals(0x12, (int) listener.types.get(0));
-        assertEquals(0x02, (int) listener.types.get(1));
-        assertEquals("0x12 payload 를 그대로 전달", 14, listener.payloads.get(0).length);
-        assertEquals(0x12, listener.payloads.get(0)[0] & 0xFF);
-        assertFalse("0x12 는 버스트 아님", listener.bursts.get(0));
-        assertTrue("0x02 버스트 플래그 그대로", listener.bursts.get(1));
+        assertEquals("0x02 만 전달", 1, listener.types.size());
+        assertEquals(0x02, (int) listener.types.get(0));
+        assertEquals("0x02 payload 를 그대로 전달", 6, listener.payloads.get(0).length);
+        assertTrue("0x02 버스트 플래그 그대로", listener.bursts.get(0));
+
+        String summary = ble.recentNotifySummary();
+        assertTrue("0x12 는 진단 기록에만 남는다", summary.contains("0x12(14B)"));
+        assertTrue("0x12 payload 전체 hex 진단", summary.contains(GlassesBle.fullHex(twelve.payload)));
     }
 
     @Test
@@ -410,15 +440,15 @@ public class ShutterAutoSaveTest {
             }
         });
 
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(1)));
+        ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
         idleMain();
         assertTrue("촬영 중에는 세지 않는다", listener.types.isEmpty());
 
         ble.setNotifyListener(null);
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(2)));
+        ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
         idleMain();
         assertEquals("촬영이 끝나면 다시 전달", 1, listener.types.size());
-        assertEquals(0x12, (int) listener.types.get(0));
+        assertEquals(0x02, (int) listener.types.get(0));
     }
 
     @Test
@@ -494,38 +524,48 @@ public class ShutterAutoSaveTest {
         return field.getLong(activity);
     }
 
-    private static void setLastShutterAutoSaveAt(MainActivity activity, long value) throws Exception {
-        Field field = MainActivity.class.getDeclaredField("lastShutterAutoSaveAtMs");
-        field.setAccessible(true);
-        field.setLong(activity, value);
-    }
-
     @Test
-    public void mainActivityCountsType0x12IntoPendingOriginalPhotos() throws Exception {
+    public void mainActivityNeverCountsType0x12StatusIntoPendingOriginalPhotos() throws Exception {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
         GlassesBle ble = GlassesBle.get(app);
 
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x40)));
+        // 사용자 캡처와 같은 0x12 연속(마지막 바이트만 03↔01) — 주기적으로 와도 세지 않는다.
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x03)));
+        idleMain();
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x01)));
+        idleMain();
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x03)));
         idleMain();
 
-        assertEquals("0x12 수신 → 대기 1장", 1, Prefs.pendingOriginalPhotos(app));
-        assertTrue("수신 시각 기록", lastShutterAutoSaveAt(activity) > 0L);
+        assertEquals("0x12 는 아무리 와도 대기 0장", 0, Prefs.pendingOriginalPhotos(app));
+        assertEquals("수신 시각도 기록하지 않는다", 0L, lastShutterAutoSaveAt(activity));
+        TextView stage = activity.findViewById(R.id.photoStageText);
+        assertFalse("대기 안내 문구가 뜨지 않는다",
+                stage.getVisibility() == View.VISIBLE
+                        && ShutterAutoSave.pendingMessage(1).equals(stage.getText().toString()));
+        assertFalse("저화질 BLE 썸네일 다운로드를 시작하지 않는다", GlassesCamera.isBusy());
+        String summary = ble.recentNotifySummary();
+        assertTrue("진단에는 0x12 가 남는다", summary.contains("0x12(14B)"));
+        assertTrue("0x12 payload hex 도 남는다",
+                summary.contains(GlassesBle.fullHex(status12FromCapture(0x03).payload)));
+    }
+
+    @Test
+    public void status0x12DoesNotBlockFollowingPhotoReady0x02() throws Exception {
+        MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
+        GlassesBle ble = GlassesBle.get(app);
+
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x03)));
+        idleMain();
+        ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
+        idleMain();
+
+        assertEquals("0x12 뒤 바로 온 0x02 는 1장으로 센다", 1, Prefs.pendingOriginalPhotos(app));
+        assertTrue("0x02 수신 시각 기록", lastShutterAutoSaveAt(activity) > 0L);
         TextView stage = activity.findViewById(R.id.photoStageText);
         assertEquals(ShutterAutoSave.pendingMessage(1), stage.getText().toString());
         assertEquals("상태 줄 표시", View.VISIBLE, stage.getVisibility());
         assertFalse("저화질 BLE 썸네일 다운로드를 시작하지 않는다", GlassesCamera.isBusy());
-
-        // 1.5초 안의 중복 알림은 세지 않는다.
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x41)));
-        idleMain();
-        assertEquals("중복 0x12 는 그대로 1장", 1, Prefs.pendingOriginalPhotos(app));
-
-        // 1.5초가 지난 새 촬영은 +1.
-        setLastShutterAutoSaveAt(activity, android.os.SystemClock.elapsedRealtime() - 2_000L);
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x42)));
-        idleMain();
-        assertEquals("새 0x12 → 대기 2장", 2, Prefs.pendingOriginalPhotos(app));
-        assertEquals(ShutterAutoSave.pendingMessage(2), stage.getText().toString());
     }
 
     @Test
@@ -544,11 +584,13 @@ public class ShutterAutoSaveTest {
         MainActivity activity = Robolectric.buildActivity(MainActivity.class).setup().get();
         GlassesBle ble = GlassesBle.get(app);
 
-        ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x50)));
+        ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
         idleMain();
 
         assertEquals("토글 OFF 면 세지 않는다", 0, Prefs.pendingOriginalPhotos(app));
         assertEquals("수신 시각도 기록하지 않는다", 0L, lastShutterAutoSaveAt(activity));
+        ble.handleBatteryNotifyChunk(notifyBytes(status12FromCapture(0x01)));
+        idleMain();
         assertTrue("진단에는 0x12 가 남는다", ble.recentNotifySummary().contains("0x12(14B)"));
     }
 
@@ -559,7 +601,7 @@ public class ShutterAutoSaveTest {
 
         setCameraBusy(true);
         try {
-            ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x60)));
+            ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
             idleMain();
             assertEquals("촬영 중에는 세지 않는다", 0, Prefs.pendingOriginalPhotos(app));
             assertEquals(0L, lastShutterAutoSaveAt(activity));
@@ -572,7 +614,7 @@ public class ShutterAutoSaveTest {
         busyField.setAccessible(true);
         ((java.util.concurrent.atomic.AtomicBoolean) busyField.get(null)).set(true);
         try {
-            ble.handleBatteryNotifyChunk(notifyBytes(shutterButton(0x61)));
+            ble.handleBatteryNotifyChunk(notifyBytes(photoReady(false)));
             idleMain();
             assertEquals("Wi-Fi 가져오기 중에는 세지 않는다", 0, Prefs.pendingOriginalPhotos(app));
         } finally {
@@ -638,17 +680,30 @@ public class ShutterAutoSaveTest {
         String source = readSource("src/main/java/com/kangseongsig/w630t/GlassesBle.java");
         assertTrue("1.0.15 — PhotoReadyListener 에 onPhotoNotify 기본 메서드",
                 source.contains("default void onPhotoNotify(int notifyType, boolean burstMode, byte[] payload)"));
-        assertTrue("0x02·0x12 를 모두 셔터 알림으로 전달", source.contains("if (frame.isShutterPhotoNotify()) {"));
-        assertTrue("0x12 payload 전체 hex 기록", source.contains("recentShutterPayloadHex"));
+        assertTrue("0x02(사진 준비)만 셔터 알림으로 전달", source.contains("if (frame.isShutterPhotoNotify()) {"));
+        assertTrue("1.0.16 — 0x02 가 아니면 리스너로 보내지 않는다(이중 방어)",
+                source.contains("if (notifyType != HeyCyanProtocol.NOTIFY_PHOTO_READY) {"));
+        assertTrue("0x12 payload 전체 hex 기록(진단 전용)", source.contains("recentShutterPayloadHex"));
         assertTrue("최신 3개까지", source.contains("SHUTTER_HEX_MAX = 3"));
 
         String protocol = readSource("src/main/java/com/kangseongsig/w630t/HeyCyanProtocol.java");
-        assertTrue("0x73 type 0x12 상수", protocol.contains("NOTIFY_SHUTTER_BUTTON = 0x12"));
-        assertTrue("0x12 판별 메서드", protocol.contains("public boolean isShutterButtonPhotoReport()"));
-        assertTrue("0x02·0x12 통합 판별", protocol.contains("public boolean isShutterPhotoNotify()"));
+        assertTrue("0x73 type 0x12 상수는 상태 알림 이름", protocol.contains("NOTIFY_STATUS_12 = 0x12"));
+        assertFalse("1.0.16 — NOTIFY_SHUTTER_BUTTON 상수명 제거", protocol.contains("NOTIFY_SHUTTER_BUTTON"));
+        assertTrue("0x12 판별 메서드", protocol.contains("public boolean isStatus12Report()"));
+        assertTrue("0x02 만 사진 촬영 알림으로 판별",
+                protocol.contains("public boolean isShutterPhotoNotify() {\n            return isPhotoReadyReport();"));
+        assertFalse("isShutterPhotoNotify 가 0x12 를 더하지 않는다",
+                protocol.contains("isPhotoReadyReport() || isStatus12Report()"));
         assertTrue("사진 질문 준비 판정은 0x02 그대로",
-                readSource("src/main/java/com/kangseongsig/w630t/HeyCyanProtocol.java")
-                        .contains("(payload[0] & 0xFF) == NOTIFY_PHOTO_READY;"));
+                protocol.contains("(payload[0] & 0xFF) == NOTIFY_PHOTO_READY;"));
+
+        String autoSave = readSource("src/main/java/com/kangseongsig/w630t/ShutterAutoSave.java");
+        assertTrue("1.0.16 — 0x02 만 셀 수 있는 종류로 허용",
+                autoSave.contains("static boolean isCountableNotifyType(int notifyType) {\n"
+                        + "        return notifyType == HeyCyanProtocol.NOTIFY_PHOTO_READY;"));
+        String main = readSource("src/main/java/com/kangseongsig/w630t/MainActivity.java");
+        assertTrue("1.0.16 — MainActivity 도 0x02 가 아니면 거절",
+                main.contains("if (!ShutterAutoSave.isCountableNotifyType(notifyType)) {"));
     }
 
     @Test
@@ -683,6 +738,11 @@ public class ShutterAutoSaveTest {
         assertTrue("화질 명령(기존 QualityState 규칙)", shootBlock.contains("HeyCyanProtocol.photoQualityFrame(quality)"));
         assertTrue("0x41 셔터 명령", shootBlock.contains("ble.write(HeyCyanProtocol.shutterFrame());"));
         assertTrue("0x73/0xFD 신호 뒤 다운로드 없이 끝냄", shootBlock.contains("return true;"));
+        assertFalse("1.0.16 — 0x12 는 촬영 성공 신호로 쓰지 않는다",
+                shootBlock.contains("isShutterButtonPhotoReport"));
+        assertTrue("1.0.16 — 0x12 는 상태 알림으로 보고 계속 기다린다",
+                shootBlock.contains("frame.isStatus12Report()")
+                        && shootBlock.contains("ignoring 0x73 type 0x12 status notify"));
         assertFalse("사진 조각을 요청하지 않는다", shootBlock.contains("pictureRequestFrame"));
         assertFalse("재인코딩·리사이징 없음",
                 shootBlock.contains(".compress(") || shootBlock.contains("createScaledBitmap"));

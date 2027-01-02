@@ -84,14 +84,15 @@ public class GlassesBle {
 
     /**
      * 1.0.14 — 안경이 보낸 사진 알림(0x73)을 받는 리스너.
-     * 1.0.15 — 0x73 type 0x12(물리 셔터 버튼, 14B)도 함께 받도록 onPhotoNotify 를 더했다.
+     * 1.0.15 — 0x73 종류·payload 를 함께 받도록 onPhotoNotify 를 더했다.
+     * 1.0.16 — 전달 대상은 0x02(사진 준비)뿐이다. 0x12 는 비-사진 상태 알림이라 진단 기록에만 남긴다.
      */
     public interface PhotoReadyListener {
         /** 1.0.14 — 0x73 type 0x02 사진 준비 알림(버스트 플래그). */
         void onPhotoReady(boolean burstMode);
 
         /**
-         * 1.0.15 — 0x73 사진 알림(0x02 사진 준비 · 0x12 물리 셔터 버튼)을 종류·payload 와 함께 받는다.
+         * 1.0.16 — 0x73 type 0x02 사진 준비 알림만 종류·payload 와 함께 받는다(0x12 제외).
          * 기본 구현은 onPhotoReady 로 넘겨 기존 리스너가 그대로 동작한다.
          */
         default void onPhotoNotify(int notifyType, boolean burstMode, byte[] payload) {
@@ -166,11 +167,11 @@ public class GlassesBle {
     private volatile BluetoothGattCharacteristic notifyChar;
     private volatile BluetoothGattCharacteristic writeChar;
     private volatile NotifyListener notifyListener;
-    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02 · 1.0.15 부터 0x12 포함)을 받는 리스너. */
+    /** 1.0.14 — 물리 버튼 사진 준비 알림(0x73 type 0x02)을 받는 리스너. 1.0.16 부터 0x12 는 전달하지 않는다. */
     private volatile PhotoReadyListener photoReadyListener;
     /** 1.0.14 — 진단용: 최근 받은 비-배터리 0x73 알림 요약(최신순, 최대 5개). */
     private final ArrayDeque<String> recentNotifyEntries = new ArrayDeque<>();
-    /** 1.0.15 — 진단용: 최근 받은 0x73 type 0x12(14B)의 payload 전체 hex(최신순, 최대 3개). */
+    /** 1.0.15 — 진단용: 최근 받은 0x73 type 0x12(14B, 비-사진 상태 알림)의 payload 전체 hex(최신순, 최대 3개). */
     private final ArrayDeque<String> recentShutterPayloadHex = new ArrayDeque<>();
     /** 1.0.15 — 진단 줄에서 0x12 payload hex 목록 앞에 붙는 꼬리표. */
     static final String SHUTTER_HEX_PREFIX = " · 0x12 payload=";
@@ -874,6 +875,9 @@ public class GlassesBle {
      * 1.0.14 — 알림 조각을 해석한다: 배터리(0x73 type 5) 잔량·충전, 최근 비-배터리 0x73 진단 기록,
      * 사진 준비 알림(0x73 type 0x02 → PhotoReadyListener). 배터리 잔량을 찾았으면 true.
      *
+     * <p>1.0.16 — 0x12 는 사진을 찍지 않아도 주기적으로 오는 비-사진 상태 알림으로 확정됐다.
+     * handleNotifyChunk() 는 0x02 만 onPhotoNotify 로 전달하고, 0x12 는 진단 기록에만 남긴다.
+     *
      * <p>사진 질문 촬영(NotifyListener)이 이 알림을 직접 소비하는 중이면 사진 준비 알림을
      * 물리 버튼으로 알리지 않는다(앱이 시작한 촬영과 겹치지 않게 하는 첫 번째 방어).
      */
@@ -889,6 +893,8 @@ public class GlassesBle {
                 found = true;
             }
             recordNotifyDiagnostics(frame);
+            // 1.0.16 — isShutterPhotoNotify() 는 0x02(사진 준비)만 참이다. 0x12 상태 알림은
+            // 여기서 걸리지 않아 토스트·카운트로 전달되지 않는다(진단 기록만).
             if (frame.isShutterPhotoNotify()) {
                 PhotoReadyListener listener = photoReadyListener;
                 if (listener != null && notifyListener == null) {
@@ -907,10 +913,16 @@ public class GlassesBle {
         return handleNotifyChunk(value);
     }
 
-    /** 1.0.15 — 0x73 사진 알림(0x02 · 0x12)을 메인 스레드로 전달한다. */
+    /** 1.0.16 — 0x73 사진 준비 알림(0x02만)을 메인 스레드로 전달한다. 0x12 는 절대 전달하지 않는다. */
     private void dispatchPhotoReady(final PhotoReadyListener listener,
                                     final HeyCyanProtocol.Frame frame) {
         final int notifyType = frame.notifyType();
+        if (notifyType != HeyCyanProtocol.NOTIFY_PHOTO_READY) {
+            // 1.0.16 — 이중 방어: 0x02 가 아니면 리스너로 보내지 않는다(진단 기록에만 남음).
+            Log.i(TAG, "photo ready listener skipped: type=0x"
+                    + String.format(Locale.US, "%02X", notifyType) + " (not 0x02)");
+            return;
+        }
         final boolean burstMode = frame.isPhotoBurstMode();
         final byte[] payload = frame.payload == null ? new byte[0]
                 : Arrays.copyOf(frame.payload, frame.payload.length);
@@ -956,9 +968,9 @@ public class GlassesBle {
                 recentNotifyEntries.removeLast();
             }
         }
-        if (type == HeyCyanProtocol.NOTIFY_SHUTTER_BUTTON) {
-            // 1.0.15 — 물리 버튼 알림 0x12 의 payload 전체를 그대로 남겨 다음 실기기 테스트에서
-            // 어떤 바이트가 들어 있는지 확인할 수 있게 한다(최신 3개).
+        if (type == HeyCyanProtocol.NOTIFY_STATUS_12) {
+            // 1.0.15 — 0x12 payload 전체를 그대로 남겨 실기기에서 어떤 바이트가 들어 있는지 확인한다
+            // (최신 3개). 1.0.16 — 0x12 는 비-사진 상태 알림으로 확정돼 진단 기록 전용이다.
             String hexEntry = time + "=" + fullHex(frame.payload);
             synchronized (recentShutterPayloadHex) {
                 recentShutterPayloadHex.addFirst(hexEntry);
@@ -1002,7 +1014,7 @@ public class GlassesBle {
         String report = lastCameraReportHex;
         builder.append(" · 최근 0x41=").append(
                 report == null || report.isEmpty() || "없음".equals(report) ? "없음" : report);
-        // 1.0.15 — 0x12(물리 버튼) payload 전체 hex (최신 3개). 0x12 가 없으면 붙이지 않는다.
+        // 1.0.15 — 0x12 payload 전체 hex (최신 3개). 0x12 가 없으면 붙이지 않는다(1.0.16 진단 전용).
         synchronized (recentShutterPayloadHex) {
             if (!recentShutterPayloadHex.isEmpty()) {
                 builder.append(SHUTTER_HEX_PREFIX);

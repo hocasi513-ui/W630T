@@ -31,10 +31,12 @@ public final class HeyCyanProtocol {
     /** 0.9.19 — 0x73 알림 type 0x02: 사진 준비 완료(Prism Pro W1/C0998m 의 b9 == 2). */
     public static final int NOTIFY_PHOTO_READY = 0x02;
     /**
-     * 1.0.15 — 0x73 알림 type 0x12(14바이트): 안경의 물리 셔터 버튼으로 원본을 찍어 안경 메모리에
-     * 저장했을 때 오는 알림. 실기기 v1.0.14 진단에서 버튼을 누른 시각마다 0x12(14B)가 확인됐다.
+     * 1.0.16 — 0x73 알림 type 0x12(14바이트): 사진 촬영이 아닌 <b>비-사진 상태 알림</b>(진단 로그 전용).
+     * v1.0.15 실기기 캡처에서 앞 13바이트가 같고 마지막 바이트만 03↔01 로 주기적으로 바뀌는
+     * 10초 안팎 간격의 알림임이 확인됐다(사진을 찍지 않아도 계속 옴). 사진 촬영 카운트 트리거가
+     * 아니므로 recentNotifySummary() 진단 기록에만 남긴다.
      */
-    public static final int NOTIFY_SHUTTER_BUTTON = 0x12;
+    public static final int NOTIFY_STATUS_12 = 0x12;
     /** 1.0.2 — 0x73 알림 type 0x05: 배터리 잔량(payload[1]) + 충전 여부(payload[2]). */
     public static final int NOTIFY_BATTERY = 0x05;
     /** 1.0.2 — 배터리 조회/응답 opcode 0x42(벤더 SDK ACTION_GLASSES_BATTERY, syncBattery). */
@@ -184,21 +186,21 @@ public final class HeyCyanProtocol {
         }
 
         /**
-         * 1.0.15 — 0x73 type 0x12(14B) 물리 셔터 버튼 촬영 알림인지. 안경이 물리 버튼으로 원본을
-         * 찍어 메모리에 저장했을 때 온다.
+         * 1.0.16 — 0x73 type 0x12(14B) 비-사진 상태 알림인지. 진단 로그 전용이며 사진 촬영
+         * 트리거가 아니다(v1.0.15 실기기 캡처로 확정).
          */
-        public boolean isShutterButtonPhotoReport() {
+        public boolean isStatus12Report() {
             return opcode == CMD_DEVICE_NOTIFY && payload != null && payload.length >= 1
-                    && (payload[0] & 0xFF) == NOTIFY_SHUTTER_BUTTON;
+                    && (payload[0] & 0xFF) == NOTIFY_STATUS_12;
         }
 
         /**
-         * 1.0.15 — 물리 버튼 촬영 알림(0x73 type 0x02 또는 0x12)인지. 0x02(사진 준비)와
-         * 0x12(물리 버튼) 둘 다 '안경 메모리에 원본이 찍혔다'는 신호로 본다.
-         * 사진 질문 촬영의 준비 판정({@link #isPhotoReadyReport()})은 0x02 그대로 둔다.
+         * 1.0.16 — 사진 촬영 알림은 0x73 type 0x02(사진 준비)뿐인지. v1.0.15 에서 함께 셌던
+         * 0x12 는 비-사진 상태 알림으로 확정돼 제외한다({@link #isStatus12Report()} 는 진단 전용).
+         * 사진 질문 촬영의 준비 판정({@link #isPhotoReadyReport()})과 같은 0x02 하나만 본다.
          */
         public boolean isShutterPhotoNotify() {
-            return isPhotoReadyReport() || isShutterButtonPhotoReport();
+            return isPhotoReadyReport();
         }
 
         /** 0x73 알림 종류(payload[0]). 0x73 이 아니거나 payload 가 비면 -1. */
